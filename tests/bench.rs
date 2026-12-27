@@ -371,3 +371,57 @@ fn bench_sweep() {
     unet::set_wino_mode(0);
     unet::set_f16_mode(false);
 }
+
+/// f16 conv kernels vs the fp32 conv, op by op: catches a broken fragment layout or a
+/// NaN source before the trainer.
+#[test]
+#[ignore]
+fn diag_f16() {
+    ffhq_diffusion_rs::print_version();
+    let gpu = Gpu::new().expect("CUDA driver required for the bench");
+    let (n, h, wd, c, oc) = (1usize, 16usize, 16usize, 64usize, 64usize);
+    let x: Vec<f32> = (0..n * h * wd * c).map(|i| ((i % 13) as f32 - 6.0) * 0.01).collect();
+    let w: Vec<f32> = (0..oc * c * 9).map(|i| ((i % 11) as f32 - 5.0) * 0.01).collect();
+    let b: Vec<f32> = (0..oc).map(|i| (i % 5) as f32 * 0.01).collect();
+    let wt = kernels::transpose_conv_weight(&w, c, oc);
+    let wdx = kernels::transpose_conv_weight_dx(&w, c, oc);
+    let dy: Vec<f32> = (0..n * h * wd * oc).map(|i| ((i % 7) as f32 - 3.0) * 0.01).collect();
+
+    let y_ref = kernels::conv3_nhwc_fwd(&gpu, &x, &wt, &b, n, h, wd, c, oc).unwrap();
+    let bx = Buffer::from_slice(&gpu, &x).unwrap();
+    let bwt = Buffer::from_slice(&gpu, &wt).unwrap();
+    let bb = Buffer::from_slice(&gpu, &b).unwrap();
+    let by = Buffer::zeros(&gpu, n * h * wd * oc).unwrap();
+    kernels::conv3_nhwc_fwd_f16_raw(&gpu, bx.ptr(), bwt.ptr(), bb.ptr(), by.ptr(), n, h, wd, c, oc)
+        .unwrap();
+    let y = by.to_vec().unwrap();
+    report("f16 fwd", &y, &y_ref);
+
+    let dx_ref = kernels::conv3_nhwc_dx(&gpu, &dy, &w, n, h, wd, c, oc).unwrap();
+    let bdy = Buffer::from_slice(&gpu, &dy).unwrap();
+    let bwdx = Buffer::from_slice(&gpu, &wdx).unwrap();
+    let bdx = Buffer::zeros(&gpu, n * h * wd * c).unwrap();
+    kernels::conv3_nhwc_dx_f16_raw(&gpu, bdy.ptr(), bwdx.ptr(), bdx.ptr(), n, h, wd, c, oc).unwrap();
+    let dx = bdx.to_vec().unwrap();
+    report("f16 dX", &dx, &dx_ref);
+
+    let dw_ref = kernels::conv3_nhwc_dw(&gpu, &x, &dy, n, h, wd, c, oc).unwrap();
+    let bdw = Buffer::zeros(&gpu, oc * c * 9).unwrap();
+    kernels::conv3_nhwc_dw_f16_raw(&gpu, bx.ptr(), bdy.ptr(), bdw.ptr(), n, h, wd, c, oc).unwrap();
+    let dw = bdw.to_vec().unwrap();
+    report("f16 dW", &dw, &dw_ref);
+}
+
+fn report(tag: &str, got: &[f32], want: &[f32]) {
+    let bad = got.iter().filter(|v| !v.is_finite()).count();
+    let mut worst = 0f32;
+    let mut scale = 0f32;
+    for i in 0..got.len().min(want.len()) {
+        worst = worst.max((got[i] - want[i]).abs());
+        scale = scale.max(want[i].abs());
+    }
+    println!(
+        "diag {tag}: non-finite {bad}/{}  max abs diff {worst:.3e}  (max |ref| {scale:.3e})",
+        got.len()
+    );
+}
