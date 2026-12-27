@@ -1,0 +1,1594 @@
+//! The DDPM UNet forward pass, ported from `ffhq_diffusion/model.py`.
+//!
+//! Weights, one input and the expected output come from `tests/data/unet_parity.bin`,
+//! written by the Python model with a fixed seed (see the README for the layout).
+
+use crate::gpu::{Buffer, Gpu};
+use crate::kernels;
+
+#[derive(Clone)]
+pub struct UnetConfig {
+    pub image_size: usize,
+    pub base_channels: usize,
+    pub time_dim: usize,
+    pub heads: usize,
+    pub num_res_blocks: usize,
+    pub mults: Vec<usize>,
+    pub in_ch: usize,
+    pub out_ch: usize,
+    pub attention_resolutions: Vec<usize>,
+}
+
+impl UnetConfig {
+    pub fn n_levels(&self) -> usize {
+        self.mults.len()
+    }
+    pub fn level_ch(&self, i: usize) -> usize {
+        self.base_channels * self.mults[i]
+    }
+    pub fn level_res(&self, i: usize) -> usize {
+        self.image_size >> i
+    }
+    pub fn has_attn(&self, res: usize) -> bool {
+        self.attention_resolutions.contains(&res)
+    }
+}
+
+pub struct ResBlockW {
+    pub in_ch: usize,
+    pub out_ch: usize,
+    pub norm1_w: Vec<f32>,
+    pub norm1_b: Vec<f32>,
+    pub conv1_w: Vec<f32>,
+    pub conv1_b: Vec<f32>,
+    pub tp_w: Vec<f32>,
+    pub tp_b: Vec<f32>,
+    pub norm2_w: Vec<f32>,
+    pub norm2_b: Vec<f32>,
+    pub conv2_w: Vec<f32>,
+    pub conv2_b: Vec<f32>,
+    pub skip_w: Vec<f32>,
+    pub skip_b: Vec<f32>,
+}
+
+pub struct AttnW {
+    pub ch: usize,
+    pub norm_w: Vec<f32>,
+    pub norm_b: Vec<f32>,
+    pub qkv_w: Vec<f32>,
+    pub qkv_b: Vec<f32>,
+    pub proj_w: Vec<f32>,
+    pub proj_b: Vec<f32>,
+}
+
+pub enum Block {
+    Res(ResBlockW),
+    Attn(AttnW),
+}
+
+pub struct Unet {
+    pub cfg: UnetConfig,
+    pub time_w1: Vec<f32>,
+    pub time_b1: Vec<f32>,
+    pub time_w2: Vec<f32>,
+    pub time_b2: Vec<f32>,
+    pub init_w: Vec<f32>,
+    pub init_b: Vec<f32>,
+    pub down: Vec<Vec<Block>>,
+    pub down_conv: Vec<Option<(Vec<f32>, Vec<f32>)>>,
+    pub mid1: ResBlockW,
+    pub mid_attn: AttnW,
+    pub mid2: ResBlockW,
+    pub up: Vec<Vec<Block>>,
+    pub up_conv: Vec<Option<(Vec<f32>, Vec<f32>)>>,
+    pub final_norm_w: Vec<f32>,
+    pub final_norm_b: Vec<f32>,
+    pub final_w: Vec<f32>,
+    pub final_b: Vec<f32>,
+}
+
+struct Reader<'a> {
+    d: &'a [u8],
+    p: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn u32(&mut self) -> usize {
+        let v = u32::from_le_bytes(self.d[self.p..self.p + 4].try_into().unwrap()) as usize;
+        self.p += 4;
+        v
+    }
+    fn f32s(&mut self) -> Vec<f32> {
+        let n = self.u32();
+        let mut v = Vec::with_capacity(n);
+        for i in 0..n {
+            let b = self.d[self.p + i * 4..self.p + i * 4 + 4].try_into().unwrap();
+            v.push(f32::from_le_bytes(b));
+        }
+        self.p += n * 4;
+        v
+    }
+}
+
+fn read_res(r: &mut Reader, in_ch: usize, out_ch: usize) -> ResBlockW {
+    ResBlockW {
+        in_ch,
+        out_ch,
+        norm1_w: r.f32s(),
+        norm1_b: r.f32s(),
+        conv1_w: r.f32s(),
+        conv1_b: r.f32s(),
+        tp_w: r.f32s(),
+        tp_b: r.f32s(),
+        norm2_w: r.f32s(),
+        norm2_b: r.f32s(),
+        conv2_w: r.f32s(),
+        conv2_b: r.f32s(),
+        skip_w: r.f32s(),
+        skip_b: r.f32s(),
+    }
+}
+
+fn read_attn(r: &mut Reader, ch: usize) -> AttnW {
+    AttnW {
+        ch,
+        norm_w: r.f32s(),
+        norm_b: r.f32s(),
+        qkv_w: r.f32s(),
+        qkv_b: r.f32s(),
+        proj_w: r.f32s(),
+        proj_b: r.f32s(),
+    }
+}
+
+/// Load the model, the test input, the timestep and the expected output.
+pub fn load_with_io(bytes: &[u8]) -> Result<(Unet, Vec<f32>, f32, Vec<f32>), String> {
+    let mut r = Reader { d: bytes, p: 0 };
+
+    let n_attn = r.u32();
+    let mut attention_resolutions = Vec::new();
+    for _ in 0..n_attn {
+        attention_resolutions.push(r.u32());
+    }
+    let image_size = r.u32();
+    let base_channels = r.u32();
+    let time_dim = r.u32();
+    let heads = r.u32();
+    let num_res_blocks = r.u32();
+    let n_mults = r.u32();
+    let mut mults = Vec::new();
+    for _ in 0..n_mults {
+        mults.push(r.u32());
+    }
+    let in_ch = r.u32();
+    let out_ch = r.u32();
+
+    let cfg = UnetConfig {
+        image_size,
+        base_channels,
+        time_dim,
+        heads,
+        num_res_blocks,
+        mults,
+        in_ch,
+        out_ch,
+        attention_resolutions,
+    };
+
+    let time_w1 = r.f32s();
+    let time_b1 = r.f32s();
+    let time_w2 = r.f32s();
+    let time_b2 = r.f32s();
+    let init_w = r.f32s();
+    let init_b = r.f32s();
+
+    let nl = cfg.n_levels();
+    let mut down: Vec<Vec<Block>> = Vec::new();
+    let mut down_conv: Vec<Option<(Vec<f32>, Vec<f32>)>> = Vec::new();
+    for i in 0..nl {
+        let mut ch_in = if i == 0 { cfg.base_channels } else { cfg.level_ch(i - 1) };
+        let ch_out = cfg.level_ch(i);
+        let mut blocks = Vec::new();
+        for _ in 0..cfg.num_res_blocks {
+            // model.py does `ch = out_ch` after each block, so only the first one
+            // changes the channel count; the rest are in == out (identity skip).
+            blocks.push(Block::Res(read_res(&mut r, ch_in, ch_out)));
+            ch_in = ch_out;
+        }
+        if cfg.has_attn(cfg.level_res(i)) {
+            blocks.push(Block::Attn(read_attn(&mut r, ch_out)));
+        }
+        down.push(blocks);
+        if i < nl - 1 {
+            let w = r.f32s();
+            let b = r.f32s();
+            down_conv.push(Some((w, b)));
+        } else {
+            down_conv.push(None);
+        }
+    }
+
+    let ch_last = cfg.level_ch(nl - 1);
+    let mid1 = read_res(&mut r, ch_last, ch_last);
+    let mid_attn = read_attn(&mut r, ch_last);
+    let mid2 = read_res(&mut r, ch_last, ch_last);
+
+    let mut up: Vec<Vec<Block>> = Vec::new();
+    let mut up_conv: Vec<Option<(Vec<f32>, Vec<f32>)>> = Vec::new();
+    let mut cur_ch = ch_last;
+    for idx in 0..nl {
+        let i = nl - 1 - idx;
+        let skip_ch = cfg.level_ch(i);
+        let out_ch_l = skip_ch;
+        let mut blocks = Vec::new();
+        blocks.push(Block::Res(read_res(&mut r, cur_ch + skip_ch, out_ch_l)));
+        blocks.push(Block::Res(read_res(&mut r, out_ch_l, out_ch_l)));
+        if cfg.has_attn(cfg.level_res(i)) {
+            blocks.push(Block::Attn(read_attn(&mut r, out_ch_l)));
+        }
+        up.push(blocks);
+        if i > 0 {
+            let w = r.f32s();
+            let b = r.f32s();
+            up_conv.push(Some((w, b)));
+        } else {
+            up_conv.push(None);
+        }
+        cur_ch = out_ch_l;
+    }
+
+    let final_norm_w = r.f32s();
+    let final_norm_b = r.f32s();
+    let final_w = r.f32s();
+    let final_b = r.f32s();
+
+    let x = r.f32s();
+    let t = r.f32s()[0];
+    let y = r.f32s();
+
+    let m = Unet {
+        cfg,
+        time_w1,
+        time_b1,
+        time_w2,
+        time_b2,
+        init_w,
+        init_b,
+        down,
+        down_conv,
+        mid1,
+        mid_attn,
+        mid2,
+        up,
+        up_conv,
+        final_norm_w,
+        final_norm_b,
+        final_w,
+        final_b,
+    };
+    Ok((m, x, t, y))
+}
+
+fn groups_for(c: usize) -> usize {
+    for g in (1..=8).rev() {
+        if c % g == 0 {
+            return g;
+        }
+    }
+    1
+}
+
+fn heads_for(c: usize, max_heads: usize) -> usize {
+    for h in (1..=max_heads.min(c)).rev() {
+        if c % h == 0 {
+            return h;
+        }
+    }
+    1
+}
+
+fn silu_scalar(v: f32) -> f32 {
+    v / (1.0 + (-v).exp())
+}
+
+/// y[o] = sum_i w[o * in_dim + i] * x[i] + b[o]
+fn linear_host(x: &[f32], w: &[f32], b: &[f32], out: usize, in_dim: usize) -> Vec<f32> {
+    let mut y = vec![0f32; out];
+    for o in 0..out {
+        let mut acc = b[o];
+        for i in 0..in_dim {
+            acc += w[o * in_dim + i] * x[i];
+        }
+        y[o] = acc;
+    }
+    y
+}
+
+fn time_embedding(m: &Unet, t: f32) -> Vec<f32> {
+    let td = m.cfg.time_dim;
+    let half = td / 2;
+    let mut emb = vec![0f32; td];
+    for i in 0..half {
+        let f = -(10000.0f32).ln() * i as f32 / (half as f32 - 1.0);
+        let arg = t * f.exp();
+        emb[i] = arg.sin();
+        emb[half + i] = arg.cos();
+    }
+    let h1 = linear_host(&emb, &m.time_w1, &m.time_b1, td * 4, td);
+    let h1: Vec<f32> = h1.into_iter().map(silu_scalar).collect();
+    linear_host(&h1, &m.time_w2, &m.time_b2, td, td * 4)
+}
+
+fn gn(
+    gpu: &Gpu,
+    x: &[f32],
+    w: &[f32],
+    b: &[f32],
+    n: usize,
+    c: usize,
+    h: usize,
+    wd: usize,
+) -> Result<Vec<f32>, String> {
+    Ok(kernels::group_norm_fwd(gpu, x, w, b, n, c, h, wd, groups_for(c), 1e-5)?.0)
+}
+
+fn add(a: &[f32], b: &[f32]) -> Vec<f32> {
+    a.iter().zip(b).map(|(x, y)| x + y).collect()
+}
+
+/// 3x3 conv forward, fp32 or tensor-core (tf32) depending on `tc`.
+fn conv3(
+    gpu: &Gpu,
+    x: &[f32],
+    w: &[f32],
+    b: &[f32],
+    n: usize,
+    cin: usize,
+    h: usize,
+    wd: usize,
+    cout: usize,
+    tc: bool,
+) -> Result<Vec<f32>, String> {
+    if tc {
+        kernels::conv2d_fwd_tc(gpu, x, w, b, n, cin, h, wd, cout)
+    } else {
+        kernels::conv2d_fwd(gpu, x, w, b, n, cin, h, wd, cout)
+    }
+}
+
+/// 3x3 conv backward, fp32 or tensor-core (tf32).
+fn conv3_bwd(
+    gpu: &Gpu,
+    x: &[f32],
+    w: &[f32],
+    dy: &[f32],
+    n: usize,
+    cin: usize,
+    h: usize,
+    wd: usize,
+    cout: usize,
+    tc: bool,
+) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>), String> {
+    if tc {
+        kernels::conv2d_bwd_tc(gpu, x, w, dy, n, cin, h, wd, cout)
+    } else {
+        kernels::conv2d_bwd(gpu, x, w, dy, n, cin, h, wd, cout)
+    }
+}
+
+fn resblock_fwd(
+    gpu: &Gpu,
+    rb: &ResBlockW,
+    x: &[f32],
+    temb: &[f32],
+    n: usize,
+    h: usize,
+    wd: usize,
+    tc: bool,
+) -> Result<Vec<f32>, String> {
+    let hw = h * wd;
+    let x1 = kernels::group_norm_silu_fwd(
+        gpu, x, &rb.norm1_w, &rb.norm1_b, n, rb.in_ch, h, wd, groups_for(rb.in_ch), 1e-5,
+    )?
+    .0;
+    let mut y = conv3(gpu, &x1, &rb.conv1_w, &rb.conv1_b, n, rb.in_ch, h, wd, rb.out_ch, tc)?;
+
+    let t_silu: Vec<f32> = temb.iter().map(|v| silu_scalar(*v)).collect();
+    let tp = linear_host(&t_silu, &rb.tp_w, &rb.tp_b, rb.out_ch, t_silu.len());
+    for (i, v) in y.iter_mut().enumerate() {
+        let c = (i / hw) % rb.out_ch;
+        *v += tp[c];
+    }
+
+    let y2 = kernels::group_norm_silu_fwd(
+        gpu, &y, &rb.norm2_w, &rb.norm2_b, n, rb.out_ch, h, wd, groups_for(rb.out_ch), 1e-5,
+    )?
+    .0;
+    let y3 = conv3(gpu, &y2, &rb.conv2_w, &rb.conv2_b, n, rb.out_ch, h, wd, rb.out_ch, tc)?;
+
+    let skip = if rb.skip_w.is_empty() {
+        x.to_vec()
+    } else {
+        kernels::conv1x1(gpu, x, &rb.skip_w, &rb.skip_b, n, rb.in_ch, hw, rb.out_ch)?
+    };
+    Ok(add(&y3, &skip))
+}
+
+fn attn_block_fwd(
+    gpu: &Gpu,
+    aw: &AttnW,
+    x: &[f32],
+    n: usize,
+    h: usize,
+    wd: usize,
+    max_heads: usize,
+) -> Result<Vec<f32>, String> {
+    let ch = aw.ch;
+    let hw = h * wd;
+    let normed = gn(gpu, x, &aw.norm_w, &aw.norm_b, n, ch, h, wd)?;
+
+    // qkv weight is (3*ch, ch); split into q, k, v row blocks
+    let rows = |r0: usize, r1: usize| -> Vec<f32> { aw.qkv_w[r0 * ch..r1 * ch].to_vec() };
+    let wq = rows(0, ch);
+    let wk = rows(ch, 2 * ch);
+    let wv = rows(2 * ch, 3 * ch);
+    let bq = aw.qkv_b[0..ch].to_vec();
+    let bk = aw.qkv_b[ch..2 * ch].to_vec();
+    let bv = aw.qkv_b[2 * ch..3 * ch].to_vec();
+
+    let q = kernels::conv1x1(gpu, &normed, &wq, &bq, n, ch, hw, ch)?;
+    let k = kernels::conv1x1(gpu, &normed, &wk, &bk, n, ch, hw, ch)?;
+    let v = kernels::conv1x1(gpu, &normed, &wv, &bv, n, ch, hw, ch)?;
+
+    let heads = heads_for(ch, max_heads);
+    let d = ch / heads;
+    let qt = kernels::nchw_to_bhnd(gpu, &q, n, ch, h, wd, heads)?;
+    let kt = kernels::nchw_to_bhnd(gpu, &k, n, ch, h, wd, heads)?;
+    let vt = kernels::nchw_to_bhnd(gpu, &v, n, ch, h, wd, heads)?;
+
+    let out = kernels::attention_fwd(gpu, &qt, &kt, &vt, n * heads, hw, d)?;
+    let out = kernels::bhnd_to_nchw(gpu, &out, n, ch, h, wd, heads)?;
+    let proj = kernels::conv1x1(gpu, &out, &aw.proj_w, &aw.proj_b, n, ch, hw, ch)?;
+    Ok(add(x, &proj))
+}
+
+fn concat_channels(a: &[f32], ca: usize, b: &[f32], cb: usize, n: usize, hw: usize) -> Vec<f32> {
+    let mut out = vec![0f32; n * (ca + cb) * hw];
+    for ni in 0..n {
+        let a_off = ni * ca * hw;
+        let b_off = ni * cb * hw;
+        let o_off = ni * (ca + cb) * hw;
+        out[o_off..o_off + ca * hw].copy_from_slice(&a[a_off..a_off + ca * hw]);
+        out[o_off + ca * hw..o_off + (ca + cb) * hw].copy_from_slice(&b[b_off..b_off + cb * hw]);
+    }
+    out
+}
+
+/// Run the UNet forward on x (n, in_ch, image_size, image_size) at timestep t.
+pub fn forward(gpu: &Gpu, m: &Unet, x: &[f32], t: f32, tc: bool) -> Result<Vec<f32>, String> {
+    let cfg = &m.cfg;
+    let h0 = cfg.image_size;
+    let n = x.len() / (cfg.in_ch * h0 * h0);
+    let temb = time_embedding(m, t);
+
+    let mut h = conv3(gpu, x, &m.init_w, &m.init_b, n, cfg.in_ch, h0, h0, cfg.base_channels, tc)?;
+
+    let mut skips: Vec<Vec<f32>> = Vec::new();
+    let mut res = h0;
+    for level in 0..cfg.n_levels() {
+        for block in &m.down[level] {
+            h = match block {
+                Block::Res(rb) => resblock_fwd(gpu, rb, &h, &temb, n, res, res, tc)?,
+                Block::Attn(aw) => attn_block_fwd(gpu, aw, &h, n, res, res, cfg.heads)?,
+            };
+        }
+        skips.push(h.clone());
+        if let Some((w, b)) = &m.down_conv[level] {
+            let c = cfg.level_ch(level);
+            h = kernels::conv3x3_s2(gpu, &h, w, b, n, c, res, res, c)?;
+            res /= 2;
+        }
+    }
+
+    h = resblock_fwd(gpu, &m.mid1, &h, &temb, n, res, res, tc)?;
+    h = attn_block_fwd(gpu, &m.mid_attn, &h, n, res, res, cfg.heads)?;
+    h = resblock_fwd(gpu, &m.mid2, &h, &temb, n, res, res, tc)?;
+
+    let mut cur_ch = cfg.level_ch(cfg.n_levels() - 1);
+    for idx in 0..cfg.n_levels() {
+        let level = cfg.n_levels() - 1 - idx;
+        let skip = skips.pop().ok_or("unet: skip stack underflow")?;
+        let skip_ch = cfg.level_ch(level);
+        h = concat_channels(&h, cur_ch, &skip, skip_ch, n, res * res);
+        cur_ch += skip_ch;
+        for block in &m.up[idx] {
+            h = match block {
+                Block::Res(rb) => {
+                    cur_ch = rb.out_ch;
+                    resblock_fwd(gpu, rb, &h, &temb, n, res, res, tc)?
+                }
+                Block::Attn(aw) => attn_block_fwd(gpu, aw, &h, n, res, res, cfg.heads)?,
+            };
+        }
+        if let Some((w, b)) = &m.up_conv[idx] {
+            h = kernels::upsample2x(gpu, &h, n, cur_ch, res, res)?;
+            res *= 2;
+            h = conv3(gpu, &h, w, b, n, cur_ch, res, res, cur_ch, tc)?;
+        }
+    }
+
+    h = kernels::group_norm_silu_fwd(
+        gpu, &h, &m.final_norm_w, &m.final_norm_b, n, cur_ch, res, res, groups_for(cur_ch), 1e-5,
+    )?
+    .0;
+    conv3(gpu, &h, &m.final_w, &m.final_b, n, cur_ch, res, res, cfg.out_ch, tc)
+}
+// ---------------------------------------------------------------- caches + backward
+
+pub struct ResCache {
+    // device-resident: the resblock chain never leaves the GPU
+    pub x: Buffer,
+    pub b: Buffer,
+    pub d: Buffer,
+    pub f: Buffer,
+    pub mean1: Buffer,
+    pub rstd1: Buffer,
+    pub mean2: Buffer,
+    pub rstd2: Buffer,
+}
+
+pub struct AttnCache {
+    pub x: Vec<f32>,
+    pub nrm: Vec<f32>,
+    pub q: Vec<f32>,
+    pub k: Vec<f32>,
+    pub v: Vec<f32>,
+    pub qt: Vec<f32>,
+    pub kt: Vec<f32>,
+    pub vt: Vec<f32>,
+    pub o: Vec<f32>,
+}
+
+pub enum BlockCache {
+    Res(ResCache),
+    Attn(AttnCache),
+}
+
+pub struct UnetCache {
+    pub emb: Vec<f32>,
+    pub y1: Vec<f32>,
+    pub z1: Vec<f32>,
+    pub temb: Vec<f32>,
+    pub x_in: Vec<f32>,
+    pub down: Vec<Vec<BlockCache>>,
+    pub down_conv_in: Vec<Option<Vec<f32>>>,
+    pub mid1: BlockCache,
+    pub mid_attn: BlockCache,
+    pub mid2: BlockCache,
+    pub up: Vec<Vec<BlockCache>>,
+    pub up_conv_in: Vec<Option<Vec<f32>>>,
+    pub skips: Vec<Vec<f32>>,
+    pub final_in: Vec<f32>,
+}
+
+pub struct ResGrads {
+    pub n1w: Vec<f32>,
+    pub n1b: Vec<f32>,
+    pub c1w: Vec<f32>,
+    pub c1b: Vec<f32>,
+    pub tpw: Vec<f32>,
+    pub tpb: Vec<f32>,
+    pub n2w: Vec<f32>,
+    pub n2b: Vec<f32>,
+    pub c2w: Vec<f32>,
+    pub c2b: Vec<f32>,
+    pub sw: Vec<f32>,
+    pub sb: Vec<f32>,
+}
+
+pub struct AttnGrads {
+    pub nw: Vec<f32>,
+    pub nb: Vec<f32>,
+    pub qkvw: Vec<f32>,
+    pub qkvb: Vec<f32>,
+    pub pw: Vec<f32>,
+    pub pb: Vec<f32>,
+}
+
+pub enum BlockGrads {
+    Res(ResGrads),
+    Attn(AttnGrads),
+}
+
+pub struct UnetGrads {
+    pub time_w1: Vec<f32>,
+    pub time_b1: Vec<f32>,
+    pub time_w2: Vec<f32>,
+    pub time_b2: Vec<f32>,
+    pub init_w: Vec<f32>,
+    pub init_b: Vec<f32>,
+    pub down: Vec<Vec<BlockGrads>>,
+    pub down_conv: Vec<Option<(Vec<f32>, Vec<f32>)>>,
+    pub mid1: BlockGrads,
+    pub mid_attn: BlockGrads,
+    pub mid2: BlockGrads,
+    pub up: Vec<Vec<BlockGrads>>,
+    pub up_conv: Vec<Option<(Vec<f32>, Vec<f32>)>>,
+    pub final_nw: Vec<f32>,
+    pub final_nb: Vec<f32>,
+    pub final_w: Vec<f32>,
+    pub final_b: Vec<f32>,
+}
+
+fn push_block(out: &mut Vec<Vec<f32>>, b: &BlockGrads) {
+    match b {
+        BlockGrads::Res(g) => {
+            out.push(g.n1w.clone());
+            out.push(g.n1b.clone());
+            out.push(g.c1w.clone());
+            out.push(g.c1b.clone());
+            out.push(g.tpw.clone());
+            out.push(g.tpb.clone());
+            out.push(g.n2w.clone());
+            out.push(g.n2b.clone());
+            out.push(g.c2w.clone());
+            out.push(g.c2b.clone());
+            out.push(g.sw.clone());
+            out.push(g.sb.clone());
+        }
+        BlockGrads::Attn(g) => {
+            out.push(g.nw.clone());
+            out.push(g.nb.clone());
+            out.push(g.qkvw.clone());
+            out.push(g.qkvb.clone());
+            out.push(g.pw.clone());
+            out.push(g.pb.clone());
+        }
+    }
+}
+
+impl UnetGrads {
+    /// Gradients in the same order the weight dump (and the loader) uses.
+    pub fn flatten(&self) -> Vec<Vec<f32>> {
+        let mut out = Vec::new();
+        out.push(self.time_w1.clone());
+        out.push(self.time_b1.clone());
+        out.push(self.time_w2.clone());
+        out.push(self.time_b2.clone());
+        out.push(self.init_w.clone());
+        out.push(self.init_b.clone());
+        for (li, level) in self.down.iter().enumerate() {
+            for b in level {
+                push_block(&mut out, b);
+            }
+            if let Some((w, b)) = &self.down_conv[li] {
+                out.push(w.clone());
+                out.push(b.clone());
+            }
+        }
+        push_block(&mut out, &self.mid1);
+        push_block(&mut out, &self.mid_attn);
+        push_block(&mut out, &self.mid2);
+        for idx in 0..self.up.len() {
+            for b in &self.up[idx] {
+                push_block(&mut out, b);
+            }
+            if let Some((w, b)) = &self.up_conv[idx] {
+                out.push(w.clone());
+                out.push(b.clone());
+            }
+        }
+        out.push(self.final_nw.clone());
+        out.push(self.final_nb.clone());
+        out.push(self.final_w.clone());
+        out.push(self.final_b.clone());
+        out
+    }
+}
+
+fn time_embedding_cache(m: &Unet, t: f32) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
+    let td = m.cfg.time_dim;
+    let half = td / 2;
+    let mut emb = vec![0f32; td];
+    for i in 0..half {
+        let f = -(10000.0f32).ln() * i as f32 / (half as f32 - 1.0);
+        let arg = t * f.exp();
+        emb[i] = arg.sin();
+        emb[half + i] = arg.cos();
+    }
+    let y1 = linear_host(&emb, &m.time_w1, &m.time_b1, td * 4, td);
+    let z1: Vec<f32> = y1.iter().map(|v| silu_scalar(*v)).collect();
+    let temb = linear_host(&z1, &m.time_w2, &m.time_b2, td, td * 4);
+    (temb, emb, y1, z1)
+}
+
+fn resblock_fwd_cache(
+    gpu: &Gpu,
+    rb: &ResBlockW,
+    x: &[f32],
+    temb: &[f32],
+    n: usize,
+    h: usize,
+    wd: usize,
+    tc: bool,
+) -> Result<(Vec<f32>, ResCache), String> {
+    let hw = h * wd;
+    let g_in = groups_for(rb.in_ch);
+    let g_out = groups_for(rb.out_ch);
+    let len_out = n * rb.out_ch * hw;
+
+    let bx = Buffer::from_slice(gpu, x)?;
+    let n1w = Buffer::from_slice(gpu, &rb.norm1_w)?;
+    let n1b = Buffer::from_slice(gpu, &rb.norm1_b)?;
+    let c1w = Buffer::from_slice(gpu, &rb.conv1_w)?;
+    let c1b = Buffer::from_slice(gpu, &rb.conv1_b)?;
+    let n2w = Buffer::from_slice(gpu, &rb.norm2_w)?;
+    let n2b = Buffer::from_slice(gpu, &rb.norm2_b)?;
+    let c2w = Buffer::from_slice(gpu, &rb.conv2_w)?;
+    let c2b = Buffer::from_slice(gpu, &rb.conv2_b)?;
+
+    let b = gpu.alloc(n * rb.in_ch * hw)?;
+    let mean1 = gpu.alloc(n * g_in)?;
+    let rstd1 = gpu.alloc(n * g_in)?;
+    kernels::gn_silu_fwd_raw(
+        gpu, bx.ptr(), n1w.ptr(), n1b.ptr(), b.ptr(), mean1.ptr(), rstd1.ptr(),
+        n, rb.in_ch, h, wd, g_in, 1e-5,
+    )?;
+
+    let d = gpu.alloc(len_out)?;
+    kernels::conv3_fwd_raw(gpu, b.ptr(), c1w.ptr(), c1b.ptr(), d.ptr(), n, rb.in_ch, h, wd, rb.out_ch, tc)?;
+
+    let t_silu: Vec<f32> = temb.iter().map(|v| silu_scalar(*v)).collect();
+    let tp = linear_host(&t_silu, &rb.tp_w, &rb.tp_b, rb.out_ch, t_silu.len());
+    let btp = Buffer::from_slice(gpu, &tp)?;
+    kernels::bias_add_raw(gpu, d.ptr(), btp.ptr(), n, rb.out_ch, hw)?;
+
+    let f = gpu.alloc(len_out)?;
+    let mean2 = gpu.alloc(n * g_out)?;
+    let rstd2 = gpu.alloc(n * g_out)?;
+    kernels::gn_silu_fwd_raw(
+        gpu, d.ptr(), n2w.ptr(), n2b.ptr(), f.ptr(), mean2.ptr(), rstd2.ptr(),
+        n, rb.out_ch, h, wd, g_out, 1e-5,
+    )?;
+
+    let y = gpu.alloc(len_out)?;
+    kernels::conv3_fwd_raw(gpu, f.ptr(), c2w.ptr(), c2b.ptr(), y.ptr(), n, rb.out_ch, h, wd, rb.out_ch, tc)?;
+
+    if rb.skip_w.is_empty() {
+        kernels::add_f32_raw(gpu, y.ptr(), bx.ptr(), y.ptr(), len_out)?;
+    } else {
+        let sw = Buffer::from_slice(gpu, &rb.skip_w)?;
+        let sb = Buffer::from_slice(gpu, &rb.skip_b)?;
+        let skip = gpu.alloc(len_out)?;
+        kernels::conv1x1_fwd_raw(gpu, bx.ptr(), sw.ptr(), sb.ptr(), skip.ptr(), n, rb.in_ch, hw, rb.out_ch)?;
+        kernels::add_f32_raw(gpu, y.ptr(), skip.ptr(), y.ptr(), len_out)?;
+    }
+
+    let out = y.to_vec()?;
+    Ok((out, ResCache { x: bx, b, d, f, mean1, rstd1, mean2, rstd2 }))
+}
+
+fn attn_fwd_cache(
+    gpu: &Gpu,
+    aw: &AttnW,
+    x: &[f32],
+    n: usize,
+    h: usize,
+    wd: usize,
+    max_heads: usize,
+) -> Result<(Vec<f32>, AttnCache), String> {
+    let ch = aw.ch;
+    let hw = h * wd;
+    let nrm = gn(gpu, x, &aw.norm_w, &aw.norm_b, n, ch, h, wd)?;
+    let rows = |r0: usize, r1: usize| -> Vec<f32> { aw.qkv_w[r0 * ch..r1 * ch].to_vec() };
+    let (wq, wk, wv) = (rows(0, ch), rows(ch, 2 * ch), rows(2 * ch, 3 * ch));
+    let (bq, bk, bv) = (
+        aw.qkv_b[0..ch].to_vec(),
+        aw.qkv_b[ch..2 * ch].to_vec(),
+        aw.qkv_b[2 * ch..3 * ch].to_vec(),
+    );
+    let q = kernels::conv1x1(gpu, &nrm, &wq, &bq, n, ch, hw, ch)?;
+    let k = kernels::conv1x1(gpu, &nrm, &wk, &bk, n, ch, hw, ch)?;
+    let v = kernels::conv1x1(gpu, &nrm, &wv, &bv, n, ch, hw, ch)?;
+    let heads = heads_for(ch, max_heads);
+    let d = ch / heads;
+    let qt = kernels::nchw_to_bhnd(gpu, &q, n, ch, h, wd, heads)?;
+    let kt = kernels::nchw_to_bhnd(gpu, &k, n, ch, h, wd, heads)?;
+    let vt = kernels::nchw_to_bhnd(gpu, &v, n, ch, h, wd, heads)?;
+    let att = kernels::attention_fwd(gpu, &qt, &kt, &vt, n * heads, hw, d)?;
+    let o = kernels::bhnd_to_nchw(gpu, &att, n, ch, h, wd, heads)?;
+    let proj = kernels::conv1x1(gpu, &o, &aw.proj_w, &aw.proj_b, n, ch, hw, ch)?;
+    let out = add(x, &proj);
+    Ok((out, AttnCache { x: x.to_vec(), nrm, q, k, v, qt, kt, vt, o }))
+}
+
+/// Forward, keeping everything the backward pass needs.
+pub fn forward_with_cache(
+    gpu: &Gpu,
+    m: &Unet,
+    x: &[f32],
+    t: f32,
+    tc: bool,
+) -> Result<(Vec<f32>, UnetCache), String> {
+    let cfg = &m.cfg;
+    let h0 = cfg.image_size;
+    let n = x.len() / (cfg.in_ch * h0 * h0);
+    let nl = cfg.n_levels();
+    let (temb, emb, y1, z1) = time_embedding_cache(m, t);
+
+    let mut h = conv3(gpu, x, &m.init_w, &m.init_b, n, cfg.in_ch, h0, h0, cfg.base_channels, tc)?;
+
+    let mut skips: Vec<Vec<f32>> = Vec::new();
+    let mut down_cache: Vec<Vec<BlockCache>> = Vec::new();
+    let mut down_conv_in: Vec<Option<Vec<f32>>> = Vec::new();
+    let mut res = h0;
+    for level in 0..nl {
+        let mut bc = Vec::new();
+        for block in &m.down[level] {
+            match block {
+                Block::Res(rb) => {
+                    let (out, c) = resblock_fwd_cache(gpu, rb, &h, &temb, n, res, res, tc)?;
+                    h = out;
+                    bc.push(BlockCache::Res(c));
+                }
+                Block::Attn(aw) => {
+                    let (out, c) = attn_fwd_cache(gpu, aw, &h, n, res, res, cfg.heads)?;
+                    h = out;
+                    bc.push(BlockCache::Attn(c));
+                }
+            }
+        }
+        down_cache.push(bc);
+        skips.push(h.clone());
+        if let Some((w, b)) = &m.down_conv[level] {
+            down_conv_in.push(Some(h.clone()));
+            let c = cfg.level_ch(level);
+            h = kernels::conv3x3_s2(gpu, &h, w, b, n, c, res, res, c)?;
+            res /= 2;
+        } else {
+            down_conv_in.push(None);
+        }
+    }
+
+    let (h_m1, c_m1) = resblock_fwd_cache(gpu, &m.mid1, &h, &temb, n, res, res, tc)?;
+    let (h_ma, c_ma) = attn_fwd_cache(gpu, &m.mid_attn, &h_m1, n, res, res, cfg.heads)?;
+    let (h_m2, c_m2) = resblock_fwd_cache(gpu, &m.mid2, &h_ma, &temb, n, res, res, tc)?;
+    h = h_m2;
+
+    let mut up_cache: Vec<Vec<BlockCache>> = Vec::new();
+    let mut up_conv_in: Vec<Option<Vec<f32>>> = Vec::new();
+    let mut cur_ch = cfg.level_ch(nl - 1);
+    for idx in 0..nl {
+        let level = nl - 1 - idx;
+        let skip = skips.pop().ok_or("unet: skip stack underflow")?;
+        let skip_ch = cfg.level_ch(level);
+        h = concat_channels(&h, cur_ch, &skip, skip_ch, n, res * res);
+        cur_ch += skip_ch;
+        let mut bc = Vec::new();
+        for block in &m.up[idx] {
+            match block {
+                Block::Res(rb) => {
+                    cur_ch = rb.out_ch;
+                    let (out, c) = resblock_fwd_cache(gpu, rb, &h, &temb, n, res, res, tc)?;
+                    h = out;
+                    bc.push(BlockCache::Res(c));
+                }
+                Block::Attn(aw) => {
+                    let (out, c) = attn_fwd_cache(gpu, aw, &h, n, res, res, cfg.heads)?;
+                    h = out;
+                    bc.push(BlockCache::Attn(c));
+                }
+            }
+        }
+        up_cache.push(bc);
+        if let Some((w, b)) = &m.up_conv[idx] {
+            h = kernels::upsample2x(gpu, &h, n, cur_ch, res, res)?;
+            res *= 2;
+            up_conv_in.push(Some(h.clone()));
+            h = conv3(gpu, &h, w, b, n, cur_ch, res, res, cur_ch, tc)?;
+        } else {
+            up_conv_in.push(None);
+        }
+    }
+
+    let final_in = h.clone();
+    let (h_silu, _, _) = kernels::group_norm_silu_fwd(
+        gpu, &h, &m.final_norm_w, &m.final_norm_b, n, cur_ch, res, res, groups_for(cur_ch), 1e-5,
+    )?;
+    let out = conv3(gpu, &h_silu, &m.final_w, &m.final_b, n, cur_ch, res, res, cfg.out_ch, tc)?;
+
+    let cache = UnetCache {
+        emb,
+        y1,
+        z1,
+        temb,
+        x_in: x.to_vec(),
+        down: down_cache,
+        down_conv_in,
+        mid1: BlockCache::Res(c_m1),
+        mid_attn: BlockCache::Attn(c_ma),
+        mid2: BlockCache::Res(c_m2),
+        up: up_cache,
+        up_conv_in,
+        skips,
+        final_in,
+    };
+    Ok((out, cache))
+}
+
+fn resblock_backward(
+    gpu: &Gpu,
+    rb: &ResBlockW,
+    c: &ResCache,
+    dout: &[f32],
+    t_silu: &[f32],
+    n: usize,
+    h: usize,
+    wd: usize,
+    tc: bool,
+) -> Result<(Vec<f32>, ResGrads, Vec<f32>), String> {
+    let hw = h * wd;
+    let td = t_silu.len();
+    let g_in = groups_for(rb.in_ch);
+    let g_out = groups_for(rb.out_ch);
+    let len_in = n * rb.in_ch * hw;
+    let len_out = n * rb.out_ch * hw;
+
+    let bdout = Buffer::from_slice(gpu, dout)?;
+    let n1w = Buffer::from_slice(gpu, &rb.norm1_w)?;
+    let n1b = Buffer::from_slice(gpu, &rb.norm1_b)?;
+    let c1w = Buffer::from_slice(gpu, &rb.conv1_w)?;
+    let n2w = Buffer::from_slice(gpu, &rb.norm2_w)?;
+    let n2b = Buffer::from_slice(gpu, &rb.norm2_b)?;
+    let c2w = Buffer::from_slice(gpu, &rb.conv2_w)?;
+
+    let d_f = gpu.alloc(len_out)?;
+    // the tc conv backward accumulates dW with add_f32, so it starts at zero
+    let g_c2w = Buffer::zeros(gpu, rb.conv2_w.len())?;
+    let g_c2b = gpu.alloc(rb.out_ch)?;
+    kernels::conv3_bwd_raw(
+        gpu, c.f.ptr(), c2w.ptr(), bdout.ptr(), d_f.ptr(), g_c2w.ptr(), g_c2b.ptr(),
+        n, rb.out_ch, h, wd, rb.out_ch, tc,
+    )?;
+
+    let d_d = gpu.alloc(len_out)?;
+    let g_n2w = gpu.alloc(rb.out_ch)?;
+    let g_n2b = gpu.alloc(rb.out_ch)?;
+    kernels::gn_silu_bwd_raw(
+        gpu, d_f.ptr(), c.d.ptr(), n2w.ptr(), n2b.ptr(), c.mean2.ptr(), c.rstd2.ptr(),
+        d_d.ptr(), g_n2w.ptr(), g_n2b.ptr(), n, rb.out_ch, h, wd, g_out,
+    )?;
+
+    let d_tp_buf = gpu.alloc(rb.out_ch)?;
+    kernels::sum_ch_raw(gpu, d_d.ptr(), d_tp_buf.ptr(), n, rb.out_ch, hw)?;
+    let d_tp = d_tp_buf.to_vec()?;
+
+    let mut g_tpw = vec![0f32; rb.out_ch * td];
+    for oc in 0..rb.out_ch {
+        for k in 0..td {
+            g_tpw[oc * td + k] = d_tp[oc] * t_silu[k];
+        }
+    }
+    let g_tpb = d_tp.clone();
+    let mut d_silu_temb = vec![0f32; td];
+    for oc in 0..rb.out_ch {
+        for k in 0..td {
+            d_silu_temb[k] += rb.tp_w[oc * td + k] * d_tp[oc];
+        }
+    }
+
+    let d_b = gpu.alloc(len_in)?;
+    let g_c1w = Buffer::zeros(gpu, rb.conv1_w.len())?;
+    let g_c1b = gpu.alloc(rb.out_ch)?;
+    kernels::conv3_bwd_raw(
+        gpu, c.b.ptr(), c1w.ptr(), d_d.ptr(), d_b.ptr(), g_c1w.ptr(), g_c1b.ptr(),
+        n, rb.in_ch, h, wd, rb.out_ch, tc,
+    )?;
+
+    let d_xn = gpu.alloc(len_in)?;
+    let g_n1w = gpu.alloc(rb.in_ch)?;
+    let g_n1b = gpu.alloc(rb.in_ch)?;
+    kernels::gn_silu_bwd_raw(
+        gpu, d_b.ptr(), c.x.ptr(), n1w.ptr(), n1b.ptr(), c.mean1.ptr(), c.rstd1.ptr(),
+        d_xn.ptr(), g_n1w.ptr(), g_n1b.ptr(), n, rb.in_ch, h, wd, g_in,
+    )?;
+
+    let mut g_sw: Vec<f32> = Vec::new();
+    let mut g_sb: Vec<f32> = Vec::new();
+    if rb.skip_w.is_empty() {
+        kernels::add_f32_raw(gpu, d_xn.ptr(), bdout.ptr(), d_xn.ptr(), len_in)?;
+    } else {
+        let sw = Buffer::from_slice(gpu, &rb.skip_w)?;
+        let d_xs = gpu.alloc(len_in)?;
+        let gsw = gpu.alloc(rb.skip_w.len())?;
+        let gsb = gpu.alloc(rb.out_ch)?;
+        kernels::conv1x1_bwd_raw(
+            gpu, c.x.ptr(), sw.ptr(), bdout.ptr(), d_xs.ptr(), gsw.ptr(), gsb.ptr(),
+            n, rb.in_ch, hw, rb.out_ch,
+        )?;
+        kernels::add_f32_raw(gpu, d_xn.ptr(), d_xs.ptr(), d_xn.ptr(), len_in)?;
+        g_sw = gsw.to_vec()?;
+        g_sb = gsb.to_vec()?;
+    }
+
+    let dx = d_xn.to_vec()?;
+    let g = ResGrads {
+        n1w: g_n1w.to_vec()?,
+        n1b: g_n1b.to_vec()?,
+        c1w: g_c1w.to_vec()?,
+        c1b: g_c1b.to_vec()?,
+        tpw: g_tpw,
+        tpb: g_tpb,
+        n2w: g_n2w.to_vec()?,
+        n2b: g_n2b.to_vec()?,
+        c2w: g_c2w.to_vec()?,
+        c2b: g_c2b.to_vec()?,
+        sw: g_sw,
+        sb: g_sb,
+    };
+    Ok((dx, g, d_silu_temb))
+}
+
+fn attn_backward(
+    gpu: &Gpu,
+    aw: &AttnW,
+    c: &AttnCache,
+    dout: &[f32],
+    n: usize,
+    h: usize,
+    wd: usize,
+    max_heads: usize,
+) -> Result<(Vec<f32>, AttnGrads), String> {
+    let ch = aw.ch;
+    let hw = h * wd;
+    let (d_o, g_pw, g_pb) = kernels::conv1x1_bwd(gpu, &c.o, &aw.proj_w, dout, n, ch, hw, ch)?;
+    let heads = heads_for(ch, max_heads);
+    let d = ch / heads;
+    let d_att = kernels::nchw_to_bhnd(gpu, &d_o, n, ch, h, wd, heads)?;
+    let (d_qt, d_kt, d_vt) = kernels::attention_bwd(gpu, &c.qt, &c.kt, &c.vt, &d_att, n * heads, hw, d)?;
+    let d_q = kernels::bhnd_to_nchw(gpu, &d_qt, n, ch, h, wd, heads)?;
+    let d_k = kernels::bhnd_to_nchw(gpu, &d_kt, n, ch, h, wd, heads)?;
+    let d_v = kernels::bhnd_to_nchw(gpu, &d_vt, n, ch, h, wd, heads)?;
+
+    let wq = aw.qkv_w[0..ch * ch].to_vec();
+    let wk = aw.qkv_w[ch * ch..2 * ch * ch].to_vec();
+    let wv = aw.qkv_w[2 * ch * ch..3 * ch * ch].to_vec();
+    let (d_nq, g_wq, g_bq) = kernels::conv1x1_bwd(gpu, &c.nrm, &wq, &d_q, n, ch, hw, ch)?;
+    let (d_nk, g_wk, g_bk) = kernels::conv1x1_bwd(gpu, &c.nrm, &wk, &d_k, n, ch, hw, ch)?;
+    let (d_nv, g_wv, g_bv) = kernels::conv1x1_bwd(gpu, &c.nrm, &wv, &d_v, n, ch, hw, ch)?;
+
+    let d_n: Vec<f32> = (0..d_nq.len()).map(|i| d_nq[i] + d_nk[i] + d_nv[i]).collect();
+    let (_, mean, rstd) =
+        kernels::group_norm_fwd(gpu, &c.x, &aw.norm_w, &aw.norm_b, n, ch, h, wd, groups_for(ch), 1e-5)?;
+    let (d_xn, g_nw, g_nb) =
+        kernels::group_norm_bwd(gpu, &d_n, &c.x, &aw.norm_w, &mean, &rstd, n, ch, h, wd, groups_for(ch))?;
+    let dx = add(&d_xn, dout);
+
+    let mut qkvw = Vec::with_capacity(3 * ch * ch);
+    qkvw.extend_from_slice(&g_wq);
+    qkvw.extend_from_slice(&g_wk);
+    qkvw.extend_from_slice(&g_wv);
+    let mut qkvb = Vec::with_capacity(3 * ch);
+    qkvb.extend_from_slice(&g_bq);
+    qkvb.extend_from_slice(&g_bk);
+    qkvb.extend_from_slice(&g_bv);
+
+    Ok((
+        dx,
+        AttnGrads { nw: g_nw, nb: g_nb, qkvw, qkvb, pw: g_pw, pb: g_pb },
+    ))
+}
+
+fn add_to(a: &mut [f32], b: &[f32]) {
+    for (x, y) in a.iter_mut().zip(b) {
+        *x += y;
+    }
+}
+
+/// Backward pass: given dL/d(out) returns every parameter gradient.
+pub fn backward(
+    gpu: &Gpu,
+    m: &Unet,
+    cache: &UnetCache,
+    d_out: &[f32],
+    tc: bool,
+) -> Result<UnetGrads, String> {
+    let cfg = &m.cfg;
+    let h0 = cfg.image_size;
+    let n = cache.x_in.len() / (cfg.in_ch * h0 * h0);
+    let nl = cfg.n_levels();
+    let t_silu: Vec<f32> = cache.temb.iter().map(|v| silu_scalar(*v)).collect();
+    let mut d_silu_temb = vec![0f32; cfg.time_dim];
+
+    // final norm -> silu -> conv
+    let base_ch = cfg.level_ch(0);
+    let (h_silu, mean_f, rstd_f) = kernels::group_norm_silu_fwd(
+        gpu, &cache.final_in, &m.final_norm_w, &m.final_norm_b, n, base_ch, h0, h0, groups_for(base_ch), 1e-5,
+    )?;
+    let (d_fgn, g_fw, g_fb) = conv3_bwd(gpu, &h_silu, &m.final_w, d_out, n, base_ch, h0, h0, cfg.out_ch, tc)?;
+    let (d_h0, g_fnw, g_fnb) = kernels::group_norm_silu_bwd(
+        gpu, &d_fgn, &cache.final_in, &m.final_norm_w, &m.final_norm_b, &mean_f, &rstd_f, n, base_ch, h0, h0, groups_for(base_ch),
+    )?;
+    let mut d_h = d_h0;
+
+    let mut up_grads: Vec<Vec<BlockGrads>> = Vec::new();
+    let mut up_conv_grads: Vec<Option<(Vec<f32>, Vec<f32>)>> = Vec::new();
+    let mut d_skips: Vec<Vec<f32>> = Vec::new();
+
+    for idx in (0..nl).rev() {
+        let level = nl - 1 - idx;
+        let skip_ch = cfg.level_ch(level);
+        let r = cfg.level_res(level);
+
+        if let Some((w, _b)) = &m.up_conv[idx] {
+            let r2 = r * 2;
+            let h_up = cache.up_conv_in[idx].as_ref().ok_or("unet: missing up_conv cache")?;
+            let (d_hup, g_w, g_b) = conv3_bwd(gpu, h_up, w, &d_h, n, skip_ch, r2, r2, skip_ch, tc)?;
+            up_conv_grads.push(Some((g_w, g_b)));
+            d_h = kernels::upsample2x_bwd(gpu, &d_hup, n, skip_ch, r, r)?;
+        } else {
+            up_conv_grads.push(None);
+        }
+
+        let mut bgrads: Vec<BlockGrads> = Vec::new();
+        let mut d = d_h.clone();
+        for bi in (0..m.up[idx].len()).rev() {
+            match (&m.up[idx][bi], &cache.up[idx][bi]) {
+                (Block::Res(rb), BlockCache::Res(c)) => {
+                    let (dx, g, d_st) = resblock_backward(gpu, rb, c, &d, &t_silu, n, r, r, tc)?;
+                    add_to(&mut d_silu_temb, &d_st);
+                    bgrads.push(BlockGrads::Res(g));
+                    d = dx;
+                }
+                (Block::Attn(aw), BlockCache::Attn(c)) => {
+                    let (dx, g) = attn_backward(gpu, aw, c, &d, n, r, r, cfg.heads)?;
+                    bgrads.push(BlockGrads::Attn(g));
+                    d = dx;
+                }
+                _ => return Err("unet: cache/block mismatch".to_string()),
+            }
+        }
+        bgrads.reverse();
+        up_grads.push(bgrads);
+
+        // split the concat gradient: [prev | skip]
+        let ch_prev = cfg.level_ch(if level + 1 < nl { level + 1 } else { nl - 1 });
+        let hw = r * r;
+        let mut d_prev = vec![0f32; n * ch_prev * hw];
+        let mut d_skip = vec![0f32; n * skip_ch * hw];
+        for ni in 0..n {
+            let off = ni * (ch_prev + skip_ch) * hw;
+            d_prev[ni * ch_prev * hw..(ni + 1) * ch_prev * hw]
+                .copy_from_slice(&d[off..off + ch_prev * hw]);
+            d_skip[ni * skip_ch * hw..(ni + 1) * skip_ch * hw]
+                .copy_from_slice(&d[off + ch_prev * hw..off + (ch_prev + skip_ch) * hw]);
+        }
+        d_skips.push(d_skip);
+        d_h = d_prev;
+    }
+    up_grads.reverse();
+    up_conv_grads.reverse();
+
+    // mid
+    let r_mid = cfg.level_res(nl - 1);
+    let (d_m2, g_m2, d_st) = match &cache.mid2 {
+        BlockCache::Res(c) => resblock_backward(gpu, &m.mid2, c, &d_h, &t_silu, n, r_mid, r_mid, tc)?,
+        _ => return Err("unet: mid2 cache mismatch".to_string()),
+    };
+    add_to(&mut d_silu_temb, &d_st);
+    let (d_ma, g_ma) = match &cache.mid_attn {
+        BlockCache::Attn(c) => attn_backward(gpu, &m.mid_attn, c, &d_m2, n, r_mid, r_mid, cfg.heads)?,
+        _ => return Err("unet: mid_attn cache mismatch".to_string()),
+    };
+    let (d_m1, g_m1, d_st) = match &cache.mid1 {
+        BlockCache::Res(c) => resblock_backward(gpu, &m.mid1, c, &d_ma, &t_silu, n, r_mid, r_mid, tc)?,
+        _ => return Err("unet: mid1 cache mismatch".to_string()),
+    };
+    add_to(&mut d_silu_temb, &d_st);
+
+    // down (reversed)
+    let mut down_grads: Vec<Vec<BlockGrads>> = (0..nl).map(|_| Vec::new()).collect();
+    let mut down_conv_grads: Vec<Option<(Vec<f32>, Vec<f32>)>> = (0..nl).map(|_| None).collect();
+    let mut d_cur = d_m1;
+    for level in (0..nl).rev() {
+        let r = cfg.level_res(level);
+        // add the skip gradient coming from the up path
+        let sk = &d_skips[level];
+        add_to(&mut d_cur, sk);
+        let mut bgrads: Vec<BlockGrads> = Vec::new();
+        for bi in (0..m.down[level].len()).rev() {
+            match (&m.down[level][bi], &cache.down[level][bi]) {
+                (Block::Res(rb), BlockCache::Res(c)) => {
+                    let (dx, g, d_st) = resblock_backward(gpu, rb, c, &d_cur, &t_silu, n, r, r, tc)?;
+                    add_to(&mut d_silu_temb, &d_st);
+                    bgrads.push(BlockGrads::Res(g));
+                    d_cur = dx;
+                }
+                (Block::Attn(aw), BlockCache::Attn(c)) => {
+                    let (dx, g) = attn_backward(gpu, aw, c, &d_cur, n, r, r, cfg.heads)?;
+                    bgrads.push(BlockGrads::Attn(g));
+                    d_cur = dx;
+                }
+                _ => return Err("unet: down cache mismatch".to_string()),
+            }
+        }
+        bgrads.reverse();
+        down_grads[level] = bgrads;
+
+        if level > 0 {
+            let rprev = cfg.level_res(level - 1);
+            let chprev = cfg.level_ch(level - 1);
+            let (w, _b) = m.down_conv[level - 1].as_ref().ok_or("unet: missing down conv")?;
+            let x_in = cache.down_conv_in[level - 1].as_ref().ok_or("unet: missing down conv cache")?;
+            let (d_prev, g_w, g_b) = kernels::conv3x3_s2_bwd(gpu, x_in, w, &d_cur, n, chprev, rprev, rprev, chprev)?;
+            down_conv_grads[level - 1] = Some((g_w, g_b));
+            d_cur = d_prev;
+        }
+    }
+
+    // init conv
+    let (d_x, g_iw, g_ib) = conv3_bwd(gpu, &cache.x_in, &m.init_w, &d_cur, n, cfg.in_ch, h0, h0, cfg.base_channels, tc)?;
+    let _ = d_x;
+
+    // time path: temb -> silu -> per-block tp -> time_mlp -> emb
+    let d_temb = kernels::silu_bwd(gpu, &cache.temb, &d_silu_temb)?;
+    let td = cfg.time_dim;
+    let td4 = td * 4;
+    let mut g_w2 = vec![0f32; td * td4];
+    for o in 0..td {
+        for i in 0..td4 {
+            g_w2[o * td4 + i] = d_temb[o] * cache.z1[i];
+        }
+    }
+    let g_b2 = d_temb.clone();
+    let mut dz1 = vec![0f32; td4];
+    for o in 0..td {
+        for i in 0..td4 {
+            dz1[i] += m.time_w2[o * td4 + i] * d_temb[o];
+        }
+    }
+    let dy1 = kernels::silu_bwd(gpu, &cache.y1, &dz1)?;
+    let mut g_w1 = vec![0f32; td4 * td];
+    for o in 0..td4 {
+        for i in 0..td {
+            g_w1[o * td + i] = dy1[o] * cache.emb[i];
+        }
+    }
+    let g_b1 = dy1.clone();
+
+    Ok(UnetGrads {
+        time_w1: g_w1,
+        time_b1: g_b1,
+        time_w2: g_w2,
+        time_b2: g_b2,
+        init_w: g_iw,
+        init_b: g_ib,
+        down: down_grads,
+        down_conv: down_conv_grads,
+        mid1: BlockGrads::Res(g_m1),
+        mid_attn: BlockGrads::Attn(g_ma),
+        mid2: BlockGrads::Res(g_m2),
+        up: up_grads,
+        up_conv: up_conv_grads,
+        final_nw: g_fnw,
+        final_nb: g_fnb,
+        final_w: g_fw,
+        final_b: g_fb,
+    })
+}
+
+/// The weights in the same order as the dump / gradient list.
+pub fn flatten_weights(m: &Unet) -> Vec<Vec<f32>> {
+    let mut out = Vec::new();
+    out.push(m.time_w1.clone());
+    out.push(m.time_b1.clone());
+    out.push(m.time_w2.clone());
+    out.push(m.time_b2.clone());
+    out.push(m.init_w.clone());
+    out.push(m.init_b.clone());
+    let push_res = |out: &mut Vec<Vec<f32>>, rb: &ResBlockW| {
+        out.push(rb.norm1_w.clone());
+        out.push(rb.norm1_b.clone());
+        out.push(rb.conv1_w.clone());
+        out.push(rb.conv1_b.clone());
+        out.push(rb.tp_w.clone());
+        out.push(rb.tp_b.clone());
+        out.push(rb.norm2_w.clone());
+        out.push(rb.norm2_b.clone());
+        out.push(rb.conv2_w.clone());
+        out.push(rb.conv2_b.clone());
+        out.push(rb.skip_w.clone());
+        out.push(rb.skip_b.clone());
+    };
+    let push_attn = |out: &mut Vec<Vec<f32>>, aw: &AttnW| {
+        out.push(aw.norm_w.clone());
+        out.push(aw.norm_b.clone());
+        out.push(aw.qkv_w.clone());
+        out.push(aw.qkv_b.clone());
+        out.push(aw.proj_w.clone());
+        out.push(aw.proj_b.clone());
+    };
+    for (li, level) in m.down.iter().enumerate() {
+        for b in level {
+            match b {
+                Block::Res(rb) => push_res(&mut out, rb),
+                Block::Attn(aw) => push_attn(&mut out, aw),
+            }
+        }
+        if let Some((w, b)) = &m.down_conv[li] {
+            out.push(w.clone());
+            out.push(b.clone());
+        }
+    }
+    push_res(&mut out, &m.mid1);
+    push_attn(&mut out, &m.mid_attn);
+    push_res(&mut out, &m.mid2);
+    for idx in 0..m.up.len() {
+        for b in &m.up[idx] {
+            match b {
+                Block::Res(rb) => push_res(&mut out, rb),
+                Block::Attn(aw) => push_attn(&mut out, aw),
+            }
+        }
+        if let Some((w, b)) = &m.up_conv[idx] {
+            out.push(w.clone());
+            out.push(b.clone());
+        }
+    }
+    out.push(m.final_norm_w.clone());
+    out.push(m.final_norm_b.clone());
+    out.push(m.final_w.clone());
+    out.push(m.final_b.clone());
+    out
+}
+
+
+// ---------------------------------------------------------------- weight plumbing + random init
+
+/// The real FFHQ-64 model: 14,148,547 parameters, same as `ffhq_diffusion/model.py`.
+pub fn ffhq64_config() -> UnetConfig {
+    UnetConfig {
+        image_size: 64,
+        base_channels: 64,
+        time_dim: 256,
+        heads: 4,
+        num_res_blocks: 2,
+        mults: vec![1, 2, 2, 4],
+        in_ch: 3,
+        out_ch: 3,
+        attention_resolutions: vec![16, 8],
+    }
+}
+
+/// Deterministic LCG so runs are repeatable without any dependency.
+pub struct Rng(pub u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Rng {
+        Rng(seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407))
+    }
+    pub fn next_u32(&mut self) -> u32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 33) as u32
+    }
+    /// Uniform in [0, 1).
+    pub fn next_f32(&mut self) -> f32 {
+        (self.next_u32() >> 8) as f32 / 16_777_216.0
+    }
+    /// Standard normal (Box-Muller).
+    pub fn normal(&mut self) -> f32 {
+        let u1 = self.next_f32().max(1e-7);
+        let u2 = self.next_f32();
+        (-2.0 * u1.ln()).sqrt() * (2.0 * std::f32::consts::PI * u2).cos()
+    }
+    /// Uniform in [0, n).
+    pub fn below(&mut self, n: usize) -> usize {
+        (self.next_u32() as usize) % n.max(1)
+    }
+    fn vec(&mut self, n: usize, scale: f32) -> Vec<f32> {
+        (0..n).map(|_| (self.next_f32() - 0.5) * scale).collect()
+    }
+}
+
+fn rand_res(rng: &mut Rng, in_ch: usize, out_ch: usize, time_dim: usize) -> ResBlockW {
+    let identity_skip = in_ch == out_ch;
+    ResBlockW {
+        in_ch,
+        out_ch,
+        norm1_w: vec![1.0; in_ch],
+        norm1_b: vec![0.0; in_ch],
+        conv1_w: rng.vec(out_ch * in_ch * 9, 0.1),
+        conv1_b: vec![0.0; out_ch],
+        tp_w: rng.vec(out_ch * time_dim, 0.1),
+        tp_b: vec![0.0; out_ch],
+        norm2_w: vec![1.0; out_ch],
+        norm2_b: vec![0.0; out_ch],
+        conv2_w: rng.vec(out_ch * out_ch * 9, 0.1),
+        conv2_b: vec![0.0; out_ch],
+        skip_w: if identity_skip { vec![] } else { rng.vec(out_ch * in_ch, 0.1) },
+        skip_b: if identity_skip { vec![] } else { vec![0.0; out_ch] },
+    }
+}
+
+fn rand_attn(rng: &mut Rng, ch: usize) -> AttnW {
+    AttnW {
+        ch,
+        norm_w: vec![1.0; ch],
+        norm_b: vec![0.0; ch],
+        qkv_w: rng.vec(3 * ch * ch, 0.1),
+        qkv_b: vec![0.0; 3 * ch],
+        proj_w: rng.vec(ch * ch, 0.1),
+        proj_b: vec![0.0; ch],
+    }
+}
+
+/// A randomly initialised model with the exact layout `load_with_io` reads.
+pub fn random_unet(cfg: UnetConfig, seed: u64) -> Unet {
+    let mut rng = Rng::new(seed);
+    let td = cfg.time_dim;
+    let nl = cfg.n_levels();
+
+    let mut down = Vec::new();
+    let mut down_conv = Vec::new();
+    for i in 0..nl {
+        let mut cur_in = if i == 0 { cfg.base_channels } else { cfg.level_ch(i - 1) };
+        let ch_out = cfg.level_ch(i);
+        let mut blocks = Vec::new();
+        for _ in 0..cfg.num_res_blocks {
+            blocks.push(Block::Res(rand_res(&mut rng, cur_in, ch_out, td)));
+            cur_in = ch_out;
+        }
+        if cfg.has_attn(cfg.level_res(i)) {
+            blocks.push(Block::Attn(rand_attn(&mut rng, ch_out)));
+        }
+        down.push(blocks);
+        if i < nl - 1 {
+            let c = cfg.level_ch(i);
+            down_conv.push(Some((rng.vec(c * c * 9, 0.1), vec![0.0; c])));
+        } else {
+            down_conv.push(None);
+        }
+    }
+
+    let ch_last = cfg.level_ch(nl - 1);
+    let mid1 = rand_res(&mut rng, ch_last, ch_last, td);
+    let mid_attn = rand_attn(&mut rng, ch_last);
+    let mid2 = rand_res(&mut rng, ch_last, ch_last, td);
+
+    let mut up = Vec::new();
+    let mut up_conv = Vec::new();
+    let mut cur = ch_last;
+    for idx in 0..nl {
+        let i = nl - 1 - idx;
+        let skip = cfg.level_ch(i);
+        let mut blocks = vec![
+            Block::Res(rand_res(&mut rng, cur + skip, skip, td)),
+            Block::Res(rand_res(&mut rng, skip, skip, td)),
+        ];
+        if cfg.has_attn(cfg.level_res(i)) {
+            blocks.push(Block::Attn(rand_attn(&mut rng, skip)));
+        }
+        up.push(blocks);
+        if i > 0 {
+            up_conv.push(Some((rng.vec(skip * skip * 9, 0.1), vec![0.0; skip])));
+        } else {
+            up_conv.push(None);
+        }
+        cur = skip;
+    }
+
+    let base_ch = cfg.level_ch(0);
+    Unet {
+        time_w1: rng.vec(td * 4 * td, 0.1),
+        time_b1: vec![0.0; td * 4],
+        time_w2: rng.vec(td * td * 4, 0.1),
+        time_b2: vec![0.0; td],
+        init_w: rng.vec(cfg.base_channels * cfg.in_ch * 9, 0.1),
+        init_b: vec![0.0; cfg.base_channels],
+        down,
+        down_conv,
+        mid1,
+        mid_attn,
+        mid2,
+        up,
+        up_conv,
+        final_norm_w: vec![1.0; base_ch],
+        final_norm_b: vec![0.0; base_ch],
+        final_w: rng.vec(cfg.out_ch * base_ch * 9, 0.1),
+        final_b: vec![0.0; cfg.out_ch],
+        cfg,
+    }
+}
+
+fn put_weight(dst: &mut Vec<f32>, src: &[Vec<f32>], i: &mut usize) -> Result<(), String> {
+    if *i >= src.len() {
+        return Err("set_weights: not enough tensors".to_string());
+    }
+    if dst.len() != src[*i].len() {
+        return Err(format!(
+            "set_weights: tensor {} has {} values, expected {}",
+            *i,
+            src[*i].len(),
+            dst.len()
+        ));
+    }
+    dst.copy_from_slice(&src[*i]);
+    *i += 1;
+    Ok(())
+}
+
+/// Write a weight list (in `flatten_weights` order) back into the model.
+pub fn set_weights(m: &mut Unet, tensors: &[Vec<f32>]) -> Result<(), String> {
+    let mut i = 0usize;
+    put_weight(&mut m.time_w1, tensors, &mut i)?;
+    put_weight(&mut m.time_b1, tensors, &mut i)?;
+    put_weight(&mut m.time_w2, tensors, &mut i)?;
+    put_weight(&mut m.time_b2, tensors, &mut i)?;
+    put_weight(&mut m.init_w, tensors, &mut i)?;
+    put_weight(&mut m.init_b, tensors, &mut i)?;
+
+    fn put_res(rb: &mut ResBlockW, t: &[Vec<f32>], i: &mut usize) -> Result<(), String> {
+        put_weight(&mut rb.norm1_w, t, i)?;
+        put_weight(&mut rb.norm1_b, t, i)?;
+        put_weight(&mut rb.conv1_w, t, i)?;
+        put_weight(&mut rb.conv1_b, t, i)?;
+        put_weight(&mut rb.tp_w, t, i)?;
+        put_weight(&mut rb.tp_b, t, i)?;
+        put_weight(&mut rb.norm2_w, t, i)?;
+        put_weight(&mut rb.norm2_b, t, i)?;
+        put_weight(&mut rb.conv2_w, t, i)?;
+        put_weight(&mut rb.conv2_b, t, i)?;
+        put_weight(&mut rb.skip_w, t, i)?;
+        put_weight(&mut rb.skip_b, t, i)?;
+        Ok(())
+    }
+    fn put_attn(aw: &mut AttnW, t: &[Vec<f32>], i: &mut usize) -> Result<(), String> {
+        put_weight(&mut aw.norm_w, t, i)?;
+        put_weight(&mut aw.norm_b, t, i)?;
+        put_weight(&mut aw.qkv_w, t, i)?;
+        put_weight(&mut aw.qkv_b, t, i)?;
+        put_weight(&mut aw.proj_w, t, i)?;
+        put_weight(&mut aw.proj_b, t, i)?;
+        Ok(())
+    }
+
+    let nl = m.down.len();
+    for li in 0..nl {
+        for b in m.down[li].iter_mut() {
+            match b {
+                Block::Res(rb) => put_res(rb, tensors, &mut i)?,
+                Block::Attn(aw) => put_attn(aw, tensors, &mut i)?,
+            }
+        }
+        if let Some((w, bb)) = m.down_conv[li].as_mut() {
+            put_weight(w, tensors, &mut i)?;
+            put_weight(bb, tensors, &mut i)?;
+        }
+    }
+    put_res(&mut m.mid1, tensors, &mut i)?;
+    put_attn(&mut m.mid_attn, tensors, &mut i)?;
+    put_res(&mut m.mid2, tensors, &mut i)?;
+    for idx in 0..m.up.len() {
+        for b in m.up[idx].iter_mut() {
+            match b {
+                Block::Res(rb) => put_res(rb, tensors, &mut i)?,
+                Block::Attn(aw) => put_attn(aw, tensors, &mut i)?,
+            }
+        }
+        if let Some((w, bb)) = m.up_conv[idx].as_mut() {
+            put_weight(w, tensors, &mut i)?;
+            put_weight(bb, tensors, &mut i)?;
+        }
+    }
+    put_weight(&mut m.final_norm_w, tensors, &mut i)?;
+    put_weight(&mut m.final_norm_b, tensors, &mut i)?;
+    put_weight(&mut m.final_w, tensors, &mut i)?;
+    put_weight(&mut m.final_b, tensors, &mut i)?;
+    if i != tensors.len() {
+        return Err(format!("set_weights: {} tensors left over", tensors.len() - i));
+    }
+    Ok(())
+}

@@ -1,0 +1,20 @@
+[package]
+name = "ffhq-diffusion-rs"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-dependency Rust port of ffhq-ddpm-4gb: DDPM training on the GPU through the CUDA driver API"
+license = "MIT"
+build = "build.rs"
+
+[lib]
+name = "ffhq_diffusion_rs"
+path = "src/lib.rs"
+
+[dependencies]
+# none, by design. The only external interface is the NVIDIA driver
+# (nvcuda.dll on Windows, libcuda.so.1 on Linux), loaded at runtime in src/gpu.rs.
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

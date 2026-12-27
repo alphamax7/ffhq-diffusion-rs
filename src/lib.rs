@@ -1,0 +1,23 @@
+//! Zero-dependency Rust port of ffhq-ddpm-4gb.
+//!
+//! Modules:
+//! - [`gpu`]: raw CUDA driver API bindings (nvcuda.dll / libcuda.so.1), loaded at runtime
+//! - [`kernels`]: hand-written PTX kernels and their launch helpers
+//! - [`diffusion`]: noise schedule and sampler maths (CPU, pure f64)
+
+pub mod data;
+pub mod diffusion;
+pub mod gpu;
+pub mod kernels;
+pub mod unet;
+
+/// Crate version from Cargo.toml.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Build timestamp, set by build.rs.
+pub const BUILD_STAMP: &str = env!("BUILD_STAMP");
+
+/// Print the build line: `ffhq-diffusion-rs 0.1.0 (built 2026-12-27 06:40:00 UTC)`.
+pub fn print_version() {
+    println!("ffhq-diffusion-rs {} (built {})", VERSION, BUILD_STAMP);
+}

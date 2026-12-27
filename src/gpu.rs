@@ -1,0 +1,419 @@
+//! Raw CUDA driver API bindings, loaded at runtime.
+//!
+//! No crates and no link-time dependency: the symbols come from the NVIDIA driver
+//! (`nvcuda.dll` on Windows, `libcuda.so.1` on Linux), which is already installed
+//! on any machine with an NVIDIA GPU.
+
+#![allow(non_snake_case)]
+
+use std::cell::RefCell;
+use std::ffi::{c_void, CStr, CString};
+use std::rc::Rc;
+
+pub type CUresult = i32;
+pub type CUdevice = i32;
+pub type CUdeviceptr = u64;
+pub type CUcontext = *mut c_void;
+pub type CUmodule = *mut c_void;
+pub type CUfunction = *mut c_void;
+
+pub const CUDA_SUCCESS: CUresult = 0;
+
+#[cfg(windows)]
+mod loader {
+    use std::ffi::c_void;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryA(name: *const u8) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+    }
+
+    /// `nvcuda.dll` ships with the NVIDIA driver - nothing to install.
+    pub fn open() -> Option<*mut c_void> {
+        let h = unsafe { LoadLibraryA(b"nvcuda.dll\0".as_ptr()) };
+        if h.is_null() {
+            None
+        } else {
+            Some(h)
+        }
+    }
+
+    pub unsafe fn sym(module: *mut c_void, name: &str) -> *mut c_void {
+        let c = std::ffi::CString::new(name).unwrap();
+        GetProcAddress(module, c.as_ptr() as *const u8)
+    }
+}
+
+#[cfg(unix)]
+mod loader {
+    use std::ffi::c_void;
+
+    extern "C" {
+        fn dlopen(filename: *const i8, flag: i32) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, symbol: *const i8) -> *mut c_void;
+    }
+
+    const RTLD_NOW: i32 = 2;
+
+    pub fn open() -> Option<*mut c_void> {
+        for name in ["libcuda.so.1\0", "libcuda.so\0"] {
+            let h = unsafe { dlopen(name.as_ptr() as *const i8, RTLD_NOW) };
+            if !h.is_null() {
+                return Some(h);
+            }
+        }
+        None
+    }
+
+    pub unsafe fn sym(module: *mut c_void, name: &str) -> *mut c_void {
+        let c = std::ffi::CString::new(name).unwrap();
+        dlsym(module, c.as_ptr())
+    }
+}
+
+type FnCuInit = unsafe extern "system" fn(u32) -> CUresult;
+type FnCuDeviceGetCount = unsafe extern "system" fn(*mut i32) -> CUresult;
+type FnCuDeviceGet = unsafe extern "system" fn(*mut CUdevice, i32) -> CUresult;
+type FnCuDeviceGetName = unsafe extern "system" fn(*mut i8, i32, CUdevice) -> CUresult;
+type FnCuCtxCreate = unsafe extern "system" fn(*mut CUcontext, u32, CUdevice) -> CUresult;
+type FnCuCtxDestroy = unsafe extern "system" fn(CUcontext) -> CUresult;
+type FnCuMemAlloc = unsafe extern "system" fn(*mut CUdeviceptr, usize) -> CUresult;
+type FnCuMemFree = unsafe extern "system" fn(CUdeviceptr) -> CUresult;
+type FnCuMemcpyHtoD = unsafe extern "system" fn(CUdeviceptr, *const c_void, usize) -> CUresult;
+type FnCuMemcpyDtoH = unsafe extern "system" fn(*mut c_void, CUdeviceptr, usize) -> CUresult;
+type FnCuModuleLoadDataEx = unsafe extern "system" fn(
+    *mut CUmodule,
+    *const c_void,
+    u32,
+    *mut i32,
+    *mut *mut c_void,
+) -> CUresult;
+type FnCuModuleUnload = unsafe extern "system" fn(CUmodule) -> CUresult;
+type FnCuModuleGetFunction =
+    unsafe extern "system" fn(*mut CUfunction, CUmodule, *const i8) -> CUresult;
+type FnCuLaunchKernel = unsafe extern "system" fn(
+    CUfunction,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    *mut c_void,
+    *mut *mut c_void,
+    *mut *mut c_void,
+) -> CUresult;
+type FnCuCtxSynchronize = unsafe extern "system" fn() -> CUresult;
+type FnCuGetErrorString = unsafe extern "system" fn(CUresult, *mut *const i8) -> CUresult;
+
+macro_rules! load_fn {
+    ($lib:expr, $ty:ty, $names:expr) => {{
+        let mut p = std::ptr::null_mut();
+        for n in $names {
+            p = unsafe { loader::sym($lib, n) };
+            if !p.is_null() {
+                break;
+            }
+        }
+        if p.is_null() {
+            return Err(format!(
+                "CUDA driver symbol not found: {} (is the NVIDIA driver installed?)",
+                $names[0]
+            ));
+        }
+        unsafe { std::mem::transmute::<*mut c_void, $ty>(p) }
+    }};
+}
+
+/// The driver's function table. One instance per process is enough; `Gpu` owns it.
+pub struct Cuda {
+    #[allow(dead_code)] // kept alive so the library stays loaded
+    lib: *mut c_void,
+    cuInit: FnCuInit,
+    cuDeviceGetCount: FnCuDeviceGetCount,
+    cuDeviceGet: FnCuDeviceGet,
+    cuDeviceGetName: FnCuDeviceGetName,
+    cuCtxCreate: FnCuCtxCreate,
+    cuCtxDestroy: FnCuCtxDestroy,
+    cuMemAlloc: FnCuMemAlloc,
+    cuMemFree: FnCuMemFree,
+    cuMemcpyHtoD: FnCuMemcpyHtoD,
+    cuMemcpyDtoH: FnCuMemcpyDtoH,
+    cuModuleLoadDataEx: FnCuModuleLoadDataEx,
+    cuModuleUnload: FnCuModuleUnload,
+    cuModuleGetFunction: FnCuModuleGetFunction,
+    cuLaunchKernel: FnCuLaunchKernel,
+    cuCtxSynchronize: FnCuCtxSynchronize,
+    cuGetErrorString: FnCuGetErrorString,
+    /// Freed device blocks kept for reuse: (pointer, length in floats).
+    pool: RefCell<Vec<(CUdeviceptr, usize)>>,
+}
+
+impl Cuda {
+    /// A cached block of exactly `floats` floats, if one is free.
+    fn pool_take(&self, floats: usize) -> Option<CUdeviceptr> {
+        let mut pool = self.pool.borrow_mut();
+        let pos = pool.iter().position(|&(_, n)| n == floats)?;
+        Some(pool.swap_remove(pos).0)
+    }
+
+    /// Return a block to the pool (or really free it when the pool is full).
+    fn pool_give(&self, ptr: CUdeviceptr, floats: usize) {
+        const POOL_FLOATS: usize = 64 * 1024 * 1024; // 256 MB
+        let mut pool = self.pool.borrow_mut();
+        let cached: usize = pool.iter().map(|&(_, n)| n).sum();
+        if cached + floats > POOL_FLOATS {
+            unsafe { (self.cuMemFree)(ptr) };
+        } else {
+            pool.push((ptr, floats));
+        }
+    }
+
+    fn load() -> Result<Cuda, String> {
+        let lib = loader::open().ok_or_else(|| {
+            "CUDA driver library not found (nvcuda.dll / libcuda.so.1)".to_string()
+        })?;
+        Ok(Cuda {
+            lib,
+            cuInit: load_fn!(lib, FnCuInit, ["cuInit"]),
+            cuDeviceGetCount: load_fn!(lib, FnCuDeviceGetCount, ["cuDeviceGetCount"]),
+            cuDeviceGet: load_fn!(lib, FnCuDeviceGet, ["cuDeviceGet"]),
+            cuDeviceGetName: load_fn!(lib, FnCuDeviceGetName, ["cuDeviceGetName"]),
+            cuCtxCreate: load_fn!(lib, FnCuCtxCreate, ["cuCtxCreate_v2", "cuCtxCreate"]),
+            cuCtxDestroy: load_fn!(lib, FnCuCtxDestroy, ["cuCtxDestroy_v2", "cuCtxDestroy"]),
+            cuMemAlloc: load_fn!(lib, FnCuMemAlloc, ["cuMemAlloc_v2", "cuMemAlloc"]),
+            cuMemFree: load_fn!(lib, FnCuMemFree, ["cuMemFree_v2", "cuMemFree"]),
+            cuMemcpyHtoD: load_fn!(lib, FnCuMemcpyHtoD, ["cuMemcpyHtoD_v2", "cuMemcpyHtoD"]),
+            cuMemcpyDtoH: load_fn!(lib, FnCuMemcpyDtoH, ["cuMemcpyDtoH_v2", "cuMemcpyDtoH"]),
+            cuModuleLoadDataEx: load_fn!(lib, FnCuModuleLoadDataEx, ["cuModuleLoadDataEx"]),
+            cuModuleUnload: load_fn!(lib, FnCuModuleUnload, ["cuModuleUnload"]),
+            cuModuleGetFunction: load_fn!(lib, FnCuModuleGetFunction, ["cuModuleGetFunction"]),
+            cuLaunchKernel: load_fn!(lib, FnCuLaunchKernel, ["cuLaunchKernel"]),
+            cuCtxSynchronize: load_fn!(lib, FnCuCtxSynchronize, ["cuCtxSynchronize"]),
+            cuGetErrorString: load_fn!(lib, FnCuGetErrorString, ["cuGetErrorString"]),
+            pool: RefCell::new(Vec::new()),
+        })
+    }
+
+    fn check(&self, r: CUresult, what: &str) -> Result<(), String> {
+        if r == CUDA_SUCCESS {
+            return Ok(());
+        }
+        let mut s: *const i8 = std::ptr::null();
+        unsafe { (self.cuGetErrorString)(r, &mut s) };
+        let msg = if s.is_null() {
+            format!("CUDA error {r}")
+        } else {
+            unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned()
+        };
+        Err(format!("{what} failed: {msg} (code {r})"))
+    }
+}
+
+/// A CUDA context on device 0. Dropping it destroys the context and every buffer.
+pub struct Gpu {
+    cuda: Rc<Cuda>,
+    ctx: CUcontext,
+    pub name: String,
+}
+
+impl Gpu {
+    /// Load the driver, init it, pick device 0 and create a context.
+    pub fn new() -> Result<Gpu, String> {
+        let cuda = Cuda::load()?;
+        cuda.check(unsafe { (cuda.cuInit)(0) }, "cuInit")?;
+
+        let mut count: i32 = 0;
+        cuda.check(unsafe { (cuda.cuDeviceGetCount)(&mut count) }, "cuDeviceGetCount")?;
+        if count <= 0 {
+            return Err("no CUDA devices found".to_string());
+        }
+
+        let mut dev: CUdevice = 0;
+        cuda.check(unsafe { (cuda.cuDeviceGet)(&mut dev, 0) }, "cuDeviceGet")?;
+
+        let mut buf = [0i8; 128];
+        cuda.check(
+            unsafe { (cuda.cuDeviceGetName)(buf.as_mut_ptr(), 128, dev) },
+            "cuDeviceGetName",
+        )?;
+        let name = unsafe { CStr::from_ptr(buf.as_ptr()) }
+            .to_string_lossy()
+            .into_owned();
+
+        let mut ctx: CUcontext = std::ptr::null_mut();
+        cuda.check(unsafe { (cuda.cuCtxCreate)(&mut ctx, 0, dev) }, "cuCtxCreate")?;
+
+        Ok(Gpu { cuda: Rc::new(cuda), ctx, name })
+    }
+
+    pub fn alloc(&self, floats: usize) -> Result<Buffer, String> {
+        // Reuse a cached block of the same size: cuMemAlloc/cuMemFree cost far more
+        // than the small kernels we launch on them.
+        if let Some(ptr) = self.cuda.pool_take(floats) {
+            return Ok(Buffer { cuda: self.cuda.clone(), ptr, len: floats });
+        }
+        let mut ptr: CUdeviceptr = 0;
+        self.cuda
+            .check(unsafe { (self.cuda.cuMemAlloc)(&mut ptr, floats * 4) }, "cuMemAlloc")?;
+        Ok(Buffer { cuda: self.cuda.clone(), ptr, len: floats })
+    }
+
+    pub fn module(&self, ptx: &str) -> Result<Module, String> {
+        let c = CString::new(ptx).map_err(|_| "PTX source contains a NUL byte".to_string())?;
+        let mut m: CUmodule = std::ptr::null_mut();
+        // cuModuleLoadDataEx with a JIT error-log buffer: without it the driver only says
+        // "PTX JIT compilation failed" and the actual ptxas message is lost.
+        let mut log = vec![0u8; 8192];
+        let mut options: [i32; 2] = [5, 6]; // CU_JIT_ERROR_LOG_BUFFER, CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES
+        let mut values: [*mut c_void; 2] = [
+            log.as_mut_ptr() as *mut c_void,
+            log.len() as *mut c_void,
+        ];
+        let r = unsafe {
+            (self.cuda.cuModuleLoadDataEx)(
+                &mut m,
+                c.as_ptr() as *const c_void,
+                2,
+                options.as_mut_ptr(),
+                values.as_mut_ptr(),
+            )
+        };
+        if r != CUDA_SUCCESS {
+            let log = String::from_utf8_lossy(&log);
+            let log = log.trim_matches(char::from(0)).trim();
+            return Err(format!("cuModuleLoadDataEx failed (code {r}): {log}"));
+        }
+        Ok(Module { cuda: self.cuda.clone(), m })
+    }
+
+    pub fn synchronize(&self) -> Result<(), String> {
+        self.cuda.check(unsafe { (self.cuda.cuCtxSynchronize)() }, "cuCtxSynchronize")
+    }
+}
+
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        unsafe { (self.cuda.cuCtxDestroy)(self.ctx) };
+    }
+}
+
+/// A device buffer of `len` f32 values. Drop frees it.
+pub struct Buffer {
+    cuda: Rc<Cuda>,
+    ptr: CUdeviceptr,
+    pub len: usize,
+}
+
+impl Buffer {
+    pub fn from_slice(gpu: &Gpu, data: &[f32]) -> Result<Buffer, String> {
+        let b = gpu.alloc(data.len())?;
+        b.copy_from(data)?;
+        Ok(b)
+    }
+
+    pub fn zeros(gpu: &Gpu, len: usize) -> Result<Buffer, String> {
+        let b = gpu.alloc(len)?;
+        let zeros = vec![0f32; len];
+        b.copy_from(&zeros)?;
+        Ok(b)
+    }
+
+    pub fn copy_from(&self, data: &[f32]) -> Result<(), String> {
+        if data.len() != self.len {
+            return Err(format!("copy_from: buffer holds {} floats, got {}", self.len, data.len()));
+        }
+        if data.is_empty() {
+            return Ok(());
+        }
+        self.cuda.check(
+            unsafe { (self.cuda.cuMemcpyHtoD)(self.ptr, data.as_ptr() as *const c_void, data.len() * 4) },
+            "cuMemcpyHtoD",
+        )
+    }
+
+    pub fn to_vec(&self) -> Result<Vec<f32>, String> {
+        let mut out = vec![0f32; self.len];
+        if !out.is_empty() {
+            self.cuda.check(
+                unsafe { (self.cuda.cuMemcpyDtoH)(out.as_mut_ptr() as *mut c_void, self.ptr, self.len * 4) },
+                "cuMemcpyDtoH",
+            )?;
+        }
+        Ok(out)
+    }
+
+    pub fn ptr(&self) -> CUdeviceptr {
+        self.ptr
+    }
+}
+
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        self.cuda.pool_give(self.ptr, self.len);
+    }
+}
+
+/// A loaded PTX module.
+pub struct Module {
+    cuda: Rc<Cuda>,
+    m: CUmodule,
+}
+
+impl Module {
+    pub fn function(&self, name: &str) -> Result<Function, String> {
+        let c = CString::new(name).map_err(|_| "kernel name contains a NUL byte".to_string())?;
+        let mut f: CUfunction = std::ptr::null_mut();
+        self.cuda.check(
+            unsafe { (self.cuda.cuModuleGetFunction)(&mut f, self.m, c.as_ptr()) },
+            "cuModuleGetFunction",
+        )?;
+        Ok(Function { cuda: self.cuda.clone(), f })
+    }
+}
+
+impl Drop for Module {
+    fn drop(&mut self) {
+        unsafe { (self.cuda.cuModuleUnload)(self.m) };
+    }
+}
+
+/// One kernel entry point.
+pub struct Function {
+    cuda: Rc<Cuda>,
+    f: CUfunction,
+}
+
+impl Function {
+    /// `params` are pointers to the kernel arguments, in declaration order.
+    pub fn launch(
+        &self,
+        grid: (u32, u32, u32),
+        block: (u32, u32, u32),
+        shared: u32,
+        params: &mut [*mut c_void],
+    ) -> Result<(), String> {
+        let r = unsafe {
+            (self.cuda.cuLaunchKernel)(
+                self.f,
+                grid.0,
+                grid.1,
+                grid.2,
+                block.0,
+                block.1,
+                block.2,
+                shared,
+                std::ptr::null_mut(),
+                params.as_mut_ptr(),
+                std::ptr::null_mut(),
+            )
+        };
+        self.cuda.check(r, "cuLaunchKernel")
+    }
+
+    pub fn synchronize(&self) -> Result<(), String> {
+        self.cuda.check(unsafe { (self.cuda.cuCtxSynchronize)() }, "cuCtxSynchronize")
+    }
+}

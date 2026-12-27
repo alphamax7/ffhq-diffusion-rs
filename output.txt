@@ -1,0 +1,198 @@
+cargo test --release -- --nocapture
+warning: unused variable: `b`
+    --> src\unet.rs:1047:25
+     |
+1047 |         if let Some((w, b)) = &m.up_conv[idx] {
+     |                         ^ help: if this is intentional, prefix it with an underscore: `_b`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `ch_mid`
+    --> src\unet.rs:1098:9
+     |
+1098 |     let ch_mid = cfg.level_ch(nl - 1);
+     |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_ch_mid`
+
+warning: `ffhq-diffusion-rs` (lib) generated 2 warnings (run `cargo fix --lib -p ffhq-diffusion-rs` to apply 2 suggestions)
+warning: `ffhq-diffusion-rs` (lib test) generated 2 warnings (2 duplicates)
+    Finished `release` profile [optimized] target(s) in 0.04s
+     Running unittests src\lib.rs (target\release\build\ffhq-diffusion-rs/28483fb9b1b84f4a\out\ffhq_diffusion_rs-28483fb9b1b84f4a.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src\bin\train.rs (target\release\build\ffhq-diffusion-rs/8a00d7a04d019b79\out\train-8a00d7a04d019b79.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\bench.rs (target\release\build\ffhq-diffusion-rs/cf91706250d1e288\out\bench-cf91706250d1e288.exe)
+
+running 2 tests
+test bench_ops ... ignored
+test bench_unet_64 ... ignored
+
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\milestones.rs (target\release\build\ffhq-diffusion-rs/64f71308e7327447\out\milestones-64f71308e7327447.exe)
+
+running 19 tests
+ffhq-diffusion-rs 0.1.0 (built 2026-12-27 07:55:26 UTC)
+test m3_cosine_schedule_matches_pytorch ... ok
+test m4_q_sample_matches_pytorch ... ok
+test m0_zero_dependencies ... ok
+  m0  [x]  crate builds with zero dependencies
+  m1  [x]  CUDA driver loads, device name reported
+  m2  [x]  PTX vector add on the GPU
+  m3  [x]  cosine betas + alphas_cumprod match PyTorch
+  m4  [x]  q_sample matches PyTorch
+  m5  [x]  GEMM kernel matches a CPU reference
+  m6  [x]  conv3x3 forward + backward
+  m7  [x]  GroupNorm + SiLU forward + backward
+  m8  [x]  scaled-dot-product attention forward + backward
+  m9  [x]  UNet forward parity vs PyTorch (<1e-5)
+ m10  [x]  AdamW + EMA step parity
+ m11  [x]  DDIM sampler parity
+ m12  [x]  training step parity: loss + weight deltas
+test milestone_plan ... ok
+attention fwd (bh2 n8 d4): max diff 1.49e-8
+attention bwd: dQ 3.73e-9  dK 7.45e-9  dV 1.49e-8
+attention finite-difference check ok
+ddim step t=500->250 vs torch: max diff 5.96e-8
+conv3x3 fwd (n2 c3 8x8 -> oc4): max diff 5.96e-8
+silu fwd: max diff 2.38e-7
+gemm_tc 64x64x64: worst relative diff 8.49e-5 (tf32)
+conv3x3 bwd: dX 1.12e-8  dW 6.71e-8  dB 0.00e0
+conv3x3 finite-difference check ok
+ddim 5-step loop vs CPU: max diff 0.00e0
+silu bwd: max diff 4.47e-8
+device: NVIDIA GeForce RTX 3050 A Laptop GPU
+gemm 64x64x64: max abs diff 5.96e-7
+gemm_tc 33x45x17: worst relative diff 1.05e-4 (tf32)
+groupnorm fwd: y 2.38e-7  mean 5.59e-9  rstd 2.38e-7
+vadd: 4096 elements correct
+gemm 33x45x17: max abs diff 5.96e-8
+gemm_tc 128x96x40: worst relative diff 1.34e-4 (tf32)
+groupnorm bwd: dx 1.19e-7  dgamma 1.19e-7  dbeta 0.00e0
+groupnorm finite-difference check ok
+fused gn+silu fwd: max diff 0.00e0  stats 0.00e0
+conv tc (n1 c8 16x16 -> oc8): worst rel diff 2.49e-4
+adamw (3 steps): p 2.38e-7  m 7.45e-9  v 2.91e-11
+conv tc bwd (n1 c8 16x16 -> oc8): dX 2.40e-4  dW 1.90e-4  dB 0.00e0
+test m8_attention_forward_and_backward ... ok
+ema: max diff 0.00e0
+conv tc (n2 c3 8x8 -> oc4): worst rel diff 2.17e-4
+fused gn+silu bwd: dx 0.00e0  dgamma 0.00e0  dbeta 0.00e0
+conv tc bwd (n2 c3 8x8 -> oc4): dX 2.06e-4  dW 2.38e-4  dB 6.21e-8
+conv tc (n1 c16 9x11 -> oc12): worst rel diff 1.81e-4
+conv tc bwd (n1 c16 9x11 -> oc12): dX 2.83e-4  dW 2.09e-4  dB 0.00e0
+unet forward vs pytorch (192 values, t=500): max diff 1.31e-6
+train step loss: 1.099537 (torch 1.099536)
+test m11_ddim_sampler ... ok
+test m6_conv3x3_forward_and_backward ... ok
+test m5_gemm_matches_cpu_reference ... ok
+test m2_ptx_vector_add ... ok
+unet tc fwd vs fp32: worst rel diff 1.01e-3
+test gemm_tf32_matches_fp32 ... ok
+test m1_cuda_driver_loads ... ok
+test m7_groupnorm_and_silu ... ok
+test m10_adamw_and_ema ... ok
+test conv_tc_matches_conv_fp32 ... ok
+test fused_groupnorm_silu_matches_unfused ... ok
+test conv_tc_backward_matches_fp32 ... ok
+test m9_unet_forward_parity ... ok
+grads: worst max abs diff 2.33e-7 (tensor 102 of 128)
+adamw step: worst max abs diff vs torch 1.60e-7 (tensor 28); skipped 3425/48851 near-zero-grad elements
+test m12_training_step_parity ... ok
+unet tc bwd vs fp32 grads: worst rel diff 3.79e-3 (tensor 71)
+test unet_tc_matches_fp32 ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.88s
+
+   Doc-tests ffhq_diffusion_rs
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+PS E:\ti\AL\ffhq-diffusion-rs> cargo test --release --test bench -- --ignored --nocapture
+warning: unused variable: `b`
+    --> src\unet.rs:1047:25
+     |
+1047 |         if let Some((w, b)) = &m.up_conv[idx] {
+     |                         ^ help: if this is intentional, prefix it with an underscore: `_b`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `ch_mid`
+    --> src\unet.rs:1098:9
+     |
+1098 |     let ch_mid = cfg.level_ch(nl - 1);
+     |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_ch_mid`
+
+warning: `ffhq-diffusion-rs` (lib) generated 2 warnings (run `cargo fix --lib -p ffhq-diffusion-rs` to apply 2 suggestions)
+    Finished `release` profile [optimized] target(s) in 0.04s
+     Running tests\bench.rs (target\release\build\ffhq-diffusion-rs/cf91706250d1e288\out\bench-cf91706250d1e288.exe)
+
+running 2 tests
+ffhq-diffusion-rs 0.1.0 (built 2026-12-27 07:55:26 UTC)
+ffhq-diffusion-rs 0.1.0 (built 2026-12-27 07:55:26 UTC)
+bench  conv3x3 fwd   64ch 64x64          2.65 ms
+bench  conv3x3 fwd TC 64ch 64x64        12.53 ms
+bench  unet 64x64 params             14148547 (torch: 14148547)
+bench  conv3x3 bwd   64ch 64x64          6.23 ms
+bench  conv3x3 bwd TC 64ch 64x64        22.48 ms
+bench  gn+silu fwd   64ch 64x64          2.40 ms
+bench  gn+silu bwd   64ch 64x64          2.98 ms
+bench  attention fwd 256 tok d=32        3.10 ms
+bench  attention bwd 256 tok d=32       12.44 ms
+bench  unet fwd  n=1 64x64             219.90 ms  (12288 out values)
+bench  unet fwd+cache n=1 64x64        215.35 ms
+bench  adamw 14.1M params              116.49 ms
+test bench_ops ... ok
+bench  unet bwd  n=1 64x64             406.49 ms  (14148547 grad values)
+bench  unet fwd TC n=1 64x64           318.14 ms  (12288 out values)
+bench  unet fwd+cache TC n=1 64x64     323.64 ms
+bench  unet bwd TC n=1 64x64           778.42 ms  (14148547 grad values)
+test bench_unet_64 ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.71s
+
+PS E:\ti\AL\ffhq-diffusion-rs> python tools/export_bin.py --src data/ffhq64 --dst data/ffhq64.bin
+2000/2000
+wrote data\ffhq64.bin: 2000 images, 24.6 MB
+PS E:\ti\AL\ffhq-diffusion-rs> cargo run --release --bin train -- --data data/ffhq64.bin --out runs/ffhq64 --steps 50 --log-every 5
+warning: unused variable: `b`
+    --> src\unet.rs:1047:25
+     |
+1047 |         if let Some((w, b)) = &m.up_conv[idx] {
+     |                         ^ help: if this is intentional, prefix it with an underscore: `_b`
+     |
+     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `ch_mid`
+    --> src\unet.rs:1098:9
+     |
+1098 |     let ch_mid = cfg.level_ch(nl - 1);
+     |         ^^^^^^ help: if this is intentional, prefix it with an underscore: `_ch_mid`
+
+warning: `ffhq-diffusion-rs` (lib) generated 2 warnings (run `cargo fix --lib -p ffhq-diffusion-rs` to apply 2 suggestions)
+    Finished `release` profile [optimized] target(s) in 0.04s
+     Running `target\release\train.exe --data data/ffhq64.bin --out runs/ffhq64 --steps 50 --log-every 5`
+ffhq-diffusion-rs 0.1.0 (built 2026-12-27 07:55:26 UTC)
+device: NVIDIA GeForce RTX 3050 A Laptop GPU
+params: 14148547 in 268 tensors; steps 0..50
+dataset: 2000 images 64x64
+step      5  loss  56.1867   8380.1 ms/step  t=93
+step     10  loss  48.3240   8407.2 ms/step  t=228
+step     15  loss  44.6375   8416.6 ms/step  t=750
+step     20  loss  36.6811   8419.6 ms/step  t=494
+step     25  loss  33.9508   8442.1 ms/step  t=215
+step     30  loss  29.5527   8471.4 ms/step  t=3
+step     35  loss  24.7510   8520.0 ms/step  t=244
+step     40  loss  20.3795   8499.0 ms/step  t=872
+step     45  loss  18.1400   8491.7 ms/step  t=510
+step     50  loss  14.1107   8494.7 ms/step  t=887
+done: 50 steps, checkpoint at runs/ffhq64/last.bin
