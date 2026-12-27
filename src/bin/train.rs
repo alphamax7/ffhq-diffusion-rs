@@ -365,6 +365,17 @@ fn run() -> Result<(), String> {
             pred.iter().zip(&noise).map(|(p, q)| 2.0 * (p - q) / n_el).collect();
         let grads = unet::backward(&gpu, &model, &cache, &d_pred, a.tc, &mut wc)?.flatten();
 
+        if !loss.is_finite() {
+            let bad_pred = pred.iter().filter(|v| !v.is_finite()).count();
+            let bad_grad: usize = grads.iter().flatten().filter(|v| !v.is_finite()).count();
+            let bad_w: usize = weights.iter().flatten().filter(|v| !v.is_finite()).count();
+            return Err(format!(
+                "step {step}: non-finite loss {loss} at t={t} (tc={}): pred {bad_pred}/{} non-finite, grads {bad_grad}, weights {bad_w}",
+                a.tc,
+                pred.len()
+            ));
+        }
+
         step += 1;
         // linear LR warmup (same idea as the Python trainer's --warmup-steps)
         let lr_now = if a.warmup > 0 && step < a.warmup {
