@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use ffhq_diffusion_rs::data::Dataset;
 use ffhq_diffusion_rs::diffusion::{alphas_cumprod, cosine_betas, q_sample};
-use ffhq_diffusion_rs::gpu::Gpu;
+use ffhq_diffusion_rs::gpu::{Buffer, Gpu};
 use ffhq_diffusion_rs::kernels;
 use ffhq_diffusion_rs::unet;
 
@@ -285,6 +285,30 @@ fn run() -> Result<(), String> {
     }
     println!("params: {n_params} in {n_tensors} tensors; steps {start_step}..{}", a.steps);
 
+    // device-resident optimiser state: weights, AdamW moments, EMA shadow, grad staging
+    let mut w_dev: Vec<Buffer> = Vec::with_capacity(n_tensors);
+    let mut m_dev: Vec<Buffer> = Vec::with_capacity(n_tensors);
+    let mut v_dev: Vec<Buffer> = Vec::with_capacity(n_tensors);
+    let mut ema_dev: Vec<Buffer> = Vec::with_capacity(n_tensors);
+    let mut g_dev: Vec<Buffer> = Vec::with_capacity(n_tensors);
+    for i in 0..n_tensors {
+        let len = weights[i].len();
+        if len == 0 {
+            w_dev.push(gpu.alloc(1)?);
+            m_dev.push(gpu.alloc(1)?);
+            v_dev.push(gpu.alloc(1)?);
+            ema_dev.push(gpu.alloc(1)?);
+            g_dev.push(gpu.alloc(1)?);
+            continue;
+        }
+        w_dev.push(Buffer::from_slice(&gpu, &weights[i])?);
+        m_dev.push(Buffer::from_slice(&gpu, &m[i])?);
+        v_dev.push(Buffer::from_slice(&gpu, &v[i])?);
+        ema_dev.push(Buffer::from_slice(&gpu, &ema[i])?);
+        g_dev.push(Buffer::zeros(&gpu, len)?);
+    }
+    let mut wc = unet::WeightCache::new();
+
     let mut ds = Dataset::open(&a.data)?;
     if ds.h != cfg.image_size || ds.w != cfg.image_size {
         return Err(format!(
@@ -322,25 +346,29 @@ fn run() -> Result<(), String> {
             xt[i] = q_sample(x0[i] as f64, noise[i] as f64, ab_t) as f32;
         }
 
-        let (pred, cache) = unet::forward_with_cache(&gpu, &model, &xt, t as f32, true)?;
+        wc.clear(); // the weights changed last step
+        let (pred, cache) = unet::forward_with_cache(&gpu, &model, &xt, t as f32, true, &mut wc)?;
         let n_el = pred.len() as f32;
         let loss: f32 =
             pred.iter().zip(&noise).map(|(p, q)| (p - q) * (p - q)).sum::<f32>() / n_el;
         let d_pred: Vec<f32> =
             pred.iter().zip(&noise).map(|(p, q)| 2.0 * (p - q) / n_el).collect();
-        let grads = unet::backward(&gpu, &model, &cache, &d_pred, true)?.flatten();
+        let grads = unet::backward(&gpu, &model, &cache, &d_pred, true, &mut wc)?.flatten();
 
         step += 1;
         for i in 0..n_tensors {
-            if weights[i].is_empty() {
+            let len = weights[i].len();
+            if len == 0 {
                 continue;
             }
-            kernels::adamw_step(
+            g_dev[i].copy_from(&grads[i])?;
+            kernels::adamw_step_raw(
                 &gpu,
-                &mut weights[i],
-                &grads[i],
-                &mut m[i],
-                &mut v[i],
+                w_dev[i].ptr(),
+                g_dev[i].ptr(),
+                m_dev[i].ptr(),
+                v_dev[i].ptr(),
+                len,
                 a.lr,
                 0.9,
                 0.999,
@@ -348,7 +376,13 @@ fn run() -> Result<(), String> {
                 a.wd,
                 step,
             )?;
-            kernels::ema_update(&gpu, &mut ema[i], &weights[i], a.ema)?;
+            kernels::ema_update_raw(&gpu, ema_dev[i].ptr(), w_dev[i].ptr(), len, a.ema)?;
+        }
+        for i in 0..n_tensors {
+            if weights[i].is_empty() {
+                continue;
+            }
+            weights[i] = w_dev[i].to_vec()?;
         }
         unet::set_weights(&mut model, &weights)?;
 
@@ -364,10 +398,24 @@ fn run() -> Result<(), String> {
             loss_n = 0;
         }
         if a.save_every > 0 && step % a.save_every == 0 {
+            for i in 0..n_tensors {
+                if weights[i].is_empty() {
+                    continue;
+                }
+                m[i] = m_dev[i].to_vec()?;
+                v[i] = v_dev[i].to_vec()?;
+                ema[i] = ema_dev[i].to_vec()?;
+            }
             save_checkpoint(&ckpt, step, &weights, &m, &v, &ema)?;
             println!("  checkpoint -> {ckpt}");
         }
         if a.sample_every > 0 && step % a.sample_every == 0 {
+            for i in 0..n_tensors {
+                if weights[i].is_empty() {
+                    continue;
+                }
+                ema[i] = ema_dev[i].to_vec()?;
+            }
             unet::set_weights(&mut ema_model, &ema)?;
             let path = format!("{}/sample_{:06}.ppm", a.out, step);
             sample_grid(&gpu, &ema_model, &ab, a.sample_steps, a.sample_count, a.seed, &path)?;
@@ -375,6 +423,14 @@ fn run() -> Result<(), String> {
         }
     }
 
+    for i in 0..n_tensors {
+        if weights[i].is_empty() {
+            continue;
+        }
+        m[i] = m_dev[i].to_vec()?;
+        v[i] = v_dev[i].to_vec()?;
+        ema[i] = ema_dev[i].to_vec()?;
+    }
     save_checkpoint(&ckpt, step, &weights, &m, &v, &ema)?;
     println!("done: {step} steps, checkpoint at {ckpt}");
     Ok(())

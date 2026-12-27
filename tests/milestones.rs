@@ -821,15 +821,17 @@ fn m12_training_step_parity() {
         .map(|(xv, nv)| a.sqrt() * xv + (1.0 - a).sqrt() * nv)
         .collect();
 
-    let (pred, cache) =
-        ffhq_diffusion_rs::unet::forward_with_cache(&gpu, &m, &x_t, t, false).expect("forward failed");
+    let mut wc = ffhq_diffusion_rs::unet::WeightCache::new();
+    let (pred, cache) = ffhq_diffusion_rs::unet::forward_with_cache(&gpu, &m, &x_t, t, false, &mut wc)
+        .expect("forward failed");
     let n_el = pred.len() as f32;
     let loss: f32 = pred.iter().zip(&noise).map(|(p, q)| (p - q) * (p - q)).sum::<f32>() / n_el;
     println!("train step loss: {loss:.6} (torch {loss_ref:.6})");
     assert!((loss - loss_ref).abs() < 1e-4, "loss {loss} vs torch {loss_ref}");
 
     let d_pred: Vec<f32> = pred.iter().zip(&noise).map(|(p, q)| 2.0 * (p - q) / n_el).collect();
-    let grads = ffhq_diffusion_rs::unet::backward(&gpu, &m, &cache, &d_pred, false).expect("backward failed");
+    let grads = ffhq_diffusion_rs::unet::backward(&gpu, &m, &cache, &d_pred, false, &mut wc)
+        .expect("backward failed");
     let flat = grads.flatten();
     assert_eq!(flat.len(), grads_ref.len());
 
@@ -1012,12 +1014,15 @@ fn unet_tc_matches_fp32() {
     assert!(d_fwd < 2e-3, "unet tc fwd rel {d_fwd}");
 
     let d_out: Vec<f32> = (0..y0.len()).map(|i| ((i % 7) as f32 - 3.0) * 0.1).collect();
-    let (_, c0) = ffhq_diffusion_rs::unet::forward_with_cache(&gpu, &m, &x, t, false).expect("fwd");
-    let (_, c1) = ffhq_diffusion_rs::unet::forward_with_cache(&gpu, &m, &x, t, true).expect("fwd tc");
-    let g0 = ffhq_diffusion_rs::unet::backward(&gpu, &m, &c0, &d_out, false)
+    let mut wc = ffhq_diffusion_rs::unet::WeightCache::new();
+    let (_, c0) = ffhq_diffusion_rs::unet::forward_with_cache(&gpu, &m, &x, t, false, &mut wc)
+        .expect("fwd");
+    let (_, c1) = ffhq_diffusion_rs::unet::forward_with_cache(&gpu, &m, &x, t, true, &mut wc)
+        .expect("fwd tc");
+    let g0 = ffhq_diffusion_rs::unet::backward(&gpu, &m, &c0, &d_out, false, &mut wc)
         .expect("bwd")
         .flatten();
-    let g1 = ffhq_diffusion_rs::unet::backward(&gpu, &m, &c1, &d_out, true)
+    let g1 = ffhq_diffusion_rs::unet::backward(&gpu, &m, &c1, &d_out, true, &mut wc)
         .expect("bwd tc")
         .flatten();
     assert_eq!(g0.len(), g1.len());

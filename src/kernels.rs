@@ -6052,3 +6052,339 @@ pub fn conv1x1_bwd_raw(
     ];
     launch_1d(&f_db, cout, &mut params_db)
 }
+
+
+/// GroupNorm forward into device buffers.
+#[allow(clippy::too_many_arguments)]
+pub fn gn_fwd_raw(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    gamma: CUdeviceptr,
+    beta: CUdeviceptr,
+    y: CUdeviceptr,
+    mean: CUdeviceptr,
+    rstd: CUdeviceptr,
+    n: usize,
+    c: usize,
+    h: usize,
+    wd: usize,
+    groups: usize,
+    eps: f32,
+) -> Result<(), String> {
+    let module = gpu.module(GN_FWD_PTX)?;
+    let func = module.function("gn_fwd")?;
+    let mut px = x;
+    let mut pg = gamma;
+    let mut pb = beta;
+    let mut py = y;
+    let mut pm = mean;
+    let mut pr = rstd;
+    let mut pn: u32 = n as u32;
+    let mut pc: u32 = c as u32;
+    let mut ph: u32 = h as u32;
+    let mut pwd: u32 = wd as u32;
+    let mut pgroups: u32 = groups as u32;
+    let mut peps: f32 = eps;
+    let mut params: [*mut c_void; 12] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut pg as *mut CUdeviceptr as *mut c_void,
+        &mut pb as *mut CUdeviceptr as *mut c_void,
+        &mut py as *mut CUdeviceptr as *mut c_void,
+        &mut pm as *mut CUdeviceptr as *mut c_void,
+        &mut pr as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pc as *mut u32 as *mut c_void,
+        &mut ph as *mut u32 as *mut c_void,
+        &mut pwd as *mut u32 as *mut c_void,
+        &mut pgroups as *mut u32 as *mut c_void,
+        &mut peps as *mut f32 as *mut c_void,
+    ];
+    func.launch(((n * groups) as u32, 1, 1), (256, 1, 1), 0, &mut params)
+}
+
+/// GroupNorm backward into device buffers.
+#[allow(clippy::too_many_arguments)]
+pub fn gn_bwd_raw(
+    gpu: &Gpu,
+    dy: CUdeviceptr,
+    x: CUdeviceptr,
+    gamma: CUdeviceptr,
+    mean: CUdeviceptr,
+    rstd: CUdeviceptr,
+    dx: CUdeviceptr,
+    dgamma: CUdeviceptr,
+    dbeta: CUdeviceptr,
+    n: usize,
+    c: usize,
+    h: usize,
+    wd: usize,
+    groups: usize,
+) -> Result<(), String> {
+    let mut pn: u32 = n as u32;
+    let mut pc: u32 = c as u32;
+    let mut ph: u32 = h as u32;
+    let mut pwd: u32 = wd as u32;
+    let mut pgroups: u32 = groups as u32;
+
+    let m_dx = gpu.module(GN_BWD_DX_PTX)?;
+    let f_dx = m_dx.function("gn_bwd_dx")?;
+    let mut p_dy = dy;
+    let mut p_x = x;
+    let mut p_g = gamma;
+    let mut p_mean = mean;
+    let mut p_rstd = rstd;
+    let mut p_dx = dx;
+    let mut params_dx: [*mut c_void; 11] = [
+        &mut p_dy as *mut CUdeviceptr as *mut c_void,
+        &mut p_x as *mut CUdeviceptr as *mut c_void,
+        &mut p_g as *mut CUdeviceptr as *mut c_void,
+        &mut p_mean as *mut CUdeviceptr as *mut c_void,
+        &mut p_rstd as *mut CUdeviceptr as *mut c_void,
+        &mut p_dx as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pc as *mut u32 as *mut c_void,
+        &mut ph as *mut u32 as *mut c_void,
+        &mut pwd as *mut u32 as *mut c_void,
+        &mut pgroups as *mut u32 as *mut c_void,
+    ];
+    f_dx.launch(((n * groups) as u32, 1, 1), (256, 1, 1), 0, &mut params_dx)?;
+
+    let m_p = gpu.module(GN_BWD_PARAMS_PTX)?;
+    let f_p = m_p.function("gn_bwd_params")?;
+    let mut p_dg = dgamma;
+    let mut p_db = dbeta;
+    let mut params_p: [*mut c_void; 11] = [
+        &mut p_dy as *mut CUdeviceptr as *mut c_void,
+        &mut p_x as *mut CUdeviceptr as *mut c_void,
+        &mut p_mean as *mut CUdeviceptr as *mut c_void,
+        &mut p_rstd as *mut CUdeviceptr as *mut c_void,
+        &mut p_dg as *mut CUdeviceptr as *mut c_void,
+        &mut p_db as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pc as *mut u32 as *mut c_void,
+        &mut ph as *mut u32 as *mut c_void,
+        &mut pwd as *mut u32 as *mut c_void,
+        &mut pgroups as *mut u32 as *mut c_void,
+    ];
+    f_p.launch((c as u32, 1, 1), (256, 1, 1), 0, &mut params_p)
+}
+
+/// (n, c, h, wd) -> (n*heads, h*wd, c/heads) between device buffers.
+pub fn nchw_to_bhnd_raw(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    y: CUdeviceptr,
+    n: usize,
+    c: usize,
+    h: usize,
+    wd: usize,
+    heads: usize,
+) -> Result<(), String> {
+    let module = gpu.module(NCHW_TO_BHND_PTX)?;
+    let func = module.function("nchw_to_bhnd")?;
+    let mut px = x;
+    let mut py = y;
+    let mut pn: u32 = n as u32;
+    let mut pc: u32 = c as u32;
+    let mut ph: u32 = h as u32;
+    let mut pwd: u32 = wd as u32;
+    let mut pheads: u32 = heads as u32;
+    let mut params: [*mut c_void; 7] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut py as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pc as *mut u32 as *mut c_void,
+        &mut ph as *mut u32 as *mut c_void,
+        &mut pwd as *mut u32 as *mut c_void,
+        &mut pheads as *mut u32 as *mut c_void,
+    ];
+    launch_1d(&func, n * c * h * wd, &mut params)
+}
+
+/// (n*heads, h*wd, c/heads) -> (n, c, h, wd) between device buffers.
+pub fn bhnd_to_nchw_raw(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    y: CUdeviceptr,
+    n: usize,
+    c: usize,
+    h: usize,
+    wd: usize,
+    heads: usize,
+) -> Result<(), String> {
+    let module = gpu.module(BHND_TO_NCHW_PTX)?;
+    let func = module.function("bhnd_to_nchw")?;
+    let mut px = x;
+    let mut py = y;
+    let mut pn: u32 = n as u32;
+    let mut pc: u32 = c as u32;
+    let mut ph: u32 = h as u32;
+    let mut pwd: u32 = wd as u32;
+    let mut pheads: u32 = heads as u32;
+    let mut params: [*mut c_void; 7] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut py as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pc as *mut u32 as *mut c_void,
+        &mut ph as *mut u32 as *mut c_void,
+        &mut pwd as *mut u32 as *mut c_void,
+        &mut pheads as *mut u32 as *mut c_void,
+    ];
+    launch_1d(&func, n * c * h * wd, &mut params)
+}
+
+/// Scaled dot-product attention forward between device buffers.
+pub fn attention_fwd_raw(
+    gpu: &Gpu,
+    q: CUdeviceptr,
+    k: CUdeviceptr,
+    v: CUdeviceptr,
+    out: CUdeviceptr,
+    bh: usize,
+    n: usize,
+    d: usize,
+) -> Result<(), String> {
+    let scale = 1.0f32 / (d as f32).sqrt();
+    let module = gpu.module(ATTN_FWD_PTX)?;
+    let func = module.function("attn_fwd")?;
+    let mut pq = q;
+    let mut pk = k;
+    let mut pv = v;
+    let mut po = out;
+    let mut pbh: u32 = bh as u32;
+    let mut pn: u32 = n as u32;
+    let mut pd: u32 = d as u32;
+    let mut pscale: f32 = scale;
+    let mut params: [*mut c_void; 8] = [
+        &mut pq as *mut CUdeviceptr as *mut c_void,
+        &mut pk as *mut CUdeviceptr as *mut c_void,
+        &mut pv as *mut CUdeviceptr as *mut c_void,
+        &mut po as *mut CUdeviceptr as *mut c_void,
+        &mut pbh as *mut u32 as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pd as *mut u32 as *mut c_void,
+        &mut pscale as *mut f32 as *mut c_void,
+    ];
+    launch_1d(&func, bh * n, &mut params)
+}
+
+/// Attention backward between device buffers (dq/dk/dv must start at zero).
+#[allow(clippy::too_many_arguments)]
+pub fn attention_bwd_raw(
+    gpu: &Gpu,
+    q: CUdeviceptr,
+    k: CUdeviceptr,
+    v: CUdeviceptr,
+    dout: CUdeviceptr,
+    dq: CUdeviceptr,
+    dk: CUdeviceptr,
+    dv: CUdeviceptr,
+    bh: usize,
+    n: usize,
+    d: usize,
+) -> Result<(), String> {
+    let scale = 1.0f32 / (d as f32).sqrt();
+    let module = gpu.module(ATTN_BWD_PTX)?;
+    let func = module.function("attn_bwd")?;
+    let mut pq = q;
+    let mut pk = k;
+    let mut pv = v;
+    let mut pdo = dout;
+    let mut pdq = dq;
+    let mut pdk = dk;
+    let mut pdv = dv;
+    let mut pbh: u32 = bh as u32;
+    let mut pn: u32 = n as u32;
+    let mut pd: u32 = d as u32;
+    let mut pscale: f32 = scale;
+    let mut params: [*mut c_void; 11] = [
+        &mut pq as *mut CUdeviceptr as *mut c_void,
+        &mut pk as *mut CUdeviceptr as *mut c_void,
+        &mut pv as *mut CUdeviceptr as *mut c_void,
+        &mut pdo as *mut CUdeviceptr as *mut c_void,
+        &mut pdq as *mut CUdeviceptr as *mut c_void,
+        &mut pdk as *mut CUdeviceptr as *mut c_void,
+        &mut pdv as *mut CUdeviceptr as *mut c_void,
+        &mut pbh as *mut u32 as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pd as *mut u32 as *mut c_void,
+        &mut pscale as *mut f32 as *mut c_void,
+    ];
+    launch_1d(&func, bh * n, &mut params)
+}
+
+/// One AdamW step on device buffers (p, g, m, v already on the device).
+#[allow(clippy::too_many_arguments)]
+pub fn adamw_step_raw(
+    gpu: &Gpu,
+    p: CUdeviceptr,
+    g: CUdeviceptr,
+    m: CUdeviceptr,
+    v: CUdeviceptr,
+    n: usize,
+    lr: f32,
+    b1: f32,
+    b2: f32,
+    eps: f32,
+    wd: f32,
+    step: usize,
+) -> Result<(), String> {
+    if n == 0 {
+        return Ok(());
+    }
+    let module = gpu.module(ADAMW_PTX)?;
+    let func = module.function("adamw_step")?;
+    let mut pp = p;
+    let mut pg = g;
+    let mut pm = m;
+    let mut pv = v;
+    let mut pn: u32 = n as u32;
+    let mut plr: f32 = lr;
+    let mut pb1: f32 = b1;
+    let mut pb2: f32 = b2;
+    let mut peps: f32 = eps;
+    let mut pwd: f32 = wd;
+    let mut pbc1: f32 = 1.0 - b1.powi(step as i32);
+    let mut pbc2: f32 = 1.0 - b2.powi(step as i32);
+    let mut params: [*mut c_void; 12] = [
+        &mut pp as *mut CUdeviceptr as *mut c_void,
+        &mut pg as *mut CUdeviceptr as *mut c_void,
+        &mut pm as *mut CUdeviceptr as *mut c_void,
+        &mut pv as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut plr as *mut f32 as *mut c_void,
+        &mut pb1 as *mut f32 as *mut c_void,
+        &mut pb2 as *mut f32 as *mut c_void,
+        &mut peps as *mut f32 as *mut c_void,
+        &mut pwd as *mut f32 as *mut c_void,
+        &mut pbc1 as *mut f32 as *mut c_void,
+        &mut pbc2 as *mut f32 as *mut c_void,
+    ];
+    launch_1d(&func, n, &mut params)
+}
+
+/// EMA update on device buffers: shadow = decay*shadow + (1-decay)*src.
+pub fn ema_update_raw(
+    gpu: &Gpu,
+    shadow: CUdeviceptr,
+    src: CUdeviceptr,
+    n: usize,
+    decay: f32,
+) -> Result<(), String> {
+    if n == 0 {
+        return Ok(());
+    }
+    let module = gpu.module(EMA_PTX)?;
+    let func = module.function("ema_update")?;
+    let mut ps = shadow;
+    let mut psrc = src;
+    let mut pn: u32 = n as u32;
+    let mut pdecay: f32 = decay;
+    let mut params: [*mut c_void; 4] = [
+        &mut ps as *mut CUdeviceptr as *mut c_void,
+        &mut psrc as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pdecay as *mut f32 as *mut c_void,
+    ];
+    launch_1d(&func, n, &mut params)
+}
