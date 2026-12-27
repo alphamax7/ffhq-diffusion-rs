@@ -153,6 +153,18 @@ fn bench_ops() {
             .unwrap();
     });
     println!("bench  adamw 14.1M params            {ms:8.2} ms");
+
+    // the trainer's path: device buffers, no round trips (half the params to stay in the pool)
+    let rp = 7_000_000usize;
+    let dp = gpu.alloc(rp).unwrap();
+    let dg = gpu.alloc(rp).unwrap();
+    let dm = gpu.alloc(rp).unwrap();
+    let dv = gpu.alloc(rp).unwrap();
+    let ms = bench(3, || {
+        kernels::adamw_step_raw(&gpu, dp.ptr(), dg.ptr(), dm.ptr(), dv.ptr(), rp, 1e-3, 0.9, 0.999, 1e-8, 0.01, 1)
+            .unwrap();
+    });
+    println!("bench  adamw raw 7.0M (device)       {ms:8.2} ms");
 }
 
 #[test]
