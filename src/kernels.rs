@@ -11937,11 +11937,11 @@ pub const CONV3_NHWC_FWD_TC_PTX: &str = r#".version 8.0
 )
 .maxntid 128
 {
-    .shared .align 16 .f32 sA[256];
-    .shared .align 16 .f32 sB[256];
+    .shared .align 16 .f32 sA[1024];
+    .shared .align 16 .f32 sB[1024];
 
     .reg .pred %p<6>;
-    .reg .b32 %r<52>;
+    .reg .b32 %r<72>;
     .reg .b64 %rd<14>;
     .reg .f32 %f<22>;
 
@@ -11959,22 +11959,116 @@ pub const CONV3_NHWC_FWD_TC_PTX: &str = r#".version 8.0
     mov.u32 %r7, %ctaid.y;
     mov.u32 %r8, %tid.x;
 
-    add.u32 %r9, %r3, 31;
-    shr.u32 %r9, %r9, 5;
-    rem.u32 %r10, %r6, %r9;
-    div.u32 %r11, %r6, %r9;
-    rem.u32 %r12, %r11, %r2;
-    div.u32 %r13, %r11, %r2;
+    and.b32 %r9, %r8, 31;          // lane
+    shr.u32 %r10, %r8, 5;          // warp
+    shr.u32 %r11, %r10, 1;         // warp_m
+    and.b32 %r12, %r10, 1;         // warp_n
+    shr.u32 %r13, %r9, 2;          // gid
+    and.b32 %r14, %r9, 3;          // tig
 
-    shl.b32 %r14, %r10, 5;
-    shl.b32 %r15, %r7, 5;
+    shl.b32 %r15, %r6, 5;          // p_base
+    shl.b32 %r17, %r7, 5;          // co0
+    mul.lo.u32 %r16, %r1, %r2;
+    mul.lo.u32 %r16, %r16, %r3;    // P = n*h*wd
 
-    shr.u32 %r17, %r8, 5;
-    and.b32 %r16, %r8, 31;
-    shr.u32 %r18, %r17, 1;
-    and.b32 %r19, %r17, 1;
-    shr.u32 %r20, %r16, 2;
-    and.b32 %r21, %r16, 3;
+    mov.u64 %rd5, sA;
+    mov.u64 %rd6, sB;
+    add.u32 %r23, %r15, %r10;
+    add.u32 %r23, %r23, %r0;
+    rem.u32 %r22, %r23, %r3;
+    div.u32 %r24, %r23, %r3;
+    rem.u32 %r25, %r24, %r2;
+    setp.lt.u32 %p1, %r23, %r16;
+    @!%p1 mov.u32 %r22, 0xFFFF0000;
+    @!%p1 mov.u32 %r25, 0xFFFF0000;
+    @!%p1 mov.u32 %r24, 0;
+    mov.u32 %r30, %r22;
+    mov.u32 %r38, %r25;
+    mov.u32 %r46, %r24;
+    add.u32 %r23, %r15, %r10;
+    add.u32 %r23, %r23, %r4;
+    rem.u32 %r22, %r23, %r3;
+    div.u32 %r24, %r23, %r3;
+    rem.u32 %r25, %r24, %r2;
+    setp.lt.u32 %p1, %r23, %r16;
+    @!%p1 mov.u32 %r22, 0xFFFF0000;
+    @!%p1 mov.u32 %r25, 0xFFFF0000;
+    @!%p1 mov.u32 %r24, 0;
+    mov.u32 %r31, %r22;
+    mov.u32 %r39, %r25;
+    mov.u32 %r47, %r24;
+    add.u32 %r23, %r15, %r10;
+    add.u32 %r23, %r23, %r8;
+    rem.u32 %r22, %r23, %r3;
+    div.u32 %r24, %r23, %r3;
+    rem.u32 %r25, %r24, %r2;
+    setp.lt.u32 %p1, %r23, %r16;
+    @!%p1 mov.u32 %r22, 0xFFFF0000;
+    @!%p1 mov.u32 %r25, 0xFFFF0000;
+    @!%p1 mov.u32 %r24, 0;
+    mov.u32 %r32, %r22;
+    mov.u32 %r40, %r25;
+    mov.u32 %r48, %r24;
+    add.u32 %r23, %r15, %r10;
+    add.u32 %r23, %r23, %r12;
+    rem.u32 %r22, %r23, %r3;
+    div.u32 %r24, %r23, %r3;
+    rem.u32 %r25, %r24, %r2;
+    setp.lt.u32 %p1, %r23, %r16;
+    @!%p1 mov.u32 %r22, 0xFFFF0000;
+    @!%p1 mov.u32 %r25, 0xFFFF0000;
+    @!%p1 mov.u32 %r24, 0;
+    mov.u32 %r33, %r22;
+    mov.u32 %r41, %r25;
+    mov.u32 %r49, %r24;
+    add.u32 %r23, %r15, %r10;
+    add.u32 %r23, %r23, %r16;
+    rem.u32 %r22, %r23, %r3;
+    div.u32 %r24, %r23, %r3;
+    rem.u32 %r25, %r24, %r2;
+    setp.lt.u32 %p1, %r23, %r16;
+    @!%p1 mov.u32 %r22, 0xFFFF0000;
+    @!%p1 mov.u32 %r25, 0xFFFF0000;
+    @!%p1 mov.u32 %r24, 0;
+    mov.u32 %r34, %r22;
+    mov.u32 %r42, %r25;
+    mov.u32 %r50, %r24;
+    add.u32 %r23, %r15, %r10;
+    add.u32 %r23, %r23, %r20;
+    rem.u32 %r22, %r23, %r3;
+    div.u32 %r24, %r23, %r3;
+    rem.u32 %r25, %r24, %r2;
+    setp.lt.u32 %p1, %r23, %r16;
+    @!%p1 mov.u32 %r22, 0xFFFF0000;
+    @!%p1 mov.u32 %r25, 0xFFFF0000;
+    @!%p1 mov.u32 %r24, 0;
+    mov.u32 %r35, %r22;
+    mov.u32 %r43, %r25;
+    mov.u32 %r51, %r24;
+    add.u32 %r23, %r15, %r10;
+    add.u32 %r23, %r23, %r24;
+    rem.u32 %r22, %r23, %r3;
+    div.u32 %r24, %r23, %r3;
+    rem.u32 %r25, %r24, %r2;
+    setp.lt.u32 %p1, %r23, %r16;
+    @!%p1 mov.u32 %r22, 0xFFFF0000;
+    @!%p1 mov.u32 %r25, 0xFFFF0000;
+    @!%p1 mov.u32 %r24, 0;
+    mov.u32 %r36, %r22;
+    mov.u32 %r44, %r25;
+    mov.u32 %r52, %r24;
+    add.u32 %r23, %r15, %r10;
+    add.u32 %r23, %r23, %r28;
+    rem.u32 %r22, %r23, %r3;
+    div.u32 %r24, %r23, %r3;
+    rem.u32 %r25, %r24, %r2;
+    setp.lt.u32 %p1, %r23, %r16;
+    @!%p1 mov.u32 %r22, 0xFFFF0000;
+    @!%p1 mov.u32 %r25, 0xFFFF0000;
+    @!%p1 mov.u32 %r24, 0;
+    mov.u32 %r37, %r22;
+    mov.u32 %r45, %r25;
+    mov.u32 %r53, %r24;
 
     mov.f32 %f10, 0f00000000;
     mov.f32 %f11, 0f00000000;
@@ -11985,322 +12079,608 @@ pub const CONV3_NHWC_FWD_TC_PTX: &str = r#".version 8.0
     mov.f32 %f16, 0f00000000;
     mov.f32 %f17, 0f00000000;
 
-    mov.u64 %rd5, sA;
-    mov.u64 %rd6, sB;
-
-    mad.lo.u32 %r22, %r13, %r2, %r12;
-    mul.lo.u32 %r22, %r22, %r3;
-
-    mov.u32 %r24, 0;
+    mov.u32 %r18, 0;
 tap_loop:
-    setp.ge.u32 %p1, %r24, 9;
+    setp.ge.u32 %p1, %r18, 9;
     @%p1 bra tap_done;
-    div.u32 %r25, %r24, 3;
-    rem.u32 %r26, %r24, 3;
-    sub.s32 %r25, %r25, 1;
-    sub.s32 %r26, %r26, 1;
-    add.s32 %r27, %r12, %r25;
-    setp.lt.s32 %p2, %r27, 0;
-    @%p2 bra tap_next;
-    setp.ge.s32 %p2, %r27, %r2;
-    @%p2 bra tap_next;
+    div.u32 %r19, %r18, 3;
+    rem.u32 %r20, %r18, 3;
+    sub.s32 %r19, %r19, 1;
+    sub.s32 %r20, %r20, 1;
 
-    mad.lo.u32 %r28, %r13, %r2, %r27;
-    mul.lo.u32 %r28, %r28, %r3;
-    mul.lo.u32 %r28, %r28, %r4;
-
-    mov.u32 %r29, 0;
+    mov.u32 %r21, 0;
 kt_loop:
-    setp.ge.u32 %p1, %r29, %r4;
+    setp.ge.u32 %p1, %r21, %r4;
     @%p1 bra tap_next;
-
-    mov.u32 %r30, 0;
-sa_load:
-    setp.ge.u32 %p1, %r30, 2;
-    @%p1 bra sa_done;
-    mad.lo.u32 %r31, %r30, 128, %r8;
-    shr.u32 %r32, %r31, 3;
-    and.b32 %r33, %r31, 7;
-    add.u32 %r34, %r14, %r32;
-    add.s32 %r34, %r34, %r26;
-    add.u32 %r35, %r29, %r33;
-    setp.lt.s32 %p2, %r34, %r3;
-    setp.ge.s32 %p3, %r34, 0;
-    setp.lt.u32 %p4, %r35, %r4;
+    add.u32 %r28, %r21, 0;
+    add.u32 %r29, %r21, %r9;
+    // sA pixel @I@: p = warp + 4*@I@
+    add.s32 %r22, %r30, %r20;
+    add.s32 %r23, %r38, %r19;
+    setp.ge.s32 %p2, %r22, 0;
+    setp.lt.s32 %p3, %r22, %r3;
     and.pred %p2, %p2, %p3;
-    and.pred %p2, %p2, %p4;
+    setp.ge.s32 %p3, %r23, 0;
+    and.pred %p2, %p2, %p3;
+    setp.lt.s32 %p3, %r23, %r2;
+    and.pred %p2, %p2, %p3;
+    setp.lt.u32 %p3, %r29, %r4;
+    and.pred %p2, %p2, %p3;
     mov.f32 %f0, 0f00000000;
-    @!%p2 bra sa_store;
-    mad.lo.u32 %r36, %r34, %r4, %r35;
-    add.u32 %r36, %r36, %r28;
-    mul.wide.u32 %rd7, %r36, 4;
+    @!%p2 bra sa_skip_@I@;
+    mul.lo.u32 %r24, %r19, %r3;
+    add.u32 %r24, %r24, %r22;
+    add.u32 %r24, %r24, %r46;
+    mad.lo.u32 %r24, %r24, %r4, %r29;
+    mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd8, %rd1, %rd7;
     ld.global.f32 %f0, [%rd8];
-sa_store:
-    mad.lo.u32 %r36, %r32, 8, %r33;
-    mul.wide.u32 %rd7, %r36, 4;
+sa_skip_@I@:
+    add.u32 %r25, %r10, %r0;
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
-    add.u32 %r30, %r30, 1;
-    bra sa_load;
-sa_done:
-
-    mov.u32 %r30, 0;
-sb_load:
-    setp.ge.u32 %p1, %r30, 2;
-    @%p1 bra sb_done;
-    mad.lo.u32 %r31, %r30, 128, %r8;
-    shr.u32 %r32, %r31, 5;
-    and.b32 %r33, %r31, 31;
-    add.u32 %r34, %r29, %r32;
-    add.u32 %r35, %r15, %r33;
-    setp.lt.u32 %p2, %r34, %r4;
-    setp.lt.u32 %p3, %r35, %r5;
+    // sA pixel @I@: p = warp + 4*@I@
+    add.s32 %r22, %r31, %r20;
+    add.s32 %r23, %r39, %r19;
+    setp.ge.s32 %p2, %r22, 0;
+    setp.lt.s32 %p3, %r22, %r3;
+    and.pred %p2, %p2, %p3;
+    setp.ge.s32 %p3, %r23, 0;
+    and.pred %p2, %p2, %p3;
+    setp.lt.s32 %p3, %r23, %r2;
+    and.pred %p2, %p2, %p3;
+    setp.lt.u32 %p3, %r29, %r4;
     and.pred %p2, %p2, %p3;
     mov.f32 %f0, 0f00000000;
-    @!%p2 bra sb_store;
-    mad.lo.u32 %r36, %r24, %r4, %r34;
-    mad.lo.u32 %r36, %r36, %r5, %r35;
-    mul.wide.u32 %rd7, %r36, 4;
+    @!%p2 bra sa_skip_@I@;
+    mul.lo.u32 %r24, %r19, %r3;
+    add.u32 %r24, %r24, %r22;
+    add.u32 %r24, %r24, %r47;
+    mad.lo.u32 %r24, %r24, %r4, %r29;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+sa_skip_@I@:
+    add.u32 %r25, %r10, %r4;
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sA pixel @I@: p = warp + 4*@I@
+    add.s32 %r22, %r32, %r20;
+    add.s32 %r23, %r40, %r19;
+    setp.ge.s32 %p2, %r22, 0;
+    setp.lt.s32 %p3, %r22, %r3;
+    and.pred %p2, %p2, %p3;
+    setp.ge.s32 %p3, %r23, 0;
+    and.pred %p2, %p2, %p3;
+    setp.lt.s32 %p3, %r23, %r2;
+    and.pred %p2, %p2, %p3;
+    setp.lt.u32 %p3, %r29, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra sa_skip_@I@;
+    mul.lo.u32 %r24, %r19, %r3;
+    add.u32 %r24, %r24, %r22;
+    add.u32 %r24, %r24, %r48;
+    mad.lo.u32 %r24, %r24, %r4, %r29;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+sa_skip_@I@:
+    add.u32 %r25, %r10, %r8;
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sA pixel @I@: p = warp + 4*@I@
+    add.s32 %r22, %r33, %r20;
+    add.s32 %r23, %r41, %r19;
+    setp.ge.s32 %p2, %r22, 0;
+    setp.lt.s32 %p3, %r22, %r3;
+    and.pred %p2, %p2, %p3;
+    setp.ge.s32 %p3, %r23, 0;
+    and.pred %p2, %p2, %p3;
+    setp.lt.s32 %p3, %r23, %r2;
+    and.pred %p2, %p2, %p3;
+    setp.lt.u32 %p3, %r29, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra sa_skip_@I@;
+    mul.lo.u32 %r24, %r19, %r3;
+    add.u32 %r24, %r24, %r22;
+    add.u32 %r24, %r24, %r49;
+    mad.lo.u32 %r24, %r24, %r4, %r29;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+sa_skip_@I@:
+    add.u32 %r25, %r10, %r12;
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sA pixel @I@: p = warp + 4*@I@
+    add.s32 %r22, %r34, %r20;
+    add.s32 %r23, %r42, %r19;
+    setp.ge.s32 %p2, %r22, 0;
+    setp.lt.s32 %p3, %r22, %r3;
+    and.pred %p2, %p2, %p3;
+    setp.ge.s32 %p3, %r23, 0;
+    and.pred %p2, %p2, %p3;
+    setp.lt.s32 %p3, %r23, %r2;
+    and.pred %p2, %p2, %p3;
+    setp.lt.u32 %p3, %r29, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra sa_skip_@I@;
+    mul.lo.u32 %r24, %r19, %r3;
+    add.u32 %r24, %r24, %r22;
+    add.u32 %r24, %r24, %r50;
+    mad.lo.u32 %r24, %r24, %r4, %r29;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+sa_skip_@I@:
+    add.u32 %r25, %r10, %r16;
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sA pixel @I@: p = warp + 4*@I@
+    add.s32 %r22, %r35, %r20;
+    add.s32 %r23, %r43, %r19;
+    setp.ge.s32 %p2, %r22, 0;
+    setp.lt.s32 %p3, %r22, %r3;
+    and.pred %p2, %p2, %p3;
+    setp.ge.s32 %p3, %r23, 0;
+    and.pred %p2, %p2, %p3;
+    setp.lt.s32 %p3, %r23, %r2;
+    and.pred %p2, %p2, %p3;
+    setp.lt.u32 %p3, %r29, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra sa_skip_@I@;
+    mul.lo.u32 %r24, %r19, %r3;
+    add.u32 %r24, %r24, %r22;
+    add.u32 %r24, %r24, %r51;
+    mad.lo.u32 %r24, %r24, %r4, %r29;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+sa_skip_@I@:
+    add.u32 %r25, %r10, %r20;
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sA pixel @I@: p = warp + 4*@I@
+    add.s32 %r22, %r36, %r20;
+    add.s32 %r23, %r44, %r19;
+    setp.ge.s32 %p2, %r22, 0;
+    setp.lt.s32 %p3, %r22, %r3;
+    and.pred %p2, %p2, %p3;
+    setp.ge.s32 %p3, %r23, 0;
+    and.pred %p2, %p2, %p3;
+    setp.lt.s32 %p3, %r23, %r2;
+    and.pred %p2, %p2, %p3;
+    setp.lt.u32 %p3, %r29, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra sa_skip_@I@;
+    mul.lo.u32 %r24, %r19, %r3;
+    add.u32 %r24, %r24, %r22;
+    add.u32 %r24, %r24, %r52;
+    mad.lo.u32 %r24, %r24, %r4, %r29;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+sa_skip_@I@:
+    add.u32 %r25, %r10, %r24;
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sA pixel @I@: p = warp + 4*@I@
+    add.s32 %r22, %r37, %r20;
+    add.s32 %r23, %r45, %r19;
+    setp.ge.s32 %p2, %r22, 0;
+    setp.lt.s32 %p3, %r22, %r3;
+    and.pred %p2, %p2, %p3;
+    setp.ge.s32 %p3, %r23, 0;
+    and.pred %p2, %p2, %p3;
+    setp.lt.s32 %p3, %r23, %r2;
+    and.pred %p2, %p2, %p3;
+    setp.lt.u32 %p3, %r29, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra sa_skip_@I@;
+    mul.lo.u32 %r24, %r19, %r3;
+    add.u32 %r24, %r24, %r22;
+    add.u32 %r24, %r24, %r53;
+    mad.lo.u32 %r24, %r24, %r4, %r29;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+sa_skip_@I@:
+    add.u32 %r25, %r10, %r28;
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB row k = warp + 4*@I@, col = lane
+    add.u32 %r25, %r10, %r0;
+    add.u32 %r22, %r28, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r4;
+    setp.lt.u32 %p3, %r23, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra sb_skip_@I@;
+    mad.lo.u32 %r24, %r18, %r4, %r22;
+    mad.lo.u32 %r24, %r24, %r5, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
-sb_store:
-    mad.lo.u32 %r36, %r32, 32, %r33;
-    mul.wide.u32 %rd7, %r36, 4;
+sb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
-    add.u32 %r30, %r30, 1;
-    bra sb_load;
-sb_done:
+    // sB row k = warp + 4*@I@, col = lane
+    add.u32 %r25, %r10, %r4;
+    add.u32 %r22, %r28, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r4;
+    setp.lt.u32 %p3, %r23, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra sb_skip_@I@;
+    mad.lo.u32 %r24, %r18, %r4, %r22;
+    mad.lo.u32 %r24, %r24, %r5, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+sb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB row k = warp + 4*@I@, col = lane
+    add.u32 %r25, %r10, %r8;
+    add.u32 %r22, %r28, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r4;
+    setp.lt.u32 %p3, %r23, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra sb_skip_@I@;
+    mad.lo.u32 %r24, %r18, %r4, %r22;
+    mad.lo.u32 %r24, %r24, %r5, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+sb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB row k = warp + 4*@I@, col = lane
+    add.u32 %r25, %r10, %r12;
+    add.u32 %r22, %r28, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r4;
+    setp.lt.u32 %p3, %r23, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra sb_skip_@I@;
+    mad.lo.u32 %r24, %r18, %r4, %r22;
+    mad.lo.u32 %r24, %r24, %r5, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+sb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB row k = warp + 4*@I@, col = lane
+    add.u32 %r25, %r10, %r16;
+    add.u32 %r22, %r28, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r4;
+    setp.lt.u32 %p3, %r23, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra sb_skip_@I@;
+    mad.lo.u32 %r24, %r18, %r4, %r22;
+    mad.lo.u32 %r24, %r24, %r5, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+sb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB row k = warp + 4*@I@, col = lane
+    add.u32 %r25, %r10, %r20;
+    add.u32 %r22, %r28, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r4;
+    setp.lt.u32 %p3, %r23, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra sb_skip_@I@;
+    mad.lo.u32 %r24, %r18, %r4, %r22;
+    mad.lo.u32 %r24, %r24, %r5, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+sb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB row k = warp + 4*@I@, col = lane
+    add.u32 %r25, %r10, %r24;
+    add.u32 %r22, %r28, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r4;
+    setp.lt.u32 %p3, %r23, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra sb_skip_@I@;
+    mad.lo.u32 %r24, %r18, %r4, %r22;
+    mad.lo.u32 %r24, %r24, %r5, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+sb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB row k = warp + 4*@I@, col = lane
+    add.u32 %r25, %r10, %r28;
+    add.u32 %r22, %r28, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r4;
+    setp.lt.u32 %p3, %r23, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra sb_skip_@I@;
+    mad.lo.u32 %r24, %r18, %r4, %r22;
+    mad.lo.u32 %r24, %r24, %r5, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+sb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
 
     bar.sync 0;
-    shl.b32 %r34, %r18, 4;
-    add.u32 %r34, %r34, %r20;
-    add.u32 %r35, %r34, 8;
-    shl.b32 %r36, %r19, 4;
-    add.u32 %r36, %r36, %r20;
-    add.u32 %r37, %r36, 8;
+    shl.b32 %r24, %r11, 4;
+    add.u32 %r24, %r24, %r13;
+    add.u32 %r25, %r24, 8;
+    shl.b32 %r55, %r12, 4;
+    add.u32 %r55, %r55, %r13;
+    add.u32 %r56, %r55, 8;
+    mov.u32 %r26, 0;
+kk_loop:
+    setp.ge.u32 %p1, %r26, 4;
+    @%p1 bra kk_done;
+    shl.b32 %r27, %r26, 3;
+    add.u32 %r28, %r27, %r14;
+    add.u32 %r29, %r28, 4;
 
-    mad.lo.u32 %r38, %r34, 8, %r21;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r24, 32, %r28;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f0, [%rd8];
 
-    mad.lo.u32 %r38, %r35, 8, %r21;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r25, 32, %r28;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f1, [%rd8];
 
-    add.u32 %r39, %r21, 4;
-    mad.lo.u32 %r38, %r34, 8, %r39;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r24, 32, %r29;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f2, [%rd8];
 
-    mad.lo.u32 %r38, %r35, 8, %r39;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r25, 32, %r29;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f3, [%rd8];
 
-    mad.lo.u32 %r38, %r21, 32, %r36;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r28, 32, %r55;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f4, [%rd8];
 
-    mad.lo.u32 %r38, %r39, 32, %r36;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r29, 32, %r55;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f5, [%rd8];
 
-    mad.lo.u32 %r38, %r21, 32, %r37;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r28, 32, %r56;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f6, [%rd8];
 
-    mad.lo.u32 %r38, %r39, 32, %r37;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r29, 32, %r56;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f7, [%rd8];
 
-    cvt.rna.tf32.f32 %r40, %f0;
-    cvt.rna.tf32.f32 %r41, %f1;
-    cvt.rna.tf32.f32 %r42, %f2;
-    cvt.rna.tf32.f32 %r43, %f3;
-    cvt.rna.tf32.f32 %r44, %f4;
-    cvt.rna.tf32.f32 %r45, %f5;
-    cvt.rna.tf32.f32 %r46, %f6;
-    cvt.rna.tf32.f32 %r47, %f7;
+    cvt.rna.tf32.f32 %r57, %f0;
+    cvt.rna.tf32.f32 %r58, %f1;
+    cvt.rna.tf32.f32 %r59, %f2;
+    cvt.rna.tf32.f32 %r60, %f3;
+    cvt.rna.tf32.f32 %r61, %f4;
+    cvt.rna.tf32.f32 %r62, %f5;
+    cvt.rna.tf32.f32 %r63, %f6;
+    cvt.rna.tf32.f32 %r64, %f7;
 
     mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32
         {%f10, %f11, %f12, %f13},
-        {%r40, %r41, %r42, %r43},
-        {%r44, %r45},
+        {%r57, %r58, %r59, %r60},
+        {%r61, %r62},
         {%f10, %f11, %f12, %f13};
 
     mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32
         {%f14, %f15, %f16, %f17},
-        {%r40, %r41, %r42, %r43},
-        {%r46, %r47},
+        {%r57, %r58, %r59, %r60},
+        {%r63, %r64},
         {%f14, %f15, %f16, %f17};
 
+    add.u32 %r26, %r26, 1;
+    bra kk_loop;
+kk_done:
+
     bar.sync 0;
-    add.u32 %r29, %r29, 8;
+    add.u32 %r21, %r21, 32;
     bra kt_loop;
 
 tap_next:
-    add.u32 %r24, %r24, 1;
+    add.u32 %r18, %r18, 1;
     bra tap_loop;
 tap_done:
 
-    // epilogue: 8 outputs per thread, 2 rows x 4 cols
-    shl.b32 %r34, %r18, 4;
-    add.u32 %r34, %r34, %r20;
-    shl.b32 %r36, %r19, 4;
-    shl.b32 %r37, %r21, 1;
-    add.u32 %r36, %r36, %r37;
-    add.u32 %r38, %r36, 8;
-    add.u32 %r39, %r34, 8;
-    mul.lo.u32 %r30, %r22, %r5;
-    add.u32 %r37, %r36, 1;
-    add.u32 %r38, %r36, 8;
-    add.u32 %r43, %r36, 9;
-    // (row %r34, col %r36) <- %f10
-    add.u32 %r40, %r14, %r34;
-    setp.ge.u32 %p1, %r40, %r3;
+    shl.b32 %r24, %r11, 4;
+    add.u32 %r24, %r24, %r13;      // row (pixel within the tile)
+    shl.b32 %r26, %r12, 4;
+    shl.b32 %r27, %r14, 1;
+    add.u32 %r26, %r26, %r27;      // col0
+    add.u32 %r27, %r26, 1;
+    add.u32 %r28, %r26, 8;
+    add.u32 %r29, %r26, 9;
+    add.u32 %r25, %r24, 8;
+    add.u32 %r22, %r15, %r24;
+    setp.ge.u32 %p1, %r22, %r16;
     @%p1 bra epi_skip_0;
-    add.u32 %r41, %r15, %r36;
-    setp.ge.u32 %p2, %r41, %r5;
+    add.u32 %r23, %r17, %r26;
+    setp.ge.u32 %p2, %r23, %r5;
     @%p2 bra epi_skip_0;
-    mad.lo.u32 %r42, %r40, %r5, %r41;
-    add.u32 %r42, %r42, %r30;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r5, %r23;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd4, %rd7;
-    mul.wide.u32 %rd9, %r41, 4;
+    mul.wide.u32 %rd9, %r23, 4;
     add.u64 %rd10, %rd3, %rd9;
     ld.global.f32 %f18, [%rd10];
     add.f32 %f19, %f10, %f18;
     st.global.f32 [%rd8], %f19;
 epi_skip_0:
-    // (row %r34, col %r37) <- %f11
-    add.u32 %r40, %r14, %r34;
-    setp.ge.u32 %p1, %r40, %r3;
+    add.u32 %r22, %r15, %r24;
+    setp.ge.u32 %p1, %r22, %r16;
     @%p1 bra epi_skip_1;
-    add.u32 %r41, %r15, %r37;
-    setp.ge.u32 %p2, %r41, %r5;
+    add.u32 %r23, %r17, %r27;
+    setp.ge.u32 %p2, %r23, %r5;
     @%p2 bra epi_skip_1;
-    mad.lo.u32 %r42, %r40, %r5, %r41;
-    add.u32 %r42, %r42, %r30;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r5, %r23;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd4, %rd7;
-    mul.wide.u32 %rd9, %r41, 4;
+    mul.wide.u32 %rd9, %r23, 4;
     add.u64 %rd10, %rd3, %rd9;
     ld.global.f32 %f18, [%rd10];
     add.f32 %f19, %f11, %f18;
     st.global.f32 [%rd8], %f19;
 epi_skip_1:
-    // (row %r39, col %r36) <- %f12
-    add.u32 %r40, %r14, %r39;
-    setp.ge.u32 %p1, %r40, %r3;
+    add.u32 %r22, %r15, %r25;
+    setp.ge.u32 %p1, %r22, %r16;
     @%p1 bra epi_skip_2;
-    add.u32 %r41, %r15, %r36;
-    setp.ge.u32 %p2, %r41, %r5;
+    add.u32 %r23, %r17, %r26;
+    setp.ge.u32 %p2, %r23, %r5;
     @%p2 bra epi_skip_2;
-    mad.lo.u32 %r42, %r40, %r5, %r41;
-    add.u32 %r42, %r42, %r30;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r5, %r23;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd4, %rd7;
-    mul.wide.u32 %rd9, %r41, 4;
+    mul.wide.u32 %rd9, %r23, 4;
     add.u64 %rd10, %rd3, %rd9;
     ld.global.f32 %f18, [%rd10];
     add.f32 %f19, %f12, %f18;
     st.global.f32 [%rd8], %f19;
 epi_skip_2:
-    // (row %r39, col %r37) <- %f13
-    add.u32 %r40, %r14, %r39;
-    setp.ge.u32 %p1, %r40, %r3;
+    add.u32 %r22, %r15, %r25;
+    setp.ge.u32 %p1, %r22, %r16;
     @%p1 bra epi_skip_3;
-    add.u32 %r41, %r15, %r37;
-    setp.ge.u32 %p2, %r41, %r5;
+    add.u32 %r23, %r17, %r27;
+    setp.ge.u32 %p2, %r23, %r5;
     @%p2 bra epi_skip_3;
-    mad.lo.u32 %r42, %r40, %r5, %r41;
-    add.u32 %r42, %r42, %r30;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r5, %r23;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd4, %rd7;
-    mul.wide.u32 %rd9, %r41, 4;
+    mul.wide.u32 %rd9, %r23, 4;
     add.u64 %rd10, %rd3, %rd9;
     ld.global.f32 %f18, [%rd10];
     add.f32 %f19, %f13, %f18;
     st.global.f32 [%rd8], %f19;
 epi_skip_3:
-    // (row %r34, col %r38) <- %f14
-    add.u32 %r40, %r14, %r34;
-    setp.ge.u32 %p1, %r40, %r3;
+    add.u32 %r22, %r15, %r24;
+    setp.ge.u32 %p1, %r22, %r16;
     @%p1 bra epi_skip_4;
-    add.u32 %r41, %r15, %r38;
-    setp.ge.u32 %p2, %r41, %r5;
+    add.u32 %r23, %r17, %r28;
+    setp.ge.u32 %p2, %r23, %r5;
     @%p2 bra epi_skip_4;
-    mad.lo.u32 %r42, %r40, %r5, %r41;
-    add.u32 %r42, %r42, %r30;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r5, %r23;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd4, %rd7;
-    mul.wide.u32 %rd9, %r41, 4;
+    mul.wide.u32 %rd9, %r23, 4;
     add.u64 %rd10, %rd3, %rd9;
     ld.global.f32 %f18, [%rd10];
     add.f32 %f19, %f14, %f18;
     st.global.f32 [%rd8], %f19;
 epi_skip_4:
-    // (row %r34, col %r43) <- %f15
-    add.u32 %r40, %r14, %r34;
-    setp.ge.u32 %p1, %r40, %r3;
+    add.u32 %r22, %r15, %r24;
+    setp.ge.u32 %p1, %r22, %r16;
     @%p1 bra epi_skip_5;
-    add.u32 %r41, %r15, %r43;
-    setp.ge.u32 %p2, %r41, %r5;
+    add.u32 %r23, %r17, %r29;
+    setp.ge.u32 %p2, %r23, %r5;
     @%p2 bra epi_skip_5;
-    mad.lo.u32 %r42, %r40, %r5, %r41;
-    add.u32 %r42, %r42, %r30;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r5, %r23;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd4, %rd7;
-    mul.wide.u32 %rd9, %r41, 4;
+    mul.wide.u32 %rd9, %r23, 4;
     add.u64 %rd10, %rd3, %rd9;
     ld.global.f32 %f18, [%rd10];
     add.f32 %f19, %f15, %f18;
     st.global.f32 [%rd8], %f19;
 epi_skip_5:
-    // (row %r39, col %r38) <- %f16
-    add.u32 %r40, %r14, %r39;
-    setp.ge.u32 %p1, %r40, %r3;
+    add.u32 %r22, %r15, %r25;
+    setp.ge.u32 %p1, %r22, %r16;
     @%p1 bra epi_skip_6;
-    add.u32 %r41, %r15, %r38;
-    setp.ge.u32 %p2, %r41, %r5;
+    add.u32 %r23, %r17, %r28;
+    setp.ge.u32 %p2, %r23, %r5;
     @%p2 bra epi_skip_6;
-    mad.lo.u32 %r42, %r40, %r5, %r41;
-    add.u32 %r42, %r42, %r30;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r5, %r23;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd4, %rd7;
-    mul.wide.u32 %rd9, %r41, 4;
+    mul.wide.u32 %rd9, %r23, 4;
     add.u64 %rd10, %rd3, %rd9;
     ld.global.f32 %f18, [%rd10];
     add.f32 %f19, %f16, %f18;
     st.global.f32 [%rd8], %f19;
 epi_skip_6:
-    // (row %r39, col %r43) <- %f17
-    add.u32 %r40, %r14, %r39;
-    setp.ge.u32 %p1, %r40, %r3;
+    add.u32 %r22, %r15, %r25;
+    setp.ge.u32 %p1, %r22, %r16;
     @%p1 bra epi_skip_7;
-    add.u32 %r41, %r15, %r43;
-    setp.ge.u32 %p2, %r41, %r5;
+    add.u32 %r23, %r17, %r29;
+    setp.ge.u32 %p2, %r23, %r5;
     @%p2 bra epi_skip_7;
-    mad.lo.u32 %r42, %r40, %r5, %r41;
-    add.u32 %r42, %r42, %r30;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r5, %r23;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd4, %rd7;
-    mul.wide.u32 %rd9, %r41, 4;
+    mul.wide.u32 %rd9, %r23, 4;
     add.u64 %rd10, %rd3, %rd9;
     ld.global.f32 %f18, [%rd10];
     add.f32 %f19, %f17, %f18;
     st.global.f32 [%rd8], %f19;
 epi_skip_7:
-
 epi_end:
     ret;
 }
@@ -12322,11 +12702,11 @@ pub const CONV3_NHWC_DX_TC_PTX: &str = r#".version 8.0
 )
 .maxntid 128
 {
-    .shared .align 16 .f32 sA[256];
-    .shared .align 16 .f32 sB[256];
+    .shared .align 16 .f32 sA[1024];
+    .shared .align 16 .f32 sB[1024];
 
     .reg .pred %p<6>;
-    .reg .b32 %r<52>;
+    .reg .b32 %r<72>;
     .reg .b64 %rd<14>;
     .reg .f32 %f<22>;
 
@@ -12343,22 +12723,117 @@ pub const CONV3_NHWC_DX_TC_PTX: &str = r#".version 8.0
     mov.u32 %r7, %ctaid.y;
     mov.u32 %r8, %tid.x;
 
-    add.u32 %r9, %r3, 31;
-    shr.u32 %r9, %r9, 5;
-    rem.u32 %r10, %r6, %r9;
-    div.u32 %r11, %r6, %r9;
-    rem.u32 %r12, %r11, %r2;
-    div.u32 %r13, %r11, %r2;
+    and.b32 %r9, %r8, 31;
+    shr.u32 %r10, %r8, 5;
+    shr.u32 %r11, %r10, 1;
+    and.b32 %r12, %r10, 1;
+    shr.u32 %r13, %r9, 2;
+    and.b32 %r14, %r9, 3;
 
-    shl.b32 %r14, %r10, 5;
-    shl.b32 %r15, %r7, 5;
+    shl.b32 %r15, %r6, 5;
+    shl.b32 %r17, %r7, 5;
+    mul.lo.u32 %r16, %r1, %r2;
+    mul.lo.u32 %r16, %r16, %r3;
 
-    shr.u32 %r17, %r8, 5;
-    and.b32 %r16, %r8, 31;
-    shr.u32 %r18, %r17, 1;
-    and.b32 %r19, %r17, 1;
-    shr.u32 %r20, %r16, 2;
-    and.b32 %r21, %r16, 3;
+    mov.u64 %rd5, sA;
+    mov.u64 %rd6, sB;
+
+    add.u32 %r23, %r15, %r10;
+    add.u32 %r23, %r23, %r0;
+    rem.u32 %r22, %r23, %r3;
+    div.u32 %r24, %r23, %r3;
+    rem.u32 %r25, %r24, %r2;
+    setp.lt.u32 %p1, %r23, %r16;
+    @!%p1 mov.u32 %r22, 0xFFFF0000;
+    @!%p1 mov.u32 %r25, 0xFFFF0000;
+    @!%p1 mov.u32 %r24, 0;
+    mov.u32 %r30, %r22;
+    mov.u32 %r38, %r25;
+    mov.u32 %r46, %r24;
+    add.u32 %r23, %r15, %r10;
+    add.u32 %r23, %r23, %r4;
+    rem.u32 %r22, %r23, %r3;
+    div.u32 %r24, %r23, %r3;
+    rem.u32 %r25, %r24, %r2;
+    setp.lt.u32 %p1, %r23, %r16;
+    @!%p1 mov.u32 %r22, 0xFFFF0000;
+    @!%p1 mov.u32 %r25, 0xFFFF0000;
+    @!%p1 mov.u32 %r24, 0;
+    mov.u32 %r31, %r22;
+    mov.u32 %r39, %r25;
+    mov.u32 %r47, %r24;
+    add.u32 %r23, %r15, %r10;
+    add.u32 %r23, %r23, %r8;
+    rem.u32 %r22, %r23, %r3;
+    div.u32 %r24, %r23, %r3;
+    rem.u32 %r25, %r24, %r2;
+    setp.lt.u32 %p1, %r23, %r16;
+    @!%p1 mov.u32 %r22, 0xFFFF0000;
+    @!%p1 mov.u32 %r25, 0xFFFF0000;
+    @!%p1 mov.u32 %r24, 0;
+    mov.u32 %r32, %r22;
+    mov.u32 %r40, %r25;
+    mov.u32 %r48, %r24;
+    add.u32 %r23, %r15, %r10;
+    add.u32 %r23, %r23, %r12;
+    rem.u32 %r22, %r23, %r3;
+    div.u32 %r24, %r23, %r3;
+    rem.u32 %r25, %r24, %r2;
+    setp.lt.u32 %p1, %r23, %r16;
+    @!%p1 mov.u32 %r22, 0xFFFF0000;
+    @!%p1 mov.u32 %r25, 0xFFFF0000;
+    @!%p1 mov.u32 %r24, 0;
+    mov.u32 %r33, %r22;
+    mov.u32 %r41, %r25;
+    mov.u32 %r49, %r24;
+    add.u32 %r23, %r15, %r10;
+    add.u32 %r23, %r23, %r16;
+    rem.u32 %r22, %r23, %r3;
+    div.u32 %r24, %r23, %r3;
+    rem.u32 %r25, %r24, %r2;
+    setp.lt.u32 %p1, %r23, %r16;
+    @!%p1 mov.u32 %r22, 0xFFFF0000;
+    @!%p1 mov.u32 %r25, 0xFFFF0000;
+    @!%p1 mov.u32 %r24, 0;
+    mov.u32 %r34, %r22;
+    mov.u32 %r42, %r25;
+    mov.u32 %r50, %r24;
+    add.u32 %r23, %r15, %r10;
+    add.u32 %r23, %r23, %r20;
+    rem.u32 %r22, %r23, %r3;
+    div.u32 %r24, %r23, %r3;
+    rem.u32 %r25, %r24, %r2;
+    setp.lt.u32 %p1, %r23, %r16;
+    @!%p1 mov.u32 %r22, 0xFFFF0000;
+    @!%p1 mov.u32 %r25, 0xFFFF0000;
+    @!%p1 mov.u32 %r24, 0;
+    mov.u32 %r35, %r22;
+    mov.u32 %r43, %r25;
+    mov.u32 %r51, %r24;
+    add.u32 %r23, %r15, %r10;
+    add.u32 %r23, %r23, %r24;
+    rem.u32 %r22, %r23, %r3;
+    div.u32 %r24, %r23, %r3;
+    rem.u32 %r25, %r24, %r2;
+    setp.lt.u32 %p1, %r23, %r16;
+    @!%p1 mov.u32 %r22, 0xFFFF0000;
+    @!%p1 mov.u32 %r25, 0xFFFF0000;
+    @!%p1 mov.u32 %r24, 0;
+    mov.u32 %r36, %r22;
+    mov.u32 %r44, %r25;
+    mov.u32 %r52, %r24;
+    add.u32 %r23, %r15, %r10;
+    add.u32 %r23, %r23, %r28;
+    rem.u32 %r22, %r23, %r3;
+    div.u32 %r24, %r23, %r3;
+    rem.u32 %r25, %r24, %r2;
+    setp.lt.u32 %p1, %r23, %r16;
+    @!%p1 mov.u32 %r22, 0xFFFF0000;
+    @!%p1 mov.u32 %r25, 0xFFFF0000;
+    @!%p1 mov.u32 %r24, 0;
+    mov.u32 %r37, %r22;
+    mov.u32 %r45, %r25;
+    mov.u32 %r53, %r24;
 
     mov.f32 %f10, 0f00000000;
     mov.f32 %f11, 0f00000000;
@@ -12369,290 +12844,575 @@ pub const CONV3_NHWC_DX_TC_PTX: &str = r#".version 8.0
     mov.f32 %f16, 0f00000000;
     mov.f32 %f17, 0f00000000;
 
-    mov.u64 %rd5, sA;
-    mov.u64 %rd6, sB;
-
-    mad.lo.u32 %r22, %r13, %r2, %r12;
-    mul.lo.u32 %r22, %r22, %r3;
-
-    mov.u32 %r24, 0;
+    mov.u32 %r18, 0;
 tap_loop:
-    setp.ge.u32 %p1, %r24, 9;
+    setp.ge.u32 %p1, %r18, 9;
     @%p1 bra tap_done;
-    div.u32 %r25, %r24, 3;
-    rem.u32 %r26, %r24, 3;
-    sub.s32 %r25, %r25, 1;
-    sub.s32 %r26, %r26, 1;
-    sub.s32 %r27, %r12, %r25;
-    setp.lt.s32 %p2, %r27, 0;
-    @%p2 bra tap_next;
-    setp.ge.s32 %p2, %r27, %r2;
-    @%p2 bra tap_next;
+    div.u32 %r19, %r18, 3;
+    rem.u32 %r20, %r18, 3;
+    sub.s32 %r19, %r19, 1;
+    sub.s32 %r20, %r20, 1;
 
-    mad.lo.u32 %r28, %r13, %r2, %r27;
-    mul.lo.u32 %r28, %r28, %r3;
-    mul.lo.u32 %r28, %r28, %r5;
-
-    mov.u32 %r29, 0;
+    mov.u32 %r21, 0;
 kt_loop:
-    setp.ge.u32 %p1, %r29, %r5;
+    setp.ge.u32 %p1, %r21, %r5;
     @%p1 bra tap_next;
-
-    mov.u32 %r30, 0;
-sa_load:
-    setp.ge.u32 %p1, %r30, 2;
-    @%p1 bra sa_done;
-    mad.lo.u32 %r31, %r30, 128, %r8;
-    shr.u32 %r32, %r31, 3;
-    and.b32 %r33, %r31, 7;
-    add.u32 %r34, %r14, %r32;
-    sub.s32 %r34, %r34, %r26;
-    add.u32 %r35, %r29, %r33;
-    setp.lt.s32 %p2, %r34, %r3;
-    setp.ge.s32 %p3, %r34, 0;
-    setp.lt.u32 %p4, %r35, %r5;
+    add.u32 %r29, %r21, %r9;
+    // sA pixel @I@ of dy (taps flipped)
+    sub.s32 %r22, %r30, %r20;
+    sub.s32 %r23, %r38, %r19;
+    setp.ge.s32 %p2, %r22, 0;
+    setp.lt.s32 %p3, %r22, %r3;
     and.pred %p2, %p2, %p3;
-    and.pred %p2, %p2, %p4;
+    setp.ge.s32 %p3, %r23, 0;
+    and.pred %p2, %p2, %p3;
+    setp.lt.s32 %p3, %r23, %r2;
+    and.pred %p2, %p2, %p3;
+    setp.lt.u32 %p3, %r29, %r5;
+    and.pred %p2, %p2, %p3;
     mov.f32 %f0, 0f00000000;
-    @!%p2 bra sa_store;
-    mad.lo.u32 %r36, %r34, %r5, %r35;
-    add.u32 %r36, %r36, %r28;
-    mul.wide.u32 %rd7, %r36, 4;
+    @!%p2 bra dxa_skip_@I@;
+    mul.lo.u32 %r24, %r19, %r3;
+    sub.u32 %r24, %r46, %r24;
+    add.u32 %r24, %r24, %r22;
+    mad.lo.u32 %r24, %r24, %r5, %r29;
+    mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd8, %rd1, %rd7;
     ld.global.f32 %f0, [%rd8];
-sa_store:
-    mad.lo.u32 %r36, %r32, 8, %r33;
-    mul.wide.u32 %rd7, %r36, 4;
+dxa_skip_@I@:
+    add.u32 %r25, %r10, %r0;
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
-    add.u32 %r30, %r30, 1;
-    bra sa_load;
-sa_done:
-
-    // B: wdx[(tap*cout + co)*cin + ci], co = kt + kk, ci = ci0 + c
-    mov.u32 %r30, 0;
-sb_load:
-    setp.ge.u32 %p1, %r30, 2;
-    @%p1 bra sb_done;
-    mad.lo.u32 %r31, %r30, 128, %r8;
-    shr.u32 %r32, %r31, 5;
-    and.b32 %r33, %r31, 31;
-    add.u32 %r34, %r29, %r32;
-    add.u32 %r35, %r15, %r33;
-    setp.lt.u32 %p2, %r34, %r5;
-    setp.lt.u32 %p3, %r35, %r4;
+    // sA pixel @I@ of dy (taps flipped)
+    sub.s32 %r22, %r31, %r20;
+    sub.s32 %r23, %r39, %r19;
+    setp.ge.s32 %p2, %r22, 0;
+    setp.lt.s32 %p3, %r22, %r3;
+    and.pred %p2, %p2, %p3;
+    setp.ge.s32 %p3, %r23, 0;
+    and.pred %p2, %p2, %p3;
+    setp.lt.s32 %p3, %r23, %r2;
+    and.pred %p2, %p2, %p3;
+    setp.lt.u32 %p3, %r29, %r5;
     and.pred %p2, %p2, %p3;
     mov.f32 %f0, 0f00000000;
-    @!%p2 bra sb_store;
-    mad.lo.u32 %r36, %r24, %r5, %r34;
-    mad.lo.u32 %r36, %r36, %r4, %r35;
-    mul.wide.u32 %rd7, %r36, 4;
+    @!%p2 bra dxa_skip_@I@;
+    mul.lo.u32 %r24, %r19, %r3;
+    sub.u32 %r24, %r47, %r24;
+    add.u32 %r24, %r24, %r22;
+    mad.lo.u32 %r24, %r24, %r5, %r29;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dxa_skip_@I@:
+    add.u32 %r25, %r10, %r4;
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sA pixel @I@ of dy (taps flipped)
+    sub.s32 %r22, %r32, %r20;
+    sub.s32 %r23, %r40, %r19;
+    setp.ge.s32 %p2, %r22, 0;
+    setp.lt.s32 %p3, %r22, %r3;
+    and.pred %p2, %p2, %p3;
+    setp.ge.s32 %p3, %r23, 0;
+    and.pred %p2, %p2, %p3;
+    setp.lt.s32 %p3, %r23, %r2;
+    and.pred %p2, %p2, %p3;
+    setp.lt.u32 %p3, %r29, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dxa_skip_@I@;
+    mul.lo.u32 %r24, %r19, %r3;
+    sub.u32 %r24, %r48, %r24;
+    add.u32 %r24, %r24, %r22;
+    mad.lo.u32 %r24, %r24, %r5, %r29;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dxa_skip_@I@:
+    add.u32 %r25, %r10, %r8;
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sA pixel @I@ of dy (taps flipped)
+    sub.s32 %r22, %r33, %r20;
+    sub.s32 %r23, %r41, %r19;
+    setp.ge.s32 %p2, %r22, 0;
+    setp.lt.s32 %p3, %r22, %r3;
+    and.pred %p2, %p2, %p3;
+    setp.ge.s32 %p3, %r23, 0;
+    and.pred %p2, %p2, %p3;
+    setp.lt.s32 %p3, %r23, %r2;
+    and.pred %p2, %p2, %p3;
+    setp.lt.u32 %p3, %r29, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dxa_skip_@I@;
+    mul.lo.u32 %r24, %r19, %r3;
+    sub.u32 %r24, %r49, %r24;
+    add.u32 %r24, %r24, %r22;
+    mad.lo.u32 %r24, %r24, %r5, %r29;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dxa_skip_@I@:
+    add.u32 %r25, %r10, %r12;
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sA pixel @I@ of dy (taps flipped)
+    sub.s32 %r22, %r34, %r20;
+    sub.s32 %r23, %r42, %r19;
+    setp.ge.s32 %p2, %r22, 0;
+    setp.lt.s32 %p3, %r22, %r3;
+    and.pred %p2, %p2, %p3;
+    setp.ge.s32 %p3, %r23, 0;
+    and.pred %p2, %p2, %p3;
+    setp.lt.s32 %p3, %r23, %r2;
+    and.pred %p2, %p2, %p3;
+    setp.lt.u32 %p3, %r29, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dxa_skip_@I@;
+    mul.lo.u32 %r24, %r19, %r3;
+    sub.u32 %r24, %r50, %r24;
+    add.u32 %r24, %r24, %r22;
+    mad.lo.u32 %r24, %r24, %r5, %r29;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dxa_skip_@I@:
+    add.u32 %r25, %r10, %r16;
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sA pixel @I@ of dy (taps flipped)
+    sub.s32 %r22, %r35, %r20;
+    sub.s32 %r23, %r43, %r19;
+    setp.ge.s32 %p2, %r22, 0;
+    setp.lt.s32 %p3, %r22, %r3;
+    and.pred %p2, %p2, %p3;
+    setp.ge.s32 %p3, %r23, 0;
+    and.pred %p2, %p2, %p3;
+    setp.lt.s32 %p3, %r23, %r2;
+    and.pred %p2, %p2, %p3;
+    setp.lt.u32 %p3, %r29, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dxa_skip_@I@;
+    mul.lo.u32 %r24, %r19, %r3;
+    sub.u32 %r24, %r51, %r24;
+    add.u32 %r24, %r24, %r22;
+    mad.lo.u32 %r24, %r24, %r5, %r29;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dxa_skip_@I@:
+    add.u32 %r25, %r10, %r20;
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sA pixel @I@ of dy (taps flipped)
+    sub.s32 %r22, %r36, %r20;
+    sub.s32 %r23, %r44, %r19;
+    setp.ge.s32 %p2, %r22, 0;
+    setp.lt.s32 %p3, %r22, %r3;
+    and.pred %p2, %p2, %p3;
+    setp.ge.s32 %p3, %r23, 0;
+    and.pred %p2, %p2, %p3;
+    setp.lt.s32 %p3, %r23, %r2;
+    and.pred %p2, %p2, %p3;
+    setp.lt.u32 %p3, %r29, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dxa_skip_@I@;
+    mul.lo.u32 %r24, %r19, %r3;
+    sub.u32 %r24, %r52, %r24;
+    add.u32 %r24, %r24, %r22;
+    mad.lo.u32 %r24, %r24, %r5, %r29;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dxa_skip_@I@:
+    add.u32 %r25, %r10, %r24;
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sA pixel @I@ of dy (taps flipped)
+    sub.s32 %r22, %r37, %r20;
+    sub.s32 %r23, %r45, %r19;
+    setp.ge.s32 %p2, %r22, 0;
+    setp.lt.s32 %p3, %r22, %r3;
+    and.pred %p2, %p2, %p3;
+    setp.ge.s32 %p3, %r23, 0;
+    and.pred %p2, %p2, %p3;
+    setp.lt.s32 %p3, %r23, %r2;
+    and.pred %p2, %p2, %p3;
+    setp.lt.u32 %p3, %r29, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dxa_skip_@I@;
+    mul.lo.u32 %r24, %r19, %r3;
+    sub.u32 %r24, %r53, %r24;
+    add.u32 %r24, %r24, %r22;
+    mad.lo.u32 %r24, %r24, %r5, %r29;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dxa_skip_@I@:
+    add.u32 %r25, %r10, %r28;
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB: wdx[(tap*cout + co)*cin + ci], co = kt + k, ci = ci0 + lane
+    add.u32 %r25, %r10, %r0;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r5;
+    setp.lt.u32 %p3, %r23, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dxb_skip_@I@;
+    mad.lo.u32 %r24, %r18, %r5, %r22;
+    mad.lo.u32 %r24, %r24, %r4, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
-sb_store:
-    mad.lo.u32 %r36, %r32, 32, %r33;
-    mul.wide.u32 %rd7, %r36, 4;
+dxb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
-    add.u32 %r30, %r30, 1;
-    bra sb_load;
-sb_done:
+    // sB: wdx[(tap*cout + co)*cin + ci], co = kt + k, ci = ci0 + lane
+    add.u32 %r25, %r10, %r4;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r5;
+    setp.lt.u32 %p3, %r23, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dxb_skip_@I@;
+    mad.lo.u32 %r24, %r18, %r5, %r22;
+    mad.lo.u32 %r24, %r24, %r4, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dxb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB: wdx[(tap*cout + co)*cin + ci], co = kt + k, ci = ci0 + lane
+    add.u32 %r25, %r10, %r8;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r5;
+    setp.lt.u32 %p3, %r23, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dxb_skip_@I@;
+    mad.lo.u32 %r24, %r18, %r5, %r22;
+    mad.lo.u32 %r24, %r24, %r4, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dxb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB: wdx[(tap*cout + co)*cin + ci], co = kt + k, ci = ci0 + lane
+    add.u32 %r25, %r10, %r12;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r5;
+    setp.lt.u32 %p3, %r23, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dxb_skip_@I@;
+    mad.lo.u32 %r24, %r18, %r5, %r22;
+    mad.lo.u32 %r24, %r24, %r4, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dxb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB: wdx[(tap*cout + co)*cin + ci], co = kt + k, ci = ci0 + lane
+    add.u32 %r25, %r10, %r16;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r5;
+    setp.lt.u32 %p3, %r23, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dxb_skip_@I@;
+    mad.lo.u32 %r24, %r18, %r5, %r22;
+    mad.lo.u32 %r24, %r24, %r4, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dxb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB: wdx[(tap*cout + co)*cin + ci], co = kt + k, ci = ci0 + lane
+    add.u32 %r25, %r10, %r20;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r5;
+    setp.lt.u32 %p3, %r23, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dxb_skip_@I@;
+    mad.lo.u32 %r24, %r18, %r5, %r22;
+    mad.lo.u32 %r24, %r24, %r4, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dxb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB: wdx[(tap*cout + co)*cin + ci], co = kt + k, ci = ci0 + lane
+    add.u32 %r25, %r10, %r24;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r5;
+    setp.lt.u32 %p3, %r23, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dxb_skip_@I@;
+    mad.lo.u32 %r24, %r18, %r5, %r22;
+    mad.lo.u32 %r24, %r24, %r4, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dxb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB: wdx[(tap*cout + co)*cin + ci], co = kt + k, ci = ci0 + lane
+    add.u32 %r25, %r10, %r28;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r5;
+    setp.lt.u32 %p3, %r23, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dxb_skip_@I@;
+    mad.lo.u32 %r24, %r18, %r5, %r22;
+    mad.lo.u32 %r24, %r24, %r4, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dxb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
 
     bar.sync 0;
-    shl.b32 %r34, %r18, 4;
-    add.u32 %r34, %r34, %r20;
-    add.u32 %r35, %r34, 8;
-    shl.b32 %r36, %r19, 4;
-    add.u32 %r36, %r36, %r20;
-    add.u32 %r37, %r36, 8;
+    shl.b32 %r24, %r11, 4;
+    add.u32 %r24, %r24, %r13;
+    add.u32 %r25, %r24, 8;
+    shl.b32 %r55, %r12, 4;
+    add.u32 %r55, %r55, %r13;
+    add.u32 %r56, %r55, 8;
+    mov.u32 %r26, 0;
+kk_loop:
+    setp.ge.u32 %p1, %r26, 4;
+    @%p1 bra kk_done;
+    shl.b32 %r27, %r26, 3;
+    add.u32 %r28, %r27, %r14;
+    add.u32 %r29, %r28, 4;
 
-    mad.lo.u32 %r38, %r34, 8, %r21;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r24, 32, %r28;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f0, [%rd8];
 
-    mad.lo.u32 %r38, %r35, 8, %r21;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r25, 32, %r28;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f1, [%rd8];
 
-    add.u32 %r39, %r21, 4;
-    mad.lo.u32 %r38, %r34, 8, %r39;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r24, 32, %r29;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f2, [%rd8];
 
-    mad.lo.u32 %r38, %r35, 8, %r39;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r25, 32, %r29;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f3, [%rd8];
 
-    mad.lo.u32 %r38, %r21, 32, %r36;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r28, 32, %r55;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f4, [%rd8];
 
-    mad.lo.u32 %r38, %r39, 32, %r36;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r29, 32, %r55;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f5, [%rd8];
 
-    mad.lo.u32 %r38, %r21, 32, %r37;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r28, 32, %r56;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f6, [%rd8];
 
-    mad.lo.u32 %r38, %r39, 32, %r37;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r29, 32, %r56;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f7, [%rd8];
 
-    cvt.rna.tf32.f32 %r40, %f0;
-    cvt.rna.tf32.f32 %r41, %f1;
-    cvt.rna.tf32.f32 %r42, %f2;
-    cvt.rna.tf32.f32 %r43, %f3;
-    cvt.rna.tf32.f32 %r44, %f4;
-    cvt.rna.tf32.f32 %r45, %f5;
-    cvt.rna.tf32.f32 %r46, %f6;
-    cvt.rna.tf32.f32 %r47, %f7;
+    cvt.rna.tf32.f32 %r57, %f0;
+    cvt.rna.tf32.f32 %r58, %f1;
+    cvt.rna.tf32.f32 %r59, %f2;
+    cvt.rna.tf32.f32 %r60, %f3;
+    cvt.rna.tf32.f32 %r61, %f4;
+    cvt.rna.tf32.f32 %r62, %f5;
+    cvt.rna.tf32.f32 %r63, %f6;
+    cvt.rna.tf32.f32 %r64, %f7;
 
     mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32
         {%f10, %f11, %f12, %f13},
-        {%r40, %r41, %r42, %r43},
-        {%r44, %r45},
+        {%r57, %r58, %r59, %r60},
+        {%r61, %r62},
         {%f10, %f11, %f12, %f13};
 
     mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32
         {%f14, %f15, %f16, %f17},
-        {%r40, %r41, %r42, %r43},
-        {%r46, %r47},
+        {%r57, %r58, %r59, %r60},
+        {%r63, %r64},
         {%f14, %f15, %f16, %f17};
 
+    add.u32 %r26, %r26, 1;
+    bra kk_loop;
+kk_done:
+
     bar.sync 0;
-    add.u32 %r29, %r29, 8;
+    add.u32 %r21, %r21, 32;
     bra kt_loop;
 
 tap_next:
-    add.u32 %r24, %r24, 1;
+    add.u32 %r18, %r18, 1;
     bra tap_loop;
 tap_done:
 
-    shl.b32 %r34, %r18, 4;
-    add.u32 %r34, %r34, %r20;
-    shl.b32 %r36, %r19, 4;
-    shl.b32 %r37, %r21, 1;
-    add.u32 %r36, %r36, %r37;
-    add.u32 %r38, %r36, 8;
-    add.u32 %r39, %r34, 8;
-    mul.lo.u32 %r30, %r22, %r4;
-    add.u32 %r37, %r36, 1;
-    add.u32 %r38, %r36, 8;
-    add.u32 %r43, %r36, 9;
-    // (row %r34, col %r36) <- %f10
-    add.u32 %r40, %r14, %r34;
-    setp.ge.u32 %p1, %r40, %r3;
+    shl.b32 %r24, %r11, 4;
+    add.u32 %r24, %r24, %r13;      // row (pixel within the tile)
+    shl.b32 %r26, %r12, 4;
+    shl.b32 %r27, %r14, 1;
+    add.u32 %r26, %r26, %r27;      // col0
+    add.u32 %r27, %r26, 1;
+    add.u32 %r28, %r26, 8;
+    add.u32 %r29, %r26, 9;
+    add.u32 %r25, %r24, 8;
+    add.u32 %r22, %r15, %r24;
+    setp.ge.u32 %p1, %r22, %r16;
     @%p1 bra epi_skip_0;
-    add.u32 %r41, %r15, %r36;
-    setp.ge.u32 %p2, %r41, %r4;
+    add.u32 %r23, %r17, %r26;
+    setp.ge.u32 %p2, %r23, %r4;
     @%p2 bra epi_skip_0;
-    mad.lo.u32 %r42, %r40, %r4, %r41;
-    add.u32 %r42, %r42, %r30;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r4, %r23;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd4, %rd7;
     st.global.f32 [%rd8], %f10;
 epi_skip_0:
-    // (row %r34, col %r37) <- %f11
-    add.u32 %r40, %r14, %r34;
-    setp.ge.u32 %p1, %r40, %r3;
+    add.u32 %r22, %r15, %r24;
+    setp.ge.u32 %p1, %r22, %r16;
     @%p1 bra epi_skip_1;
-    add.u32 %r41, %r15, %r37;
-    setp.ge.u32 %p2, %r41, %r4;
+    add.u32 %r23, %r17, %r27;
+    setp.ge.u32 %p2, %r23, %r4;
     @%p2 bra epi_skip_1;
-    mad.lo.u32 %r42, %r40, %r4, %r41;
-    add.u32 %r42, %r42, %r30;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r4, %r23;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd4, %rd7;
     st.global.f32 [%rd8], %f11;
 epi_skip_1:
-    // (row %r39, col %r36) <- %f12
-    add.u32 %r40, %r14, %r39;
-    setp.ge.u32 %p1, %r40, %r3;
+    add.u32 %r22, %r15, %r25;
+    setp.ge.u32 %p1, %r22, %r16;
     @%p1 bra epi_skip_2;
-    add.u32 %r41, %r15, %r36;
-    setp.ge.u32 %p2, %r41, %r4;
+    add.u32 %r23, %r17, %r26;
+    setp.ge.u32 %p2, %r23, %r4;
     @%p2 bra epi_skip_2;
-    mad.lo.u32 %r42, %r40, %r4, %r41;
-    add.u32 %r42, %r42, %r30;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r4, %r23;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd4, %rd7;
     st.global.f32 [%rd8], %f12;
 epi_skip_2:
-    // (row %r39, col %r37) <- %f13
-    add.u32 %r40, %r14, %r39;
-    setp.ge.u32 %p1, %r40, %r3;
+    add.u32 %r22, %r15, %r25;
+    setp.ge.u32 %p1, %r22, %r16;
     @%p1 bra epi_skip_3;
-    add.u32 %r41, %r15, %r37;
-    setp.ge.u32 %p2, %r41, %r4;
+    add.u32 %r23, %r17, %r27;
+    setp.ge.u32 %p2, %r23, %r4;
     @%p2 bra epi_skip_3;
-    mad.lo.u32 %r42, %r40, %r4, %r41;
-    add.u32 %r42, %r42, %r30;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r4, %r23;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd4, %rd7;
     st.global.f32 [%rd8], %f13;
 epi_skip_3:
-    // (row %r34, col %r38) <- %f14
-    add.u32 %r40, %r14, %r34;
-    setp.ge.u32 %p1, %r40, %r3;
+    add.u32 %r22, %r15, %r24;
+    setp.ge.u32 %p1, %r22, %r16;
     @%p1 bra epi_skip_4;
-    add.u32 %r41, %r15, %r38;
-    setp.ge.u32 %p2, %r41, %r4;
+    add.u32 %r23, %r17, %r28;
+    setp.ge.u32 %p2, %r23, %r4;
     @%p2 bra epi_skip_4;
-    mad.lo.u32 %r42, %r40, %r4, %r41;
-    add.u32 %r42, %r42, %r30;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r4, %r23;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd4, %rd7;
     st.global.f32 [%rd8], %f14;
 epi_skip_4:
-    // (row %r34, col %r43) <- %f15
-    add.u32 %r40, %r14, %r34;
-    setp.ge.u32 %p1, %r40, %r3;
+    add.u32 %r22, %r15, %r24;
+    setp.ge.u32 %p1, %r22, %r16;
     @%p1 bra epi_skip_5;
-    add.u32 %r41, %r15, %r43;
-    setp.ge.u32 %p2, %r41, %r4;
+    add.u32 %r23, %r17, %r29;
+    setp.ge.u32 %p2, %r23, %r4;
     @%p2 bra epi_skip_5;
-    mad.lo.u32 %r42, %r40, %r4, %r41;
-    add.u32 %r42, %r42, %r30;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r4, %r23;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd4, %rd7;
     st.global.f32 [%rd8], %f15;
 epi_skip_5:
-    // (row %r39, col %r38) <- %f16
-    add.u32 %r40, %r14, %r39;
-    setp.ge.u32 %p1, %r40, %r3;
+    add.u32 %r22, %r15, %r25;
+    setp.ge.u32 %p1, %r22, %r16;
     @%p1 bra epi_skip_6;
-    add.u32 %r41, %r15, %r38;
-    setp.ge.u32 %p2, %r41, %r4;
+    add.u32 %r23, %r17, %r28;
+    setp.ge.u32 %p2, %r23, %r4;
     @%p2 bra epi_skip_6;
-    mad.lo.u32 %r42, %r40, %r4, %r41;
-    add.u32 %r42, %r42, %r30;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r4, %r23;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd4, %rd7;
     st.global.f32 [%rd8], %f16;
 epi_skip_6:
-    // (row %r39, col %r43) <- %f17
-    add.u32 %r40, %r14, %r39;
-    setp.ge.u32 %p1, %r40, %r3;
+    add.u32 %r22, %r15, %r25;
+    setp.ge.u32 %p1, %r22, %r16;
     @%p1 bra epi_skip_7;
-    add.u32 %r41, %r15, %r43;
-    setp.ge.u32 %p2, %r41, %r4;
+    add.u32 %r23, %r17, %r29;
+    setp.ge.u32 %p2, %r23, %r4;
     @%p2 bra epi_skip_7;
-    mad.lo.u32 %r42, %r40, %r4, %r41;
-    add.u32 %r42, %r42, %r30;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r4, %r23;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd4, %rd7;
     st.global.f32 [%rd8], %f17;
 epi_skip_7:
-
 epi_end:
     ret;
 }
@@ -12674,11 +13434,11 @@ pub const CONV3_NHWC_DW_TC_PTX: &str = r#".version 8.0
 )
 .maxntid 128
 {
-    .shared .align 16 .f32 sA[256];
-    .shared .align 16 .f32 sB[256];
+    .shared .align 16 .f32 sA[1024];
+    .shared .align 16 .f32 sB[1024];
 
     .reg .pred %p<8>;
-    .reg .b32 %r<56>;
+    .reg .b32 %r<72>;
     .reg .b64 %rd<14>;
     .reg .f32 %f<22>;
 
@@ -12693,23 +13453,28 @@ pub const CONV3_NHWC_DW_TC_PTX: &str = r#".version 8.0
 
     mov.u32 %r6, %ctaid.x;
     mov.u32 %r7, %ctaid.y;
-    mov.u32 %r24, %ctaid.z;
+    mov.u32 %r18, %ctaid.z;        // tap
     mov.u32 %r8, %tid.x;
 
-    shl.b32 %r14, %r6, 5;
-    shl.b32 %r15, %r7, 5;
+    and.b32 %r9, %r8, 31;          // lane
+    shr.u32 %r10, %r8, 5;          // warp
+    shr.u32 %r11, %r10, 1;         // warp_m (co)
+    and.b32 %r12, %r10, 1;         // warp_n (ci)
+    shr.u32 %r13, %r9, 2;          // gid
+    and.b32 %r14, %r9, 3;          // tig
 
-    shr.u32 %r17, %r8, 5;
-    and.b32 %r16, %r8, 31;
-    shr.u32 %r18, %r17, 1;
-    and.b32 %r19, %r17, 1;
-    shr.u32 %r20, %r16, 2;
-    and.b32 %r21, %r16, 3;
+    shl.b32 %r15, %r6, 5;          // co0
+    shl.b32 %r17, %r7, 5;          // ci0
+    mul.lo.u32 %r16, %r1, %r2;
+    mul.lo.u32 %r16, %r16, %r3;    // P
 
-    div.u32 %r25, %r24, 3;
-    rem.u32 %r26, %r24, 3;
-    sub.s32 %r25, %r25, 1;
-    sub.s32 %r26, %r26, 1;
+    div.u32 %r19, %r18, 3;
+    rem.u32 %r20, %r18, 3;
+    sub.s32 %r19, %r19, 1;
+    sub.s32 %r20, %r20, 1;
+
+    mov.u64 %rd5, sA;
+    mov.u64 %rd6, sB;
 
     mov.f32 %f10, 0f00000000;
     mov.f32 %f11, 0f00000000;
@@ -12720,280 +13485,613 @@ pub const CONV3_NHWC_DW_TC_PTX: &str = r#".version 8.0
     mov.f32 %f16, 0f00000000;
     mov.f32 %f17, 0f00000000;
 
-    mov.u64 %rd5, sA;
-    mov.u64 %rd6, sB;
-
-    mul.lo.u32 %r22, %r1, %r2;
-    mul.lo.u32 %r22, %r22, %r3;
-
-    mov.u32 %r29, 0;
+    mov.u32 %r21, 0;               // p0
 p_loop:
-    setp.ge.u32 %p1, %r29, %r22;
+    setp.ge.u32 %p1, %r21, %r16;
     @%p1 bra p_done;
-
-    mov.u32 %r30, 0;
-sa_load:
-    setp.ge.u32 %p1, %r30, 2;
-    @%p1 bra sa_done;
-    mad.lo.u32 %r31, %r30, 128, %r8;
-    shr.u32 %r32, %r31, 5;
-    and.b32 %r33, %r31, 31;
-    add.u32 %r34, %r29, %r32;
-    add.u32 %r35, %r14, %r33;
-    setp.lt.u32 %p2, %r34, %r22;
-    setp.lt.u32 %p3, %r35, %r5;
+    // sA[pixel k][co] = dy[(p0 + k)*cout + co0 + lane], k = warp + 4*@I@
+    add.u32 %r25, %r10, %r0;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r15, %r9;
+    setp.lt.u32 %p2, %r22, %r16;
+    setp.lt.u32 %p3, %r23, %r5;
     and.pred %p2, %p2, %p3;
     mov.f32 %f0, 0f00000000;
-    @!%p2 bra sa_store;
-    mad.lo.u32 %r36, %r34, %r5, %r35;
-    mul.wide.u32 %rd7, %r36, 4;
+    @!%p2 bra dwa_skip_@I@;
+    mad.lo.u32 %r24, %r22, %r5, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
-sa_store:
-    mad.lo.u32 %r36, %r32, 32, %r33;
-    mul.wide.u32 %rd7, %r36, 4;
+dwa_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
-    add.u32 %r30, %r30, 1;
-    bra sa_load;
-sa_done:
-
-    mov.u32 %r30, 0;
-sb_load:
-    setp.ge.u32 %p1, %r30, 2;
-    @%p1 bra sb_done;
-    mad.lo.u32 %r31, %r30, 128, %r8;
-    shr.u32 %r32, %r31, 5;
-    and.b32 %r33, %r31, 31;
-    add.u32 %r34, %r29, %r32;
-    add.u32 %r35, %r15, %r33;
-    setp.lt.u32 %p2, %r34, %r22;
-    setp.lt.u32 %p3, %r35, %r4;
+    // sA[pixel k][co] = dy[(p0 + k)*cout + co0 + lane], k = warp + 4*@I@
+    add.u32 %r25, %r10, %r4;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r15, %r9;
+    setp.lt.u32 %p2, %r22, %r16;
+    setp.lt.u32 %p3, %r23, %r5;
     and.pred %p2, %p2, %p3;
     mov.f32 %f0, 0f00000000;
-    @!%p2 bra sb_store;
-    rem.u32 %r36, %r34, %r3;
-    div.u32 %r37, %r34, %r3;
-    rem.u32 %r38, %r37, %r2;
-    div.u32 %r39, %r37, %r2;
-    add.s32 %r40, %r36, %r26;
-    add.s32 %r41, %r38, %r25;
-    setp.lt.s32 %p4, %r40, 0;
-    setp.ge.s32 %p5, %r40, %r3;
+    @!%p2 bra dwa_skip_@I@;
+    mad.lo.u32 %r24, %r22, %r5, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dwa_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sA[pixel k][co] = dy[(p0 + k)*cout + co0 + lane], k = warp + 4*@I@
+    add.u32 %r25, %r10, %r8;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r15, %r9;
+    setp.lt.u32 %p2, %r22, %r16;
+    setp.lt.u32 %p3, %r23, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dwa_skip_@I@;
+    mad.lo.u32 %r24, %r22, %r5, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dwa_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sA[pixel k][co] = dy[(p0 + k)*cout + co0 + lane], k = warp + 4*@I@
+    add.u32 %r25, %r10, %r12;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r15, %r9;
+    setp.lt.u32 %p2, %r22, %r16;
+    setp.lt.u32 %p3, %r23, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dwa_skip_@I@;
+    mad.lo.u32 %r24, %r22, %r5, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dwa_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sA[pixel k][co] = dy[(p0 + k)*cout + co0 + lane], k = warp + 4*@I@
+    add.u32 %r25, %r10, %r16;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r15, %r9;
+    setp.lt.u32 %p2, %r22, %r16;
+    setp.lt.u32 %p3, %r23, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dwa_skip_@I@;
+    mad.lo.u32 %r24, %r22, %r5, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dwa_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sA[pixel k][co] = dy[(p0 + k)*cout + co0 + lane], k = warp + 4*@I@
+    add.u32 %r25, %r10, %r20;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r15, %r9;
+    setp.lt.u32 %p2, %r22, %r16;
+    setp.lt.u32 %p3, %r23, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dwa_skip_@I@;
+    mad.lo.u32 %r24, %r22, %r5, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dwa_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sA[pixel k][co] = dy[(p0 + k)*cout + co0 + lane], k = warp + 4*@I@
+    add.u32 %r25, %r10, %r24;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r15, %r9;
+    setp.lt.u32 %p2, %r22, %r16;
+    setp.lt.u32 %p3, %r23, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dwa_skip_@I@;
+    mad.lo.u32 %r24, %r22, %r5, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dwa_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sA[pixel k][co] = dy[(p0 + k)*cout + co0 + lane], k = warp + 4*@I@
+    add.u32 %r25, %r10, %r28;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r15, %r9;
+    setp.lt.u32 %p2, %r22, %r16;
+    setp.lt.u32 %p3, %r23, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dwa_skip_@I@;
+    mad.lo.u32 %r24, %r22, %r5, %r23;
+    mul.wide.u32 %rd7, %r24, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dwa_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB[pixel k][ci] = x[pixel k shifted by the tap, ci0 + lane]
+    add.u32 %r25, %r10, %r0;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r16;
+    setp.lt.u32 %p3, %r23, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dwb_skip_@I@;
+    rem.u32 %r24, %r22, %r3;
+    div.u32 %r26, %r22, %r3;
+    rem.u32 %r27, %r26, %r2;
+    add.s32 %r28, %r24, %r20;
+    add.s32 %r29, %r27, %r19;
+    setp.lt.s32 %p4, %r28, 0;
+    setp.ge.s32 %p5, %r28, %r3;
     or.pred %p4, %p4, %p5;
-    setp.lt.s32 %p5, %r41, 0;
+    setp.lt.s32 %p5, %r29, 0;
     or.pred %p4, %p4, %p5;
-    setp.ge.s32 %p5, %r41, %r2;
+    setp.ge.s32 %p5, %r29, %r2;
     or.pred %p4, %p4, %p5;
-    @%p4 bra sb_store;
-    mad.lo.u32 %r42, %r39, %r2, %r41;
-    mul.lo.u32 %r42, %r42, %r3;
-    add.u32 %r42, %r42, %r40;
-    mad.lo.u32 %r42, %r42, %r4, %r35;
-    mul.wide.u32 %rd7, %r42, 4;
+    @%p4 bra dwb_skip_@I@;
+    add.u32 %r30, %r26, %r19;
+    mad.lo.u32 %r30, %r30, %r3, %r28;
+    mad.lo.u32 %r30, %r30, %r4, %r23;
+    mul.wide.u32 %rd7, %r30, 4;
     add.u64 %rd8, %rd1, %rd7;
     ld.global.f32 %f0, [%rd8];
-sb_store:
-    mad.lo.u32 %r36, %r32, 32, %r33;
-    mul.wide.u32 %rd7, %r36, 4;
+dwb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
-    add.u32 %r30, %r30, 1;
-    bra sb_load;
-sb_done:
+    // sB[pixel k][ci] = x[pixel k shifted by the tap, ci0 + lane]
+    add.u32 %r25, %r10, %r4;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r16;
+    setp.lt.u32 %p3, %r23, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dwb_skip_@I@;
+    rem.u32 %r24, %r22, %r3;
+    div.u32 %r26, %r22, %r3;
+    rem.u32 %r27, %r26, %r2;
+    add.s32 %r28, %r24, %r20;
+    add.s32 %r29, %r27, %r19;
+    setp.lt.s32 %p4, %r28, 0;
+    setp.ge.s32 %p5, %r28, %r3;
+    or.pred %p4, %p4, %p5;
+    setp.lt.s32 %p5, %r29, 0;
+    or.pred %p4, %p4, %p5;
+    setp.ge.s32 %p5, %r29, %r2;
+    or.pred %p4, %p4, %p5;
+    @%p4 bra dwb_skip_@I@;
+    add.u32 %r30, %r26, %r19;
+    mad.lo.u32 %r30, %r30, %r3, %r28;
+    mad.lo.u32 %r30, %r30, %r4, %r23;
+    mul.wide.u32 %rd7, %r30, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dwb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB[pixel k][ci] = x[pixel k shifted by the tap, ci0 + lane]
+    add.u32 %r25, %r10, %r8;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r16;
+    setp.lt.u32 %p3, %r23, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dwb_skip_@I@;
+    rem.u32 %r24, %r22, %r3;
+    div.u32 %r26, %r22, %r3;
+    rem.u32 %r27, %r26, %r2;
+    add.s32 %r28, %r24, %r20;
+    add.s32 %r29, %r27, %r19;
+    setp.lt.s32 %p4, %r28, 0;
+    setp.ge.s32 %p5, %r28, %r3;
+    or.pred %p4, %p4, %p5;
+    setp.lt.s32 %p5, %r29, 0;
+    or.pred %p4, %p4, %p5;
+    setp.ge.s32 %p5, %r29, %r2;
+    or.pred %p4, %p4, %p5;
+    @%p4 bra dwb_skip_@I@;
+    add.u32 %r30, %r26, %r19;
+    mad.lo.u32 %r30, %r30, %r3, %r28;
+    mad.lo.u32 %r30, %r30, %r4, %r23;
+    mul.wide.u32 %rd7, %r30, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dwb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB[pixel k][ci] = x[pixel k shifted by the tap, ci0 + lane]
+    add.u32 %r25, %r10, %r12;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r16;
+    setp.lt.u32 %p3, %r23, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dwb_skip_@I@;
+    rem.u32 %r24, %r22, %r3;
+    div.u32 %r26, %r22, %r3;
+    rem.u32 %r27, %r26, %r2;
+    add.s32 %r28, %r24, %r20;
+    add.s32 %r29, %r27, %r19;
+    setp.lt.s32 %p4, %r28, 0;
+    setp.ge.s32 %p5, %r28, %r3;
+    or.pred %p4, %p4, %p5;
+    setp.lt.s32 %p5, %r29, 0;
+    or.pred %p4, %p4, %p5;
+    setp.ge.s32 %p5, %r29, %r2;
+    or.pred %p4, %p4, %p5;
+    @%p4 bra dwb_skip_@I@;
+    add.u32 %r30, %r26, %r19;
+    mad.lo.u32 %r30, %r30, %r3, %r28;
+    mad.lo.u32 %r30, %r30, %r4, %r23;
+    mul.wide.u32 %rd7, %r30, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dwb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB[pixel k][ci] = x[pixel k shifted by the tap, ci0 + lane]
+    add.u32 %r25, %r10, %r16;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r16;
+    setp.lt.u32 %p3, %r23, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dwb_skip_@I@;
+    rem.u32 %r24, %r22, %r3;
+    div.u32 %r26, %r22, %r3;
+    rem.u32 %r27, %r26, %r2;
+    add.s32 %r28, %r24, %r20;
+    add.s32 %r29, %r27, %r19;
+    setp.lt.s32 %p4, %r28, 0;
+    setp.ge.s32 %p5, %r28, %r3;
+    or.pred %p4, %p4, %p5;
+    setp.lt.s32 %p5, %r29, 0;
+    or.pred %p4, %p4, %p5;
+    setp.ge.s32 %p5, %r29, %r2;
+    or.pred %p4, %p4, %p5;
+    @%p4 bra dwb_skip_@I@;
+    add.u32 %r30, %r26, %r19;
+    mad.lo.u32 %r30, %r30, %r3, %r28;
+    mad.lo.u32 %r30, %r30, %r4, %r23;
+    mul.wide.u32 %rd7, %r30, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dwb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB[pixel k][ci] = x[pixel k shifted by the tap, ci0 + lane]
+    add.u32 %r25, %r10, %r20;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r16;
+    setp.lt.u32 %p3, %r23, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dwb_skip_@I@;
+    rem.u32 %r24, %r22, %r3;
+    div.u32 %r26, %r22, %r3;
+    rem.u32 %r27, %r26, %r2;
+    add.s32 %r28, %r24, %r20;
+    add.s32 %r29, %r27, %r19;
+    setp.lt.s32 %p4, %r28, 0;
+    setp.ge.s32 %p5, %r28, %r3;
+    or.pred %p4, %p4, %p5;
+    setp.lt.s32 %p5, %r29, 0;
+    or.pred %p4, %p4, %p5;
+    setp.ge.s32 %p5, %r29, %r2;
+    or.pred %p4, %p4, %p5;
+    @%p4 bra dwb_skip_@I@;
+    add.u32 %r30, %r26, %r19;
+    mad.lo.u32 %r30, %r30, %r3, %r28;
+    mad.lo.u32 %r30, %r30, %r4, %r23;
+    mul.wide.u32 %rd7, %r30, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dwb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB[pixel k][ci] = x[pixel k shifted by the tap, ci0 + lane]
+    add.u32 %r25, %r10, %r24;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r16;
+    setp.lt.u32 %p3, %r23, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dwb_skip_@I@;
+    rem.u32 %r24, %r22, %r3;
+    div.u32 %r26, %r22, %r3;
+    rem.u32 %r27, %r26, %r2;
+    add.s32 %r28, %r24, %r20;
+    add.s32 %r29, %r27, %r19;
+    setp.lt.s32 %p4, %r28, 0;
+    setp.ge.s32 %p5, %r28, %r3;
+    or.pred %p4, %p4, %p5;
+    setp.lt.s32 %p5, %r29, 0;
+    or.pred %p4, %p4, %p5;
+    setp.ge.s32 %p5, %r29, %r2;
+    or.pred %p4, %p4, %p5;
+    @%p4 bra dwb_skip_@I@;
+    add.u32 %r30, %r26, %r19;
+    mad.lo.u32 %r30, %r30, %r3, %r28;
+    mad.lo.u32 %r30, %r30, %r4, %r23;
+    mul.wide.u32 %rd7, %r30, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dwb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
+    // sB[pixel k][ci] = x[pixel k shifted by the tap, ci0 + lane]
+    add.u32 %r25, %r10, %r28;
+    add.u32 %r22, %r21, %r25;
+    add.u32 %r23, %r17, %r9;
+    setp.lt.u32 %p2, %r22, %r16;
+    setp.lt.u32 %p3, %r23, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra dwb_skip_@I@;
+    rem.u32 %r24, %r22, %r3;
+    div.u32 %r26, %r22, %r3;
+    rem.u32 %r27, %r26, %r2;
+    add.s32 %r28, %r24, %r20;
+    add.s32 %r29, %r27, %r19;
+    setp.lt.s32 %p4, %r28, 0;
+    setp.ge.s32 %p5, %r28, %r3;
+    or.pred %p4, %p4, %p5;
+    setp.lt.s32 %p5, %r29, 0;
+    or.pred %p4, %p4, %p5;
+    setp.ge.s32 %p5, %r29, %r2;
+    or.pred %p4, %p4, %p5;
+    @%p4 bra dwb_skip_@I@;
+    add.u32 %r30, %r26, %r19;
+    mad.lo.u32 %r30, %r30, %r3, %r28;
+    mad.lo.u32 %r30, %r30, %r4, %r23;
+    mul.wide.u32 %rd7, %r30, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+dwb_skip_@I@:
+    mad.lo.u32 %r25, %r25, 32, %r9;
+    mul.wide.u32 %rd7, %r25, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f0;
 
     bar.sync 0;
 
-    // A is (co, pixel) read out of sA[pixel][co]; B is (pixel, ci) out of sB[pixel][ci]
-    shl.b32 %r34, %r18, 4;
-    add.u32 %r34, %r34, %r20;
-    add.u32 %r35, %r34, 8;
-    shl.b32 %r36, %r19, 4;
-    add.u32 %r36, %r36, %r20;
-    add.u32 %r37, %r36, 8;
-    add.u32 %r39, %r21, 4;
+    // A is (co, pixel) out of sA[pixel][co]; B is (pixel, ci) out of sB[pixel][ci]
+    shl.b32 %r24, %r11, 4;
+    add.u32 %r24, %r24, %r13;
+    add.u32 %r25, %r24, 8;
+    shl.b32 %r55, %r12, 4;
+    add.u32 %r55, %r55, %r13;
+    add.u32 %r56, %r55, 8;
 
-    mad.lo.u32 %r38, %r21, 32, %r34;
-    mul.wide.u32 %rd7, %r38, 4;
+    mov.u32 %r26, 0;
+kk_loop:
+    setp.ge.u32 %p1, %r26, 4;
+    @%p1 bra kk_done;
+    shl.b32 %r27, %r26, 3;
+    add.u32 %r28, %r27, %r14;
+    add.u32 %r29, %r28, 4;
+
+    mad.lo.u32 %r54, %r28, 32, %r24;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f0, [%rd8];
 
-    mad.lo.u32 %r38, %r21, 32, %r35;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r28, 32, %r25;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f1, [%rd8];
 
-    mad.lo.u32 %r38, %r39, 32, %r34;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r29, 32, %r24;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f2, [%rd8];
 
-    mad.lo.u32 %r38, %r39, 32, %r35;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r29, 32, %r25;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f3, [%rd8];
 
-    mad.lo.u32 %r38, %r21, 32, %r36;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r28, 32, %r55;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f4, [%rd8];
 
-    mad.lo.u32 %r38, %r39, 32, %r36;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r29, 32, %r55;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f5, [%rd8];
 
-    mad.lo.u32 %r38, %r21, 32, %r37;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r28, 32, %r56;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f6, [%rd8];
 
-    mad.lo.u32 %r38, %r39, 32, %r37;
-    mul.wide.u32 %rd7, %r38, 4;
+    mad.lo.u32 %r54, %r29, 32, %r56;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f7, [%rd8];
 
-    cvt.rna.tf32.f32 %r40, %f0;
-    cvt.rna.tf32.f32 %r41, %f1;
-    cvt.rna.tf32.f32 %r42, %f2;
-    cvt.rna.tf32.f32 %r43, %f3;
-    cvt.rna.tf32.f32 %r44, %f4;
-    cvt.rna.tf32.f32 %r45, %f5;
-    cvt.rna.tf32.f32 %r46, %f6;
-    cvt.rna.tf32.f32 %r47, %f7;
+    cvt.rna.tf32.f32 %r57, %f0;
+    cvt.rna.tf32.f32 %r58, %f1;
+    cvt.rna.tf32.f32 %r59, %f2;
+    cvt.rna.tf32.f32 %r60, %f3;
+    cvt.rna.tf32.f32 %r61, %f4;
+    cvt.rna.tf32.f32 %r62, %f5;
+    cvt.rna.tf32.f32 %r63, %f6;
+    cvt.rna.tf32.f32 %r64, %f7;
 
     mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32
         {%f10, %f11, %f12, %f13},
-        {%r40, %r41, %r42, %r43},
-        {%r44, %r45},
+        {%r57, %r58, %r59, %r60},
+        {%r61, %r62},
         {%f10, %f11, %f12, %f13};
 
     mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32
         {%f14, %f15, %f16, %f17},
-        {%r40, %r41, %r42, %r43},
-        {%r46, %r47},
+        {%r57, %r58, %r59, %r60},
+        {%r63, %r64},
         {%f14, %f15, %f16, %f17};
 
+    add.u32 %r26, %r26, 1;
+    bra kk_loop;
+kk_done:
+
     bar.sync 0;
-    add.u32 %r29, %r29, 8;
+    add.u32 %r21, %r21, 32;
     bra p_loop;
 p_done:
 
-    shl.b32 %r34, %r18, 4;
-    add.u32 %r34, %r34, %r20;
-    add.u32 %r35, %r34, 8;
-    shl.b32 %r36, %r19, 4;
-    shl.b32 %r37, %r21, 1;
-    add.u32 %r36, %r36, %r37;
-    add.u32 %r38, %r36, 8;
-    add.u32 %r37, %r36, 1;
-    add.u32 %r38, %r36, 8;
-    add.u32 %r43, %r36, 9;
-    // (co %r34, ci %r36) <- %f10
-    add.u32 %r40, %r14, %r34;
-    setp.ge.u32 %p1, %r40, %r5;
+    // epilogue: co = co0 + warp_m*16 + gid (+8), ci = ci0 + warp_n*16 + 2tig (+1, +8, +9)
+    shl.b32 %r24, %r11, 4;
+    add.u32 %r24, %r24, %r13;
+    add.u32 %r25, %r24, 8;
+    shl.b32 %r26, %r12, 4;
+    shl.b32 %r27, %r14, 1;
+    add.u32 %r26, %r26, %r27;
+    add.u32 %r27, %r26, 1;
+    add.u32 %r28, %r26, 8;
+    add.u32 %r29, %r26, 9;
+    add.u32 %r22, %r15, %r24;
+    setp.ge.u32 %p1, %r22, %r5;
     @%p1 bra epi_skip_0;
-    add.u32 %r41, %r15, %r36;
-    setp.ge.u32 %p2, %r41, %r4;
+    add.u32 %r23, %r17, %r26;
+    setp.ge.u32 %p2, %r23, %r4;
     @%p2 bra epi_skip_0;
-    mad.lo.u32 %r42, %r40, %r4, %r41;
-    mad.lo.u32 %r42, %r42, 9, %r24;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r4, %r23;
+    mad.lo.u32 %r54, %r54, 9, %r18;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd3, %rd7;
     st.global.f32 [%rd8], %f10;
 epi_skip_0:
-    // (co %r34, ci %r37) <- %f11
-    add.u32 %r40, %r14, %r34;
-    setp.ge.u32 %p1, %r40, %r5;
+    add.u32 %r22, %r15, %r24;
+    setp.ge.u32 %p1, %r22, %r5;
     @%p1 bra epi_skip_1;
-    add.u32 %r41, %r15, %r37;
-    setp.ge.u32 %p2, %r41, %r4;
+    add.u32 %r23, %r17, %r27;
+    setp.ge.u32 %p2, %r23, %r4;
     @%p2 bra epi_skip_1;
-    mad.lo.u32 %r42, %r40, %r4, %r41;
-    mad.lo.u32 %r42, %r42, 9, %r24;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r4, %r23;
+    mad.lo.u32 %r54, %r54, 9, %r18;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd3, %rd7;
     st.global.f32 [%rd8], %f11;
 epi_skip_1:
-    // (co %r35, ci %r36) <- %f12
-    add.u32 %r40, %r14, %r35;
-    setp.ge.u32 %p1, %r40, %r5;
+    add.u32 %r22, %r15, %r25;
+    setp.ge.u32 %p1, %r22, %r5;
     @%p1 bra epi_skip_2;
-    add.u32 %r41, %r15, %r36;
-    setp.ge.u32 %p2, %r41, %r4;
+    add.u32 %r23, %r17, %r26;
+    setp.ge.u32 %p2, %r23, %r4;
     @%p2 bra epi_skip_2;
-    mad.lo.u32 %r42, %r40, %r4, %r41;
-    mad.lo.u32 %r42, %r42, 9, %r24;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r4, %r23;
+    mad.lo.u32 %r54, %r54, 9, %r18;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd3, %rd7;
     st.global.f32 [%rd8], %f12;
 epi_skip_2:
-    // (co %r35, ci %r37) <- %f13
-    add.u32 %r40, %r14, %r35;
-    setp.ge.u32 %p1, %r40, %r5;
+    add.u32 %r22, %r15, %r25;
+    setp.ge.u32 %p1, %r22, %r5;
     @%p1 bra epi_skip_3;
-    add.u32 %r41, %r15, %r37;
-    setp.ge.u32 %p2, %r41, %r4;
+    add.u32 %r23, %r17, %r27;
+    setp.ge.u32 %p2, %r23, %r4;
     @%p2 bra epi_skip_3;
-    mad.lo.u32 %r42, %r40, %r4, %r41;
-    mad.lo.u32 %r42, %r42, 9, %r24;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r4, %r23;
+    mad.lo.u32 %r54, %r54, 9, %r18;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd3, %rd7;
     st.global.f32 [%rd8], %f13;
 epi_skip_3:
-    // (co %r34, ci %r38) <- %f14
-    add.u32 %r40, %r14, %r34;
-    setp.ge.u32 %p1, %r40, %r5;
+    add.u32 %r22, %r15, %r24;
+    setp.ge.u32 %p1, %r22, %r5;
     @%p1 bra epi_skip_4;
-    add.u32 %r41, %r15, %r38;
-    setp.ge.u32 %p2, %r41, %r4;
+    add.u32 %r23, %r17, %r28;
+    setp.ge.u32 %p2, %r23, %r4;
     @%p2 bra epi_skip_4;
-    mad.lo.u32 %r42, %r40, %r4, %r41;
-    mad.lo.u32 %r42, %r42, 9, %r24;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r4, %r23;
+    mad.lo.u32 %r54, %r54, 9, %r18;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd3, %rd7;
     st.global.f32 [%rd8], %f14;
 epi_skip_4:
-    // (co %r34, ci %r43) <- %f15
-    add.u32 %r40, %r14, %r34;
-    setp.ge.u32 %p1, %r40, %r5;
+    add.u32 %r22, %r15, %r24;
+    setp.ge.u32 %p1, %r22, %r5;
     @%p1 bra epi_skip_5;
-    add.u32 %r41, %r15, %r43;
-    setp.ge.u32 %p2, %r41, %r4;
+    add.u32 %r23, %r17, %r29;
+    setp.ge.u32 %p2, %r23, %r4;
     @%p2 bra epi_skip_5;
-    mad.lo.u32 %r42, %r40, %r4, %r41;
-    mad.lo.u32 %r42, %r42, 9, %r24;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r4, %r23;
+    mad.lo.u32 %r54, %r54, 9, %r18;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd3, %rd7;
     st.global.f32 [%rd8], %f15;
 epi_skip_5:
-    // (co %r35, ci %r38) <- %f16
-    add.u32 %r40, %r14, %r35;
-    setp.ge.u32 %p1, %r40, %r5;
+    add.u32 %r22, %r15, %r25;
+    setp.ge.u32 %p1, %r22, %r5;
     @%p1 bra epi_skip_6;
-    add.u32 %r41, %r15, %r38;
-    setp.ge.u32 %p2, %r41, %r4;
+    add.u32 %r23, %r17, %r28;
+    setp.ge.u32 %p2, %r23, %r4;
     @%p2 bra epi_skip_6;
-    mad.lo.u32 %r42, %r40, %r4, %r41;
-    mad.lo.u32 %r42, %r42, 9, %r24;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r4, %r23;
+    mad.lo.u32 %r54, %r54, 9, %r18;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd3, %rd7;
     st.global.f32 [%rd8], %f16;
 epi_skip_6:
-    // (co %r35, ci %r43) <- %f17
-    add.u32 %r40, %r14, %r35;
-    setp.ge.u32 %p1, %r40, %r5;
+    add.u32 %r22, %r15, %r25;
+    setp.ge.u32 %p1, %r22, %r5;
     @%p1 bra epi_skip_7;
-    add.u32 %r41, %r15, %r43;
-    setp.ge.u32 %p2, %r41, %r4;
+    add.u32 %r23, %r17, %r29;
+    setp.ge.u32 %p2, %r23, %r4;
     @%p2 bra epi_skip_7;
-    mad.lo.u32 %r42, %r40, %r4, %r41;
-    mad.lo.u32 %r42, %r42, 9, %r24;
-    mul.wide.u32 %rd7, %r42, 4;
+    mad.lo.u32 %r54, %r22, %r4, %r23;
+    mad.lo.u32 %r54, %r54, 9, %r18;
+    mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd3, %rd7;
     st.global.f32 [%rd8], %f17;
 epi_skip_7:
-
 epi_end:
     ret;
 }
@@ -13036,8 +14134,9 @@ pub fn conv3_nhwc_fwd_tc_raw(
         &mut p_cin as *mut u32 as *mut c_void,
         &mut p_cout as *mut u32 as *mut c_void,
     ];
+    let p = n * h * wd;
     func.launch(
-        ((((wd + 31) / 32) * h * n) as u32, ((cout + 31) / 32) as u32, 1),
+        (((p + 31) / 32) as u32, ((cout + 31) / 32) as u32, 1),
         (128, 1, 1),
         0,
         &mut params,
@@ -13077,8 +14176,9 @@ pub fn conv3_nhwc_dx_tc_raw(
         &mut p_cin as *mut u32 as *mut c_void,
         &mut p_cout as *mut u32 as *mut c_void,
     ];
+    let p = n * h * wd;
     func.launch(
-        ((((wd + 31) / 32) * h * n) as u32, ((cin + 31) / 32) as u32, 1),
+        (((p + 31) / 32) as u32, ((cin + 31) / 32) as u32, 1),
         (128, 1, 1),
         0,
         &mut params,

@@ -93,11 +93,13 @@ bwd 1.91 dX + 2.09 dW + 0.97 dB = 4.97 ms (was 8.93).
   reductions for the softmax max/sum, probabilities kept in shared memory, backward with
   shared dS and atomics for dK/dV.
 - Tensor-core (tf32) implicit-GEMM conv in NHWC (`--tc`): `conv3_nhwc_fwd_tc`,
-  `conv3_nhwc_dx_tc`, `conv3_nhwc_dw_tc` use `mma.sync.m16n8k8` on the same 32x32 tile
-  (4 warps, each 16 pixels x 16 cout, 8 accumulators per thread), parity-tested against
-  the fp32 kernels (`conv_nhwc_tc_matches_fp32`, tolerance 2e-3). dX reads the weight in
-  the (9, cout, cin) layout (`WeightCache::wt_dx`). The trainer still defaults to fp32 —
-  compare with the bench lines `conv3x3 nhwc fwd TC` and pass `--tc` if tc wins on your GPU.
+  `conv3_nhwc_dx_tc`, `conv3_nhwc_dw_tc` use `mma.sync.m16n8k8`. The tile is 32 pixels
+  flattened over (n, h, wd) x 32 cout (4 warps, each 16x16, 8 accumulators per thread) so
+  no lane is wasted at 16x16 or 8x8, and the k-chunk is 32 cin with 4 mma steps per
+  `bar.sync` (shared `sA[32][32]` / `sB[32][32]`). Parity-tested against the fp32 kernels
+  (`conv_nhwc_tc_matches_fp32`, tolerance 2e-3). dX reads the weight in the (9, cout, cin)
+  layout (`WeightCache::wt_dx`). Compare with the bench lines `conv3x3 nhwc fwd TC` and
+  pass `--tc` if tc wins on your GPU.
 
 Not yet applied (the big ones): Winograd for the 3x3 convs, CUDA graphs, fp16 storage with
 fp32 accumulate, per-sample timesteps in the trainer.
