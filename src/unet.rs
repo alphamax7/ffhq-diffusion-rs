@@ -870,17 +870,18 @@ pub fn forward_with_cache(
             }
         }
         down_cache.push(bc);
+        // keep a copy of the skip tensor; the downsample conv reads h directly
+        let sk = gpu.alloc(h.len)?;
+        kernels::copy_f32_raw(gpu, h.ptr(), sk.ptr(), h.len)?;
+        skips.push(sk);
         if let Some((w, b)) = &m.down_conv[level] {
             let c = cfg.level_ch(level);
             let wq = wc.ptr(gpu, w)?;
             let bq = wc.ptr(gpu, b)?;
             let y = gpu.alloc(n * c * (res / 2) * (res / 2))?;
             kernels::conv3x3_s2_fwd_raw(gpu, h.ptr(), wq, bq, y.ptr(), n, c, res, res, c)?;
-            skips.push(h);
             h = y;
             res /= 2;
-        } else {
-            skips.push(h);
         }
     }
 
@@ -1179,7 +1180,7 @@ pub fn backward(
 ) -> Result<UnetGrads, String> {
     let cfg = &m.cfg;
     let h0 = cfg.image_size;
-    let n = cache.x_in.len() / (cfg.in_ch * h0 * h0);
+    let n = cache.x_in.len / (cfg.in_ch * h0 * h0);
     let nl = cfg.n_levels();
     let t_silu: Vec<f32> = cache.temb.iter().map(|v| silu_scalar(*v)).collect();
     let mut d_silu_temb = vec![0f32; cfg.time_dim];
@@ -1303,7 +1304,7 @@ pub fn backward(
     for level in (0..nl).rev() {
         let r = cfg.level_res(level);
         let sk = &d_skips[level];
-        kernels::add_f32_raw(gpu, d_cur.ptr(), sk.ptr(), d_cur.ptr(), d_cur.len())?;
+        kernels::add_f32_raw(gpu, d_cur.ptr(), sk.ptr(), d_cur.ptr(), d_cur.len)?;
         let mut bgrads: Vec<BlockGrads> = Vec::new();
         for bi in (0..m.down[level].len()).rev() {
             match (&m.down[level][bi], &cache.down[level][bi]) {
