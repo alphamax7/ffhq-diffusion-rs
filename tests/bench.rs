@@ -8,7 +8,7 @@
 
 use std::time::Instant;
 
-use ffhq_diffusion_rs::gpu::Gpu;
+use ffhq_diffusion_rs::gpu::{Buffer, Gpu};
 use ffhq_diffusion_rs::kernels;
 use ffhq_diffusion_rs::unet;
 
@@ -113,6 +113,20 @@ fn bench_ops() {
         kernels::conv3_nhwc_dw_tc(&gpu, &x_nhwc, &dy_nhwc, n, h, wd, c, oc).unwrap();
     });
     println!("bench  conv3x3 nhwc dW  TC 64ch 64x64 {ms:8.2} ms");
+
+    // Winograd F(2x2, 3x3) forward on tf32 tensor cores (opt-in in the UNet: FFHQ_WINO=1)
+    let u_wino = kernels::wino_weight_host(&w, c, oc);
+    let bx_nhwc = Buffer::from_slice(&gpu, &x_nhwc).unwrap();
+    let bu_wino = Buffer::from_slice(&gpu, &u_wino).unwrap();
+    let bb_wino = Buffer::from_slice(&gpu, &b).unwrap();
+    let by_wino = Buffer::zeros(&gpu, n * h * wd * oc).unwrap();
+    let ms = bench(3, || {
+        kernels::conv3_nhwc_fwd_wino_raw(
+            &gpu, bx_nhwc.ptr(), bu_wino.ptr(), bb_wino.ptr(), by_wino.ptr(), n, h, wd, c, oc,
+        )
+        .unwrap();
+    });
+    println!("bench  conv3x3 nhwc fwd WINO 64ch 64x64 {ms:8.2} ms");
 
     let gamma = vec![1.0f32; c];
     let beta = vec![0.0f32; c];

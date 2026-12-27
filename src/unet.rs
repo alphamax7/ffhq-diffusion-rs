@@ -4,6 +4,7 @@
 //! written by the Python model with a fixed seed (see the README for the layout).
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use crate::gpu::{Buffer, CUdeviceptr, Gpu};
 use crate::kernels;
@@ -698,10 +699,17 @@ fn time_embedding_cache_ts(m: &Unet, ts: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<f32
     (temb, emb, y1, z1)
 }
 
-/// 3x3 conv forward: fp32 implicit GEMM or tf32 tensor cores.
+/// Winograd F(2x2, 3x3) forward is opt-in: set FFHQ_WINO=1 (it changes the numerics).
+fn wino_enabled() -> bool {
+    static W: OnceLock<bool> = OnceLock::new();
+    *W.get_or_init(|| std::env::var("FFHQ_WINO").map(|v| v != "0").unwrap_or(false))
+}
+
+/// 3x3 conv forward: fp32 implicit GEMM, tf32 tensor cores, or Winograd on tensor cores.
 #[allow(clippy::too_many_arguments)]
 fn conv3_fwd_dispatch(
     gpu: &Gpu,
+    w: &[f32],
     x: CUdeviceptr,
     wt: CUdeviceptr,
     b: CUdeviceptr,
@@ -712,7 +720,12 @@ fn conv3_fwd_dispatch(
     cin: usize,
     cout: usize,
     tc: bool,
+    wc: &mut WeightCache,
 ) -> Result<(), String> {
+    if tc && wino_enabled() && cin % 4 == 0 && cout % 4 == 0 {
+        let u = wc.wt_wino(gpu, w, cin, cout)?;
+        return kernels::conv3_nhwc_fwd_wino_raw(gpu, x, u, b, y, n, h, wd, cin, cout);
+    }
     if tc {
         kernels::conv3_nhwc_fwd_tc_raw(gpu, x, wt, b, y, n, h, wd, cin, cout)
     } else {
@@ -870,7 +883,7 @@ fn resblock_fwd_cache(
     )?;
 
     let d = gpu.alloc(len_out)?;
-    conv3_fwd_dispatch(gpu, b.ptr(), c1w, c1b, d.ptr(), n, h, wd, rb.in_ch, rb.out_ch, tc)?;
+    conv3_fwd_dispatch(gpu, &rb.conv1_w, b.ptr(), c1w, c1b, d.ptr(), n, h, wd, rb.in_ch, rb.out_ch, tc, wc)?;
 
     let td = temb.len() / n;
     let t_silu: Vec<f32> = temb.iter().map(|v| silu_scalar(*v)).collect();
@@ -891,7 +904,7 @@ fn resblock_fwd_cache(
     )?;
 
     let y = gpu.alloc(len_out)?;
-    conv3_fwd_dispatch(gpu, f.ptr(), c2w, c2b, y.ptr(), n, h, wd, rb.out_ch, rb.out_ch, tc)?;
+    conv3_fwd_dispatch(gpu, &rb.conv2_w, f.ptr(), c2w, c2b, y.ptr(), n, h, wd, rb.out_ch, rb.out_ch, tc, wc)?;
 
     if rb.skip_w.is_empty() {
         kernels::add_f32_raw(gpu, y.ptr(), x.ptr(), y.ptr(), len_out)?;
@@ -1022,7 +1035,7 @@ pub fn forward_with_cache_ts(
     let iw = wc.wt_conv(gpu, &m.init_w, cfg.in_ch, cfg.base_channels)?;
     let ib = wc.ptr(gpu, &m.init_b)?;
     let mut h = gpu.alloc(n * cfg.base_channels * h0 * h0)?;
-    conv3_fwd_dispatch(gpu, bx.ptr(), iw, ib, h.ptr(), n, h0, h0, cfg.in_ch, cfg.base_channels, tc)?;
+    conv3_fwd_dispatch(gpu, &m.init_w, bx.ptr(), iw, ib, h.ptr(), n, h0, h0, cfg.in_ch, cfg.base_channels, tc, wc)?;
     dbg_check("init conv", &h);
 
     let mut skips: Vec<Buffer> = Vec::new();
@@ -1116,7 +1129,7 @@ pub fn forward_with_cache_ts(
             let wq = wc.wt_conv(gpu, w, cur_ch, cur_ch)?;
             let bq = wc.ptr(gpu, b)?;
             let y = gpu.alloc(n * cur_ch * res * res)?;
-            conv3_fwd_dispatch(gpu, up.ptr(), wq, bq, y.ptr(), n, res, res, cur_ch, cur_ch, tc)?;
+            conv3_fwd_dispatch(gpu, w, up.ptr(), wq, bq, y.ptr(), n, res, res, cur_ch, cur_ch, tc, wc)?;
             dbg_check("up conv", &y);
             up_conv_in.push(Some(up));
             h = y;
@@ -1140,7 +1153,7 @@ pub fn forward_with_cache_ts(
     let fw = wc.wt_conv(gpu, &m.final_w, cur_ch, cfg.out_ch)?;
     let fb = wc.ptr(gpu, &m.final_b)?;
     let out_buf = gpu.alloc(n * cfg.out_ch * res * res)?;
-    conv3_fwd_dispatch(gpu, h_silu.ptr(), fw, fb, out_buf.ptr(), n, res, res, cur_ch, cfg.out_ch, tc)?;
+    conv3_fwd_dispatch(gpu, &m.final_w, h_silu.ptr(), fw, fb, out_buf.ptr(), n, res, res, cur_ch, cfg.out_ch, tc, wc)?;
     let out = kernels::nhwc_to_nchw(&out_buf.to_vec()?, n, cfg.out_ch, res, res);
 
     let cache = UnetCache {
@@ -1937,6 +1950,7 @@ pub struct WeightCache {
     map: HashMap<(usize, usize), CUdeviceptr>,
     map_t: HashMap<(usize, usize), CUdeviceptr>,
     map_dx: HashMap<(usize, usize), CUdeviceptr>,
+    map_wino: HashMap<(usize, usize), CUdeviceptr>,
     keep: Vec<Buffer>,
 }
 
@@ -1946,6 +1960,7 @@ impl WeightCache {
             map: HashMap::new(),
             map_t: HashMap::new(),
             map_dx: HashMap::new(),
+            map_wino: HashMap::new(),
             keep: Vec::new(),
         }
     }
@@ -2005,11 +2020,26 @@ impl WeightCache {
         Ok(p)
     }
 
+    /// Upload the Winograd F(2x2, 3x3) transform of a 3x3 weight: (16, cin, cout).
+    pub fn wt_wino(&mut self, gpu: &Gpu, w: &[f32], cin: usize, cout: usize) -> Result<CUdeviceptr, String> {
+        let key = (w.as_ptr() as usize, w.len());
+        if let Some(p) = self.map_wino.get(&key) {
+            return Ok(*p);
+        }
+        let t = kernels::wino_weight_host(w, cin, cout);
+        let b = Buffer::from_slice(gpu, &t)?;
+        let p = b.ptr();
+        self.keep.push(b);
+        self.map_wino.insert(key, p);
+        Ok(p)
+    }
+
     /// Forget every cached upload (after the host weights changed).
     pub fn clear(&mut self) {
         self.map.clear();
         self.map_t.clear();
         self.map_dx.clear();
+        self.map_wino.clear();
         self.keep.clear();
     }
 }

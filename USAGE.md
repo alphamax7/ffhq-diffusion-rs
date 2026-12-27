@@ -376,6 +376,12 @@ cargo test --release -- --nocapture        # 11 tests
 - Tensor cores are the default (`--no-tc` for fp32). The convs are implicit GEMM on
   channels-last tensors, 32-pixel flattened tiles, 32-channel k-chunks (4 `mma` per
   `bar.sync`), shared tiles padded to 33 columns to avoid bank conflicts.
+- Winograd F(2x2, 3x3) forward is available for the stride-1 3x3 convs and is **opt-in**:
+  set `FFHQ_WINO=1` in the environment (`FFHQ_WINO=1 cargo run --release --bin train -- ...`).
+  It transforms the input (B^T d B) and the weights (G g G^T, cached in `WeightCache`),
+  runs 16 `gemm_tc` calls for the point-wise products and transforms back (A^T M A).
+  The backward is still the direct tc conv. The numerics differ slightly (tf32 inside a
+  Winograd transform), so it is off by default and the parity tests run the direct path.
 - Weights are uploaded once per weight change (`WeightCache`, cleared after AdamW).
 - `gpu.alloc` recycles buffers from a pool; the UNet forward/backward keeps its
   activations on device.
