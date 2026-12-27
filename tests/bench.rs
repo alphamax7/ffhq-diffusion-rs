@@ -100,6 +100,20 @@ fn bench_ops() {
     });
     println!("bench  conv3x3 nhwc dB  64ch 64x64   {ms:8.2} ms");
 
+    // tf32 tensor-core implicit GEMM at the same shape
+    let ms = bench(3, || {
+        kernels::conv3_nhwc_fwd_tc(&gpu, &x_nhwc, &wt, &b, n, h, wd, c, oc).unwrap();
+    });
+    println!("bench  conv3x3 nhwc fwd TC 64ch 64x64 {ms:8.2} ms");
+    let ms = bench(3, || {
+        kernels::conv3_nhwc_dx_tc(&gpu, &dy_nhwc, &w, n, h, wd, c, oc).unwrap();
+    });
+    println!("bench  conv3x3 nhwc dX  TC 64ch 64x64 {ms:8.2} ms");
+    let ms = bench(3, || {
+        kernels::conv3_nhwc_dw_tc(&gpu, &x_nhwc, &dy_nhwc, n, h, wd, c, oc).unwrap();
+    });
+    println!("bench  conv3x3 nhwc dW  TC 64ch 64x64 {ms:8.2} ms");
+
     let gamma = vec![1.0f32; c];
     let beta = vec![0.0f32; c];
     let ms = bench(3, || {

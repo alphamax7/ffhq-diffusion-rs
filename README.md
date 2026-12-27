@@ -92,12 +92,15 @@ bwd 1.91 dX + 2.09 dW + 0.97 dB = 4.97 ms (was 8.93).
 - Attention: one 128-thread block per query row (grid `bh * n`), shared-memory tree
   reductions for the softmax max/sum, probabilities kept in shared memory, backward with
   shared dS and atomics for dK/dV.
-- Tensor-core (tf32) GEMM/conv path (`--tc`): the `mma.sync.m16n8k8` kernels are kept and
-  parity-tested against fp32, but they are slower than the fp32 implicit-GEMM conv at
-  UNet level, so the trainer defaults to fp32.
+- Tensor-core (tf32) implicit-GEMM conv in NHWC (`--tc`): `conv3_nhwc_fwd_tc`,
+  `conv3_nhwc_dx_tc`, `conv3_nhwc_dw_tc` use `mma.sync.m16n8k8` on the same 32x32 tile
+  (4 warps, each 16 pixels x 16 cout, 8 accumulators per thread), parity-tested against
+  the fp32 kernels (`conv_nhwc_tc_matches_fp32`, tolerance 2e-3). dX reads the weight in
+  the (9, cout, cin) layout (`WeightCache::wt_dx`). The trainer still defaults to fp32 —
+  compare with the bench lines `conv3x3 nhwc fwd TC` and pass `--tc` if tc wins on your GPU.
 
-Not yet applied (the big ones): tc (mma.sync) implicit-GEMM conv in NHWC, Winograd for the
-3x3 convs, CUDA graphs, fp16 storage with fp32 accumulate, per-sample timesteps in the trainer.
+Not yet applied (the big ones): Winograd for the 3x3 convs, CUDA graphs, fp16 storage with
+fp32 accumulate, per-sample timesteps in the trainer.
 
 ## Notes
 

@@ -945,6 +945,48 @@ fn nhwc_s2_matches_nchw() {
     assert!(d_dx < 1e-4 && d_dw < 1e-4 && d_db < 1e-5, "s2 nhwc bwd {d_dx} {d_dw} {d_db}");
 }
 
+// ---------------------------------------------------------------- NHWC conv, tf32 tensor cores
+
+#[test]
+fn conv_nhwc_tc_matches_fp32() {
+    announce();
+    let Some(gpu) = gpu_or_skip("conv nhwc tc") else { return };
+
+    for (n, cin, h, wd, cout) in [
+        (1usize, 8usize, 16usize, 16usize, 8usize),
+        (2usize, 5usize, 9usize, 11usize, 7usize),
+        (1usize, 16usize, 9usize, 11usize, 12usize),
+    ] {
+        let x: Vec<f32> = (0..n * cin * h * wd).map(|i| ((i % 19) as f32 - 9.0) * 0.05).collect();
+        let w: Vec<f32> = (0..cout * cin * 9).map(|i| ((i % 11) as f32 - 5.0) * 0.03).collect();
+        let b: Vec<f32> = (0..cout).map(|i| i as f32 * 0.01).collect();
+        let dy: Vec<f32> = (0..n * cout * h * wd).map(|i| ((i % 7) as f32 - 3.0) * 0.04).collect();
+        let x_n = kernels::nchw_to_nhwc(&x, n, cin, h, wd);
+        let dy_n = kernels::nchw_to_nhwc(&dy, n, cout, h, wd);
+        let wt = kernels::transpose_conv_weight(&w, cin, cout);
+
+        let y32 = kernels::conv3_nhwc_fwd(&gpu, &x_n, &wt, &b, n, h, wd, cin, cout).expect("fwd fp32");
+        let ytc = kernels::conv3_nhwc_fwd_tc(&gpu, &x_n, &wt, &b, n, h, wd, cin, cout).expect("fwd tc");
+        let scale = y32.iter().map(|v| v.abs()).fold(0f32, f32::max).max(1e-6);
+        let d_fwd = y32.iter().zip(&ytc).map(|(a, c)| (a - c).abs()).fold(0f32, f32::max) / scale;
+
+        let dx32 = kernels::conv3_nhwc_dx(&gpu, &dy_n, &w, n, h, wd, cin, cout).expect("dx fp32");
+        let dxtc = kernels::conv3_nhwc_dx_tc(&gpu, &dy_n, &w, n, h, wd, cin, cout).expect("dx tc");
+        let sc = dx32.iter().map(|v| v.abs()).fold(0f32, f32::max).max(1e-6);
+        let d_dx = dx32.iter().zip(&dxtc).map(|(a, c)| (a - c).abs()).fold(0f32, f32::max) / sc;
+
+        let dw32 = kernels::conv3_nhwc_dw(&gpu, &x_n, &dy_n, n, h, wd, cin, cout).expect("dw fp32");
+        let dwtc = kernels::conv3_nhwc_dw_tc(&gpu, &x_n, &dy_n, n, h, wd, cin, cout).expect("dw tc");
+        let sw = dw32.iter().map(|v| v.abs()).fold(0f32, f32::max).max(1e-6);
+        let d_dw = dw32.iter().zip(&dwtc).map(|(a, c)| (a - c).abs()).fold(0f32, f32::max) / sw;
+
+        println!("nhwc conv tc (n{n} c{cin} {h}x{wd} -> oc{cout}): fwd {d_fwd:.2e}  dX {d_dx:.2e}  dW {d_dw:.2e}");
+        assert!(d_fwd < 2e-3, "nhwc conv tc fwd {d_fwd}");
+        assert!(d_dx < 2e-3, "nhwc conv tc dX {d_dx}");
+        assert!(d_dw < 2e-3, "nhwc conv tc dW {d_dw}");
+    }
+}
+
 // ---------------------------------------------------------------- m9: UNet parity
 
 #[test]
