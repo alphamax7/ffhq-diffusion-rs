@@ -346,19 +346,22 @@ fn run() -> Result<(), String> {
             let idx = rng.below(ds.count);
             x0.extend_from_slice(&ds.get(idx)?);
         }
-        let t = rng.below(timesteps);
+        // one timestep per image, as the PyTorch reference does
+        let ts: Vec<usize> = (0..a.batch).map(|_| rng.below(timesteps)).collect();
         let mut noise = vec![0f32; x0.len()];
         for z in noise.iter_mut() {
             *z = rng.normal();
         }
-        let ab_t = ab[t];
         let mut xt = vec![0f32; x0.len()];
         for i in 0..x0.len() {
+            let ab_t = ab[ts[i / per]];
             xt[i] = q_sample(x0[i] as f64, noise[i] as f64, ab_t) as f32;
         }
 
         wc.clear(); // the weights changed last step
-        let (pred, cache) = unet::forward_with_cache(&gpu, &model, &xt, t as f32, a.tc, &mut wc)?;
+        let ts_f: Vec<f32> = ts.iter().map(|&t| t as f32).collect();
+        let (pred, cache) =
+            unet::forward_with_cache_ts(&gpu, &model, &xt, &ts_f, a.tc, &mut wc)?;
         let n_el = pred.len() as f32;
         let loss: f32 =
             pred.iter().zip(&noise).map(|(p, q)| (p - q) * (p - q)).sum::<f32>() / n_el;
@@ -371,7 +374,7 @@ fn run() -> Result<(), String> {
             let bad_grad: usize = grads.iter().flatten().filter(|v| !v.is_finite()).count();
             let bad_w: usize = weights.iter().flatten().filter(|v| !v.is_finite()).count();
             return Err(format!(
-                "step {step}: non-finite loss {loss} at t={t} (tc={}): pred {bad_pred}/{} non-finite, grads {bad_grad}, weights {bad_w}",
+                "step {step}: non-finite loss {loss} at t={ts:?} (tc={}): pred {bad_pred}/{} non-finite, grads {bad_grad}, weights {bad_w}",
                 a.tc,
                 pred.len()
             ));

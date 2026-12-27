@@ -668,20 +668,38 @@ impl UnetGrads {
     }
 }
 
-fn time_embedding_cache(m: &Unet, t: f32) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
+/// Time embedding for one timestep per sample: every returned vector is `n`-concatenated.
+fn time_embedding_cache_ts(m: &Unet, ts: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
     let td = m.cfg.time_dim;
+    let n = ts.len();
     let half = td / 2;
-    let mut emb = vec![0f32; td];
-    for i in 0..half {
-        let f = -(10000.0f32).ln() * i as f32 / (half as f32 - 1.0);
-        let arg = t * f.exp();
-        emb[i] = arg.sin();
-        emb[half + i] = arg.cos();
+    let mut emb = vec![0f32; n * td];
+    for s in 0..n {
+        let t = ts[s];
+        for i in 0..half {
+            let f = -(10000.0f32).ln() * i as f32 / (half as f32 - 1.0);
+            let arg = t * f.exp();
+            emb[s * td + i] = arg.sin();
+            emb[s * td + half + i] = arg.cos();
+        }
     }
-    let y1 = linear_host(&emb, &m.time_w1, &m.time_b1, td * 4, td);
+    let td4 = td * 4;
+    let mut y1 = vec![0f32; n * td4];
+    for s in 0..n {
+        let y = linear_host(&emb[s * td..(s + 1) * td], &m.time_w1, &m.time_b1, td4, td);
+        y1[s * td4..(s + 1) * td4].copy_from_slice(&y);
+    }
     let z1: Vec<f32> = y1.iter().map(|v| silu_scalar(*v)).collect();
-    let temb = linear_host(&z1, &m.time_w2, &m.time_b2, td, td * 4);
+    let mut temb = vec![0f32; n * td];
+    for s in 0..n {
+        let e = linear_host(&z1[s * td4..(s + 1) * td4], &m.time_w2, &m.time_b2, td, td4);
+        temb[s * td..(s + 1) * td].copy_from_slice(&e);
+    }
     (temb, emb, y1, z1)
+}
+
+fn time_embedding_cache(m: &Unet, t: f32) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
+    time_embedding_cache_ts(m, &[t])
 }
 
 /// 3x3 conv forward: fp32 implicit GEMM or tf32 tensor cores.
@@ -858,10 +876,15 @@ fn resblock_fwd_cache(
     let d = gpu.alloc(len_out)?;
     conv3_fwd_dispatch(gpu, b.ptr(), c1w, c1b, d.ptr(), n, h, wd, rb.in_ch, rb.out_ch, tc)?;
 
+    let td = temb.len() / n;
     let t_silu: Vec<f32> = temb.iter().map(|v| silu_scalar(*v)).collect();
-    let tp = linear_host(&t_silu, &rb.tp_w, &rb.tp_b, rb.out_ch, t_silu.len());
+    let mut tp = vec![0f32; n * rb.out_ch];
+    for s in 0..n {
+        let one = linear_host(&t_silu[s * td..(s + 1) * td], &rb.tp_w, &rb.tp_b, rb.out_ch, td);
+        tp[s * rb.out_ch..(s + 1) * rb.out_ch].copy_from_slice(&one);
+    }
     let btp = Buffer::from_slice(gpu, &tp)?;
-    kernels::bias_add_nhwc_raw(gpu, d.ptr(), btp.ptr(), len_out, rb.out_ch)?;
+    kernels::bias_add_nhwc_ps_raw(gpu, d.ptr(), btp.ptr(), len_out, rb.out_ch, hw)?;
 
     let f = gpu.alloc(len_out)?;
     let mean2 = gpu.alloc(n * g_out)?;
@@ -966,6 +989,7 @@ fn dbg_check(tag: &str, b: &Buffer) {
     }
 }
 
+/// One timestep for the whole batch (kept for tests and callers that share a t).
 pub fn forward_with_cache(
     gpu: &Gpu,
     m: &Unet,
@@ -974,12 +998,27 @@ pub fn forward_with_cache(
     tc: bool,
     wc: &mut WeightCache,
 ) -> Result<(Vec<f32>, UnetCache), String> {
+    let h0 = m.cfg.image_size;
+    let n = x.len() / (m.cfg.in_ch * h0 * h0);
+    let ts = vec![t; n];
+    forward_with_cache_ts(gpu, m, x, &ts, tc, wc)
+}
+
+/// Forward with one timestep per sample (`ts.len() == n`).
+pub fn forward_with_cache_ts(
+    gpu: &Gpu,
+    m: &Unet,
+    x: &[f32],
+    ts: &[f32],
+    tc: bool,
+    wc: &mut WeightCache,
+) -> Result<(Vec<f32>, UnetCache), String> {
     let _ = tc;
     let cfg = &m.cfg;
     let h0 = cfg.image_size;
     let n = x.len() / (cfg.in_ch * h0 * h0);
     let nl = cfg.n_levels();
-    let (temb, emb, y1, z1) = time_embedding_cache(m, t);
+    let (temb, emb, y1, z1) = time_embedding_cache_ts(m, ts);
 
     // the network runs channels-last: convert the NCHW input on the host, upload once
     let x_nhwc = kernels::nchw_to_nhwc(x, n, cfg.in_ch, h0, h0);
@@ -1140,7 +1179,7 @@ fn resblock_backward(
 ) -> Result<(Buffer, ResGrads, Vec<f32>), String> {
     let _ = tc;
     let hw = h * wd;
-    let td = t_silu.len();
+    let td = t_silu.len() / n;
     let g_in = groups_for(rb.in_ch);
     let g_out = groups_for(rb.out_ch);
     let len_in = n * rb.in_ch * hw;
@@ -1173,21 +1212,21 @@ fn resblock_backward(
         d_d.ptr(), g_n2w.ptr(), g_n2b.ptr(), n2b, rb.out_ch, hw, g_out, true, n,
     )?;
 
-    let d_tp_buf = gpu.alloc(rb.out_ch)?;
-    kernels::conv3_nhwc_db_raw(gpu, d_d.ptr(), d_tp_buf.ptr(), n * hw, rb.out_ch)?;
+    let d_tp_buf = gpu.alloc(n * rb.out_ch)?;
+    kernels::sum_ps_nhwc_raw(gpu, d_d.ptr(), d_tp_buf.ptr(), n, hw, rb.out_ch)?;
     let d_tp = d_tp_buf.to_vec()?;
 
     let mut g_tpw = vec![0f32; rb.out_ch * td];
-    for oc in 0..rb.out_ch {
-        for k in 0..td {
-            g_tpw[oc * td + k] = d_tp[oc] * t_silu[k];
-        }
-    }
-    let g_tpb = d_tp.clone();
-    let mut d_silu_temb = vec![0f32; td];
-    for oc in 0..rb.out_ch {
-        for k in 0..td {
-            d_silu_temb[k] += rb.tp_w[oc * td + k] * d_tp[oc];
+    let mut g_tpb = vec![0f32; rb.out_ch];
+    let mut d_silu_temb = vec![0f32; n * td];
+    for s in 0..n {
+        for oc in 0..rb.out_ch {
+            let g = d_tp[s * rb.out_ch + oc];
+            g_tpb[oc] += g;
+            for k in 0..td {
+                g_tpw[oc * td + k] += g * t_silu[s * td + k];
+                d_silu_temb[s * td + k] += rb.tp_w[oc * td + k] * g;
+            }
         }
     }
 
@@ -1348,7 +1387,7 @@ pub fn backward(
     let n = cache.x_in.len / (cfg.in_ch * h0 * h0);
     let nl = cfg.n_levels();
     let t_silu: Vec<f32> = cache.temb.iter().map(|v| silu_scalar(*v)).collect();
-    let mut d_silu_temb = vec![0f32; cfg.time_dim];
+    let mut d_silu_temb = vec![0f32; n * cfg.time_dim];
 
     let base_ch = cfg.level_ch(0);
     let g_base = groups_for(base_ch);
@@ -1533,26 +1572,30 @@ pub fn backward(
     let td = cfg.time_dim;
     let td4 = td * 4;
     let mut g_w2 = vec![0f32; td * td4];
-    for o in 0..td {
-        for i in 0..td4 {
-            g_w2[o * td4 + i] = d_temb[o] * cache.z1[i];
-        }
-    }
-    let g_b2 = d_temb.clone();
-    let mut dz1 = vec![0f32; td4];
-    for o in 0..td {
-        for i in 0..td4 {
-            dz1[i] += m.time_w2[o * td4 + i] * d_temb[o];
+    let mut g_b2 = vec![0f32; td];
+    let mut dz1 = vec![0f32; n * td4];
+    for s in 0..n {
+        for o in 0..td {
+            let g = d_temb[s * td + o];
+            g_b2[o] += g;
+            for i in 0..td4 {
+                g_w2[o * td4 + i] += g * cache.z1[s * td4 + i];
+                dz1[s * td4 + i] += m.time_w2[o * td4 + i] * g;
+            }
         }
     }
     let dy1 = kernels::silu_bwd(gpu, &cache.y1, &dz1)?;
     let mut g_w1 = vec![0f32; td4 * td];
-    for o in 0..td4 {
-        for i in 0..td {
-            g_w1[o * td + i] = dy1[o] * cache.emb[i];
+    let mut g_b1 = vec![0f32; td4];
+    for s in 0..n {
+        for o in 0..td4 {
+            let g = dy1[s * td4 + o];
+            g_b1[o] += g;
+            for i in 0..td {
+                g_w1[o * td + i] += g * cache.emb[s * td + i];
+            }
         }
     }
-    let g_b1 = dy1.clone();
 
     Ok(UnetGrads {
         time_w1: g_w1,

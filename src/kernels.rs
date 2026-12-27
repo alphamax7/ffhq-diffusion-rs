@@ -16817,3 +16817,164 @@ pub fn conv3x3_s2_nhwc_bwd_tc_raw(
     conv3x3_s2_nhwc_dw_tc_raw(gpu, x, dy, dw, n, h, wd, cin, cout)?;
     conv3_nhwc_db_raw(gpu, dy, db, n * (h / 2) * (wd / 2), cout)
 }
+
+// ---------------------------------------------------------------- per-sample time bias
+// With one timestep per image the time projection gives a per-sample bias vector (n, c).
+
+pub const BIAS_ADD_NHWC_PS_PTX: &str = r#"
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry bias_add_nhwc_ps(
+    .param .u64 y,
+    .param .u64 bias,
+    .param .u32 total,
+    .param .u32 c,
+    .param .u32 hw
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<14>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<4>;
+
+    ld.param.u64 %rd1, [y];
+    ld.param.u64 %rd2, [bias];
+    ld.param.u32 %r1, [total];
+    ld.param.u32 %r2, [c];
+    ld.param.u32 %r3, [hw];
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mad.lo.u32 %r7, %r4, %r5, %r6;
+    setp.ge.u32 %p1, %r7, %r1;
+    @%p1 bra baps_done;
+
+    rem.u32 %r8, %r7, %r2;
+    div.u32 %r9, %r7, %r2;
+    div.u32 %r10, %r9, %r3;
+    mad.lo.u32 %r11, %r10, %r2, %r8;
+
+    mul.wide.u32 %rd3, %r7, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f1, [%rd4];
+    mul.wide.u32 %rd5, %r11, 4;
+    add.u64 %rd6, %rd2, %rd5;
+    ld.global.f32 %f2, [%rd6];
+    add.f32 %f1, %f1, %f2;
+    st.global.f32 [%rd4], %f1;
+baps_done:
+    ret;
+}
+"#;
+
+pub const SUM_PS_NHWC_PTX: &str = r#"
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry sum_ps_nhwc(
+    .param .u64 dy,
+    .param .u64 out,
+    .param .u32 n,
+    .param .u32 hw,
+    .param .u32 c
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<14>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<4>;
+
+    ld.param.u64 %rd1, [dy];
+    ld.param.u64 %rd2, [out];
+    ld.param.u32 %r1, [n];
+    ld.param.u32 %r3, [hw];
+    ld.param.u32 %r2, [c];
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mad.lo.u32 %r7, %r4, %r5, %r6;      // idx = s*c + co
+    mul.lo.u32 %r13, %r1, %r2;
+    setp.ge.u32 %p1, %r7, %r13;
+    @%p1 bra sps_done;
+
+    rem.u32 %r9, %r7, %r2;              // co
+    div.u32 %r8, %r7, %r2;              // s
+    mul.lo.u32 %r11, %r8, %r3;          // s*hw
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r10, 0;
+sps_loop:
+    setp.ge.u32 %p1, %r10, %r3;
+    @%p1 bra sps_store;
+    add.u32 %r12, %r11, %r10;
+    mad.lo.u32 %r12, %r12, %r2, %r9;
+    mul.wide.u32 %rd3, %r12, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    add.f32 %f1, %f1, %f2;
+    add.u32 %r10, %r10, 1;
+    bra sps_loop;
+sps_store:
+    mul.wide.u32 %rd3, %r7, 4;
+    add.u64 %rd4, %rd2, %rd3;
+    st.global.f32 [%rd4], %f1;
+sps_done:
+    ret;
+}
+"#;
+
+/// Per-sample bias add: y[p*c + co] += bias[(p/hw)*c + co].
+pub fn bias_add_nhwc_ps_raw(
+    gpu: &Gpu,
+    y: CUdeviceptr,
+    bias: CUdeviceptr,
+    total: usize,
+    c: usize,
+    hw: usize,
+) -> Result<(), String> {
+    let module = gpu.module(BIAS_ADD_NHWC_PS_PTX)?;
+    let func = module.function("bias_add_nhwc_ps")?;
+    let mut p_y = y;
+    let mut p_b = bias;
+    let mut p_t: u32 = total as u32;
+    let mut p_c: u32 = c as u32;
+    let mut p_hw: u32 = hw as u32;
+    let mut params: [*mut c_void; 5] = [
+        &mut p_y as *mut CUdeviceptr as *mut c_void,
+        &mut p_b as *mut CUdeviceptr as *mut c_void,
+        &mut p_t as *mut u32 as *mut c_void,
+        &mut p_c as *mut u32 as *mut c_void,
+        &mut p_hw as *mut u32 as *mut c_void,
+    ];
+    launch_1d(&func, total, &mut params)
+}
+
+/// Per-sample channel sum: out[s*c + co] = sum_p dy[(s*hw + p)*c + co].
+pub fn sum_ps_nhwc_raw(
+    gpu: &Gpu,
+    dy: CUdeviceptr,
+    out: CUdeviceptr,
+    n: usize,
+    hw: usize,
+    c: usize,
+) -> Result<(), String> {
+    let module = gpu.module(SUM_PS_NHWC_PTX)?;
+    let func = module.function("sum_ps_nhwc")?;
+    let mut p_dy = dy;
+    let mut p_o = out;
+    let mut p_n: u32 = n as u32;
+    let mut p_hw: u32 = hw as u32;
+    let mut p_c: u32 = c as u32;
+    let mut params: [*mut c_void; 5] = [
+        &mut p_dy as *mut CUdeviceptr as *mut c_void,
+        &mut p_o as *mut CUdeviceptr as *mut c_void,
+        &mut p_n as *mut u32 as *mut c_void,
+        &mut p_hw as *mut u32 as *mut c_void,
+        &mut p_c as *mut u32 as *mut c_void,
+    ];
+    launch_1d(&func, n * c, &mut params)
+}

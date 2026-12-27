@@ -159,7 +159,13 @@ History of the big steps:
 ## 7. Trainer and data facts
 
 - `tools/export_bin.py` packs an image folder into the flat binary the trainer reads.
-- `--warmup` (default 500) is linear LR warmup; `--tc` opts into the tensor-core convs.
+- `--warmup` (default 500) is linear LR warmup; tensor cores are on by default (`--no-tc`
+  opts out).
+- Timesteps are drawn **per image** (as the PyTorch reference does). `forward_with_cache_ts`
+  takes one `t` per sample; the time projection then gives a per-sample bias
+  (`bias_add_nhwc_ps`) and its gradient is a per-sample channel sum (`sum_ps_nhwc`).
+  `forward_with_cache(t)` still exists and is the same code with `ts = [t; n]`, so the
+  parity tests are unchanged.
 - `<out>/last.bin` = weights + AdamW moments + EMA shadow; `--resume` continues from it.
 - `--sample-every` writes a DDIM sample grid as a PPM (P6).
 - `FFHQ_DEBUG=1` makes `forward_with_cache` print the first stage whose tensor goes
@@ -174,8 +180,9 @@ tc-vs-fp32 parity tests were dropped once the layout settled; `tests/bench.rs`
 
 ## 9. Still open
 
-- tc for the 1×1 convs and the stride-2 downsample.
-- Occupancy at 16×16 / 8×8 (only 8 and 2 pixel-tiles per level).
-- Fuse bias + residual into the conv epilogue (removes `bias_add`/`add` launches).
-- Winograd F(2×2, 3×3) for the 3×3 convs; fp16 storage with fp32 accumulate.
-- CUDA graph capture of the step; per-sample timesteps in the trainer.
+- Winograd F(2×2, 3×3) for the 3×3 convs; fp16 storage with fp32 accumulate; CUDA graph
+  capture of the step.
+- Occupancy at 16×16 / 8×8 in the n=1 bench (only 8 and 2 pixel-tiles per level; at
+  batch 8 the pixel count is 8× larger and the level is fine).
+- Fuse bias + residual into the conv epilogue — costed at ~0.2 ms of launch overhead, not
+  worth the extra kernel parameters.
