@@ -108,8 +108,13 @@ bwd 1.91 dX + 2.09 dW + 0.97 dB = 4.97 ms (was 8.93).
   its own tc kernels (`conv3x3_s2_nhwc_*_tc`, same tile with stride-2 tap offsets and a
   parity check in dX). Every conv is on tensor cores now; `--no-tc` drops back to the
   fp32 path (the parity oracle).
+- Winograd F(2x2, 3x3) forward for the stride-1 3x3 convs is **opt-in**: `FFHQ_WINO=1`
+  (input transform `B^T d B`, weight transform `G g G^T` cached in `WeightCache`, 16
+  `gemm_tc` calls for the point-wise products, output transform `A^T M A`). The backward is
+  still the direct tc conv, and the numerics differ slightly (tf32 inside a Winograd
+  transform), so the default path is unchanged.
 
-Not yet applied (the big ones): Winograd for the 3x3 convs, CUDA graphs, fp16 storage with
+Not yet applied (the big ones): Winograd backward, fp16 storage with
 fp32 accumulate, per-sample timesteps in the trainer.
 
 ## Notes

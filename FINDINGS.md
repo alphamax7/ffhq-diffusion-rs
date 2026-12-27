@@ -180,8 +180,11 @@ tc-vs-fp32 parity tests were dropped once the layout settled; `tests/bench.rs`
 
 ## 9. Still open
 
-- Winograd F(2×2, 3×3) for the 3×3 convs; fp16 storage with fp32 accumulate; CUDA graph
-  capture of the step.
+- Winograd F(2×2, 3×3) backward (the forward is in, opt-in via `FFHQ_WINO=1`; the backward
+  needs the adjoint input transform, whose overlapping tiles accumulate into dX).
+- fp16 storage with fp32 accumulate.
+- CUDA graph capture: launch overhead is ~2-3 ms of a 1.9 s step (~0.2 %), not worth the
+  driver plumbing.
 - Occupancy at 16×16 / 8×8 in the n=1 bench (only 8 and 2 pixel-tiles per level; at
   batch 8 the pixel count is 8× larger and the level is fine).
 - Fuse bias + residual into the conv epilogue — costed at ~0.2 ms of launch overhead, not
