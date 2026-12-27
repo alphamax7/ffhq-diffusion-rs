@@ -379,37 +379,55 @@ fn bench_sweep() {
 fn diag_f16() {
     ffhq_diffusion_rs::print_version();
     let gpu = Gpu::new().expect("CUDA driver required for the bench");
-    let (n, h, wd, c, oc) = (1usize, 16usize, 16usize, 64usize, 64usize);
-    let x: Vec<f32> = (0..n * h * wd * c).map(|i| ((i % 13) as f32 - 6.0) * 0.01).collect();
-    let w: Vec<f32> = (0..oc * c * 9).map(|i| ((i % 11) as f32 - 5.0) * 0.01).collect();
-    let b: Vec<f32> = (0..oc).map(|i| (i % 5) as f32 * 0.01).collect();
-    let wt = kernels::transpose_conv_weight(&w, c, oc);
-    let wdx = kernels::transpose_conv_weight_dx(&w, c, oc);
-    let dy: Vec<f32> = (0..n * h * wd * oc).map(|i| ((i % 7) as f32 - 3.0) * 0.01).collect();
+    // shapes and magnitudes the UNet actually uses: batch 8, 64/32/16/8 px, 3/64/128/256 ch
+    let shapes: [(usize, usize, usize, usize, usize, f32); 6] = [
+        (1, 16, 16, 64, 64, 0.01),
+        (8, 64, 64, 64, 64, 0.01),
+        (8, 64, 64, 64, 64, 1.0),
+        (8, 64, 64, 3, 64, 1.0),
+        (8, 64, 64, 64, 3, 1.0),
+        (8, 8, 8, 256, 256, 1.0),
+    ];
+    for (n, h, wd, c, oc, scale) in shapes {
+        let tag = format!("n{n} {h}x{wd} {c}->{oc} x{scale}");
+        let x: Vec<f32> =
+            (0..n * h * wd * c).map(|i| ((i % 13) as f32 - 6.0) * 0.1 * scale).collect();
+        let w: Vec<f32> =
+            (0..oc * c * 9).map(|i| ((i % 11) as f32 - 5.0) * 0.02 * scale).collect();
+        let b: Vec<f32> = (0..oc).map(|i| (i % 5) as f32 * 0.01).collect();
+        let wt = kernels::transpose_conv_weight(&w, c, oc);
+        let wdx = kernels::transpose_conv_weight_dx(&w, c, oc);
+        let dy: Vec<f32> =
+            (0..n * h * wd * oc).map(|i| ((i % 7) as f32 - 3.0) * 0.1 * scale).collect();
 
-    let y_ref = kernels::conv3_nhwc_fwd(&gpu, &x, &wt, &b, n, h, wd, c, oc).unwrap();
-    let bx = Buffer::from_slice(&gpu, &x).unwrap();
-    let bwt = Buffer::from_slice(&gpu, &wt).unwrap();
-    let bb = Buffer::from_slice(&gpu, &b).unwrap();
-    let by = Buffer::zeros(&gpu, n * h * wd * oc).unwrap();
-    kernels::conv3_nhwc_fwd_f16_raw(&gpu, bx.ptr(), bwt.ptr(), bb.ptr(), by.ptr(), n, h, wd, c, oc)
+        let y_ref = kernels::conv3_nhwc_fwd(&gpu, &x, &wt, &b, n, h, wd, c, oc).unwrap();
+        let bx = Buffer::from_slice(&gpu, &x).unwrap();
+        let bwt = Buffer::from_slice(&gpu, &wt).unwrap();
+        let bb = Buffer::from_slice(&gpu, &b).unwrap();
+        let by = Buffer::zeros(&gpu, n * h * wd * oc).unwrap();
+        kernels::conv3_nhwc_fwd_f16_raw(
+            &gpu, bx.ptr(), bwt.ptr(), bb.ptr(), by.ptr(), n, h, wd, c, oc,
+        )
         .unwrap();
-    let y = by.to_vec().unwrap();
-    report("f16 fwd", &y, &y_ref);
+        let y = by.to_vec().unwrap();
+        report(&format!("f16 fwd [{tag}]"), &y, &y_ref);
 
-    let dx_ref = kernels::conv3_nhwc_dx(&gpu, &dy, &w, n, h, wd, c, oc).unwrap();
-    let bdy = Buffer::from_slice(&gpu, &dy).unwrap();
-    let bwdx = Buffer::from_slice(&gpu, &wdx).unwrap();
-    let bdx = Buffer::zeros(&gpu, n * h * wd * c).unwrap();
-    kernels::conv3_nhwc_dx_f16_raw(&gpu, bdy.ptr(), bwdx.ptr(), bdx.ptr(), n, h, wd, c, oc).unwrap();
-    let dx = bdx.to_vec().unwrap();
-    report("f16 dX", &dx, &dx_ref);
+        let dx_ref = kernels::conv3_nhwc_dx(&gpu, &dy, &w, n, h, wd, c, oc).unwrap();
+        let bdy = Buffer::from_slice(&gpu, &dy).unwrap();
+        let bwdx = Buffer::from_slice(&gpu, &wdx).unwrap();
+        let bdx = Buffer::zeros(&gpu, n * h * wd * c).unwrap();
+        kernels::conv3_nhwc_dx_f16_raw(&gpu, bdy.ptr(), bwdx.ptr(), bdx.ptr(), n, h, wd, c, oc)
+            .unwrap();
+        let dx = bdx.to_vec().unwrap();
+        report(&format!("f16 dX  [{tag}]"), &dx, &dx_ref);
 
-    let dw_ref = kernels::conv3_nhwc_dw(&gpu, &x, &dy, n, h, wd, c, oc).unwrap();
-    let bdw = Buffer::zeros(&gpu, oc * c * 9).unwrap();
-    kernels::conv3_nhwc_dw_f16_raw(&gpu, bx.ptr(), bdy.ptr(), bdw.ptr(), n, h, wd, c, oc).unwrap();
-    let dw = bdw.to_vec().unwrap();
-    report("f16 dW", &dw, &dw_ref);
+        let dw_ref = kernels::conv3_nhwc_dw(&gpu, &x, &dy, n, h, wd, c, oc).unwrap();
+        let bdw = Buffer::zeros(&gpu, oc * c * 9).unwrap();
+        kernels::conv3_nhwc_dw_f16_raw(&gpu, bx.ptr(), bdy.ptr(), bdw.ptr(), n, h, wd, c, oc)
+            .unwrap();
+        let dw = bdw.to_vec().unwrap();
+        report(&format!("f16 dW  [{tag}]"), &dw, &dw_ref);
+    }
 }
 
 fn report(tag: &str, got: &[f32], want: &[f32]) {
