@@ -1202,7 +1202,8 @@ pub fn backward(
     )?;
 
     let d_fgn = gpu.alloc(n * base_ch * h0 * h0)?;
-    let g_fw = gpu.alloc(m.final_w.len())?;
+    // the tc conv backward accumulates dW with add_f32, so it starts at zero
+    let g_fw = Buffer::zeros(gpu, m.final_w.len())?;
     let g_fb = gpu.alloc(cfg.out_ch)?;
     let fw = wc.ptr(gpu, &m.final_w)?;
     kernels::conv3_bwd_raw(
@@ -1232,7 +1233,7 @@ pub fn backward(
             let h_up = cache.up_conv_in[idx].as_ref().ok_or("unet: missing up_conv cache")?;
             let wq = wc.ptr(gpu, w)?;
             let d_hup = gpu.alloc(n * skip_ch * r2 * r2)?;
-            let g_w = gpu.alloc(w.len())?;
+            let g_w = Buffer::zeros(gpu, w.len())?;
             let g_b = gpu.alloc(skip_ch)?;
             kernels::conv3_bwd_raw(
                 gpu, h_up.ptr(), wq, d_h.ptr(), d_hup.ptr(), g_w.ptr(), g_b.ptr(),
@@ -1346,7 +1347,7 @@ pub fn backward(
 
     // init conv
     let d_x = gpu.alloc(n * cfg.in_ch * h0 * h0)?;
-    let g_iw = gpu.alloc(m.init_w.len())?;
+    let g_iw = Buffer::zeros(gpu, m.init_w.len())?;
     let g_ib = gpu.alloc(cfg.base_channels)?;
     let iw = wc.ptr(gpu, &m.init_w)?;
     kernels::conv3_bwd_raw(
