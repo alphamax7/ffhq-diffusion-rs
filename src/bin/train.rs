@@ -421,8 +421,10 @@ fn run() -> Result<(), String> {
         loss_n += 1;
         if step % a.log_every.max(1) == 0 || step == a.steps {
             let ms = t0.elapsed().as_secs_f64() * 1000.0 / (step - start_step) as f64;
+            let t_lo = *ts.iter().min().unwrap_or(&0);
+            let t_hi = *ts.iter().max().unwrap_or(&0);
             println!(
-                "step {step:>6}  loss {:8.4}  {ms:7.1} ms/step  t={t}",
+                "step {step:>6}  loss {:8.4}  {ms:7.1} ms/step  t={t_lo}..{t_hi} (per image)",
                 loss_acc / loss_n as f64
             );
             loss_acc = 0.0;

@@ -698,10 +698,6 @@ fn time_embedding_cache_ts(m: &Unet, ts: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<f32
     (temb, emb, y1, z1)
 }
 
-fn time_embedding_cache(m: &Unet, t: f32) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
-    time_embedding_cache_ts(m, &[t])
-}
-
 /// 3x3 conv forward: fp32 implicit GEMM or tf32 tensor cores.
 #[allow(clippy::too_many_arguments)]
 fn conv3_fwd_dispatch(
