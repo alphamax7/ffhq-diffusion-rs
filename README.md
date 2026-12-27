@@ -140,9 +140,23 @@ then train (batch 8, AdamW + EMA):
 
     cargo run --release --bin train -- --data data/ffhq64.bin --out runs/ffhq64 --steps 2000
 
-Options: `--batch N`, `--lr F`, `--wd F`, `--ema F`, `--warmup N`, `--tc`, `--log-every N`,
+Options: `--batch N`, `--lr F`, `--wd F`, `--ema F`, `--warmup N`, `--no-tc`, `--log-every N`,
 `--save-every N`, `--sample-every N`, `--sample-steps N`, `--sample-count N`, `--seed N`,
 `--resume`.
 
 `<out>/last.bin` is a checkpoint (weights + AdamW moments + EMA shadow); `--resume` continues
 from it. `--sample-every` writes a DDIM sample grid as a PPM (`sample_XXXXXX.ppm`, P6).
+Timesteps are drawn per image; the log prints the batch's `t` range and the loss split into
+low/mid/high noise levels.
+
+## Sampling from a checkpoint (the `sample` binary)
+
+    cargo run --release --bin sample -- --ckpt runs/ffhq64/last.bin --out runs/ffhq64/samples
+
+Loads the checkpoint, takes the EMA weights (the raw weights with `--weights raw`), runs DDIM
+from pure noise and writes `sample_000.ppm` ... one P6 file per image plus `grid.ppm`.
+Options: `--count N` (default 16), `--steps N` (DDIM steps, default 50), `--seed N`,
+`--weights ema|raw`, `--no-tc`.
+
+PPM is a plain binary format; convert it with anything (`magick grid.ppm grid.png`, Pillow,
+ffmpeg) if you want PNG/JPG.

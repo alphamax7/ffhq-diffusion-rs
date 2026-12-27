@@ -4,7 +4,9 @@
 //! - [`gpu`]: raw CUDA driver API bindings (nvcuda.dll / libcuda.so.1), loaded at runtime
 //! - [`kernels`]: hand-written PTX kernels and their launch helpers
 //! - [`diffusion`]: noise schedule and sampler maths (CPU, pure f64)
+//! - [`ckpt`]: checkpoint file format (`last.bin`)
 
+pub mod ckpt;
 pub mod data;
 pub mod diffusion;
 pub mod gpu;
