@@ -9726,17 +9726,17 @@ gf_p2:
     ld.global.f32 %f3, [%rd8];
     sub.f32 %f3, %f3, %f4;
     mul.f32 %f3, %f3, %f5;
-    mul.f32 %f7, %f3, 0fBFB8AA3B;
-    ex2.approx.f32 %f7, %f7;
-    add.f32 %f7, %f7, 0f3F800000;
-    div.rn.f32 %f7, %f3, %f7;
     mad.lo.u32 %r17, %r8, %r9, %r14;
     mul.wide.u32 %rd11, %r17, 4;
     add.u64 %rd8, %rd2, %rd11;
     ld.global.f32 %f8, [%rd8];
     add.u64 %rd8, %rd3, %rd11;
     ld.global.f32 %f9, [%rd8];
-    fma.rn.f32 %f7, %f8, %f7, %f9;
+    fma.rn.f32 %f3, %f3, %f8, %f9;
+    mul.f32 %f7, %f3, 0fBFB8AA3B;
+    ex2.approx.f32 %f7, %f7;
+    add.f32 %f7, %f7, 0f3F800000;
+    div.rn.f32 %f7, %f3, %f7;
     add.u64 %rd8, %rd4, %rd7;
     st.global.f32 [%rd8], %f7;
     add.u32 %r12, %r12, 256;
@@ -9759,6 +9759,7 @@ pub const GN_SILU_NHWC_BWD_PTX: &str = r#".version 8.0
     .param .u64 dx,
     .param .u64 dgamma,
     .param .u64 dbeta,
+    .param .u64 beta,
     .param .u32 c,
     .param .u32 hw,
     .param .u32 groups
@@ -9772,7 +9773,7 @@ pub const GN_SILU_NHWC_BWD_PTX: &str = r#".version 8.0
 
     .reg .pred %p<3>;
     .reg .b32 %r<30>;
-    .reg .b64 %rd<16>;
+    .reg .b64 %rd<18>;
     .reg .f32 %f<20>;
 
     ld.param.u64 %rd1, [dy];
@@ -9783,6 +9784,7 @@ pub const GN_SILU_NHWC_BWD_PTX: &str = r#".version 8.0
     ld.param.u64 %rd6, [dx];
     ld.param.u64 %rd7, [dgamma];
     ld.param.u64 %rd8, [dbeta];
+    ld.param.u64 %rd16, [beta];
     ld.param.u32 %r2, [c];
     ld.param.u32 %r3, [hw];
     ld.param.u32 %r4, [groups];
@@ -9831,19 +9833,22 @@ gb_p1:
     sub.f32 %f3, %f3, %f14;
     mul.f32 %f3, %f3, %f15;
     mov.f32 %f4, %f3;
-    mul.f32 %f5, %f3, 0fBFB8AA3B;
-    ex2.approx.f32 %f5, %f5;
-    add.f32 %f5, %f5, 0f3F800000;
-    div.rn.f32 %f5, 0f3F800000, %f5;
-    sub.f32 %f6, 0f3F800000, %f5;
-    fma.rn.f32 %f6, %f4, %f6, 0f3F800000;
-    mul.f32 %f6, %f5, %f6;
-    add.u64 %rd10, %rd1, %rd13;
-    ld.global.f32 %f7, [%rd10];
     mad.lo.u32 %r16, %r8, %r9, %r14;
     mul.wide.u32 %rd14, %r16, 4;
     add.u64 %rd10, %rd3, %rd14;
     ld.global.f32 %f8, [%rd10];
+    add.u64 %rd10, %rd16, %rd14;
+    ld.global.f32 %f9, [%rd10];
+    fma.rn.f32 %f5, %f4, %f8, %f9;
+    mul.f32 %f6, %f5, 0fBFB8AA3B;
+    ex2.approx.f32 %f6, %f6;
+    add.f32 %f6, %f6, 0f3F800000;
+    div.rn.f32 %f6, 0f3F800000, %f6;
+    sub.f32 %f7, 0f3F800000, %f6;
+    fma.rn.f32 %f7, %f5, %f7, 0f3F800000;
+    mul.f32 %f6, %f6, %f7;
+    add.u64 %rd10, %rd1, %rd13;
+    ld.global.f32 %f7, [%rd10];
     mul.f32 %f7, %f7, %f6;
     mul.f32 %f7, %f7, %f8;
     add.f32 %f1, %f1, %f7;
@@ -9910,33 +9915,35 @@ gb_p2:
     sub.f32 %f3, %f3, %f14;
     mul.f32 %f3, %f3, %f15;
     mov.f32 %f4, %f3;
-    mul.f32 %f5, %f3, 0fBFB8AA3B;
-    ex2.approx.f32 %f5, %f5;
-    add.f32 %f5, %f5, 0f3F800000;
-    div.rn.f32 %f5, 0f3F800000, %f5;
-    sub.f32 %f6, 0f3F800000, %f5;
-    fma.rn.f32 %f6, %f4, %f6, 0f3F800000;
-    mul.f32 %f6, %f5, %f6;
-    add.u64 %rd10, %rd1, %rd13;
-    ld.global.f32 %f7, [%rd10];
     mad.lo.u32 %r16, %r8, %r9, %r14;
     mul.wide.u32 %rd14, %r16, 4;
     add.u64 %rd10, %rd3, %rd14;
     ld.global.f32 %f8, [%rd10];
+    add.u64 %rd10, %rd16, %rd14;
+    ld.global.f32 %f9, [%rd10];
+    fma.rn.f32 %f5, %f4, %f8, %f9;
+    mul.f32 %f6, %f5, 0fBFB8AA3B;
+    ex2.approx.f32 %f6, %f6;
+    add.f32 %f6, %f6, 0f3F800000;
+    div.rn.f32 %f6, 0f3F800000, %f6;
+    sub.f32 %f7, 0f3F800000, %f6;
+    fma.rn.f32 %f7, %f5, %f7, 0f3F800000;
+    mul.f32 %f6, %f6, %f7;
+    add.u64 %rd10, %rd1, %rd13;
+    ld.global.f32 %f7, [%rd10];
     mul.f32 %f9, %f7, %f6;
-    mul.f32 %f9, %f9, %f8;
-    fma.rn.f32 %f10, %f4, %f2, %f1;
-    sub.f32 %f10, %f9, %f10;
-    mul.f32 %f10, %f10, %f15;
+    mul.f32 %f10, %f9, %f8;
+    fma.rn.f32 %f11, %f4, %f2, %f1;
+    sub.f32 %f11, %f10, %f11;
+    mul.f32 %f11, %f11, %f15;
     add.u64 %rd10, %rd6, %rd13;
-    st.global.f32 [%rd10], %f10;
-    mul.f32 %f11, %f4, %f5;
-    mul.f32 %f11, %f11, %f7;
+    st.global.f32 [%rd10], %f11;
+    mul.f32 %f12, %f9, %f4;
     mul.wide.u32 %rd14, %r14, 4;
     add.u64 %rd10, %rd11, %rd14;
-    atom.shared.add.f32 %f12, [%rd10], %f11;
+    atom.shared.add.f32 %f13, [%rd10], %f12;
     add.u64 %rd10, %rd12, %rd14;
-    atom.shared.add.f32 %f12, [%rd10], %f7;
+    atom.shared.add.f32 %f13, [%rd10], %f9;
     add.u32 %r12, %r12, 256;
     bra gb_p2;
 gb_p2_done:
@@ -10145,6 +10152,7 @@ pub fn gn_silu_nhwc_bwd(
     dy: &[f32],
     x: &[f32],
     gamma: &[f32],
+    beta: &[f32],
     mean: &[f32],
     rstd: &[f32],
     n: usize,
@@ -10152,12 +10160,13 @@ pub fn gn_silu_nhwc_bwd(
     hw: usize,
     groups: usize,
 ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>), String> {
-    if dy.len() != n * hw * c || x.len() != dy.len() || gamma.len() != c {
+    if dy.len() != n * hw * c || x.len() != dy.len() || gamma.len() != c || beta.len() != c {
         return Err("gn_silu_nhwc_bwd: bad shapes".to_string());
     }
     let bdy = Buffer::from_slice(gpu, dy)?;
     let bx = Buffer::from_slice(gpu, x)?;
     let bg = Buffer::from_slice(gpu, gamma)?;
+    let bbeta = Buffer::from_slice(gpu, beta)?;
     let bm = Buffer::from_slice(gpu, mean)?;
     let br = Buffer::from_slice(gpu, rstd)?;
     let bdx = gpu.alloc(x.len())?;
@@ -10173,10 +10182,11 @@ pub fn gn_silu_nhwc_bwd(
     let mut pdx = bdx.ptr();
     let mut pdg = bdg.ptr();
     let mut pdb = bdb.ptr();
+    let mut pbeta = bbeta.ptr();
     let mut pc: u32 = c as u32;
     let mut phw: u32 = hw as u32;
     let mut pgroups: u32 = groups as u32;
-    let mut params: [*mut c_void; 11] = [
+    let mut params: [*mut c_void; 12] = [
         &mut pdy as *mut CUdeviceptr as *mut c_void,
         &mut px as *mut CUdeviceptr as *mut c_void,
         &mut pg as *mut CUdeviceptr as *mut c_void,
@@ -10185,6 +10195,7 @@ pub fn gn_silu_nhwc_bwd(
         &mut pdx as *mut CUdeviceptr as *mut c_void,
         &mut pdg as *mut CUdeviceptr as *mut c_void,
         &mut pdb as *mut CUdeviceptr as *mut c_void,
+        &mut pbeta as *mut CUdeviceptr as *mut c_void,
         &mut pc as *mut u32 as *mut c_void,
         &mut phw as *mut u32 as *mut c_void,
         &mut pgroups as *mut u32 as *mut c_void,

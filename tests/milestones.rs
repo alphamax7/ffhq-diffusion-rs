@@ -817,7 +817,8 @@ fn nhwc_ops_match_nchw() {
     let (dx_ref, dg_ref, db_ref) =
         kernels::group_norm_silu_bwd(&gpu, &dy, &x, &gamma, &beta, &mean_ref, &rstd_ref, n, c, h, wd, groups)
             .expect("gn bwd");
-    let (dx, dg, db) = kernels::gn_silu_nhwc_bwd(&gpu, &dy_n, &x_n, &gamma, &mean, &rstd, n, c, hw, groups)
+    let (dx, dg, db) =
+        kernels::gn_silu_nhwc_bwd(&gpu, &dy_n, &x_n, &gamma, &beta, &mean, &rstd, n, c, hw, groups)
         .expect("gn nhwc bwd");
     let dx = kernels::nhwc_to_nchw(&dx, n, c, h, wd);
     let (d_dx, d_dg, d_db) = (max_diff(&dx, &dx_ref), max_diff(&dg, &dg_ref), max_diff(&db, &db_ref));
