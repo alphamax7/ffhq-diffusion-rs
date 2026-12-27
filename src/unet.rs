@@ -1075,8 +1075,9 @@ fn resblock_backward(
     )?;
 
     let d_d = gpu.alloc(len_out)?;
-    let g_n2w = gpu.alloc(rb.out_ch)?;
-    let g_n2b = gpu.alloc(rb.out_ch)?;
+    // the NHWC groupnorm backward accumulates dgamma/dbeta with atomics: start at zero
+    let g_n2w = Buffer::zeros(gpu, rb.out_ch)?;
+    let g_n2b = Buffer::zeros(gpu, rb.out_ch)?;
     kernels::gn_silu_nhwc_bwd_raw(
         gpu, d_f.ptr(), c.d.ptr(), n2w, c.mean2.ptr(), c.rstd2.ptr(),
         d_d.ptr(), g_n2w.ptr(), g_n2b.ptr(), n2b, rb.out_ch, hw, g_out, true, n,
@@ -1109,8 +1110,8 @@ fn resblock_backward(
     )?;
 
     let d_xn = gpu.alloc(len_in)?;
-    let g_n1w = gpu.alloc(rb.in_ch)?;
-    let g_n1b = gpu.alloc(rb.in_ch)?;
+    let g_n1w = Buffer::zeros(gpu, rb.in_ch)?;
+    let g_n1b = Buffer::zeros(gpu, rb.in_ch)?;
     kernels::gn_silu_nhwc_bwd_raw(
         gpu, d_b.ptr(), c.x.ptr(), n1w, c.mean1.ptr(), c.rstd1.ptr(),
         d_xn.ptr(), g_n1w.ptr(), g_n1b.ptr(), n1b, rb.in_ch, hw, g_in, true, n,
@@ -1216,8 +1217,8 @@ fn attn_backward(
     let nw = wc.ptr(gpu, &aw.norm_w)?;
     let nb = wc.ptr(gpu, &aw.norm_b)?;
     let d_xn = gpu.alloc(len)?;
-    let g_nw = gpu.alloc(ch)?;
-    let g_nb = gpu.alloc(ch)?;
+    let g_nw = Buffer::zeros(gpu, ch)?;
+    let g_nb = Buffer::zeros(gpu, ch)?;
     kernels::gn_silu_nhwc_bwd_raw(
         gpu, d_n.ptr(), c.x.ptr(), nw, c.mean.ptr(), c.rstd.ptr(),
         d_xn.ptr(), g_nw.ptr(), g_nb.ptr(), nb, ch, hw, g, false, n,
@@ -1287,8 +1288,8 @@ pub fn backward(
     )?;
 
     let mut d_h = gpu.alloc(n * base_ch * h0 * h0)?;
-    let g_fnw = gpu.alloc(base_ch)?;
-    let g_fnb = gpu.alloc(base_ch)?;
+    let g_fnw = Buffer::zeros(gpu, base_ch)?;
+    let g_fnb = Buffer::zeros(gpu, base_ch)?;
     kernels::gn_silu_nhwc_bwd_raw(
         gpu, d_fgn.ptr(), cache.final_in.ptr(), fnw, mean_f.ptr(), rstd_f.ptr(),
         d_h.ptr(), g_fnw.ptr(), g_fnb.ptr(), fnb, base_ch, h0 * h0, g_base, true, n,
