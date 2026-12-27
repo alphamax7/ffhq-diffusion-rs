@@ -23,6 +23,7 @@ struct Args {
     steps: usize,
     batch: usize,
     lr: f32,
+    warmup: usize,
     wd: f32,
     ema: f32,
     log_every: usize,
@@ -41,6 +42,7 @@ fn default_args() -> Args {
         steps: 1000,
         batch: 8,
         lr: 2e-4,
+        warmup: 500,
         wd: 0.0,
         ema: 0.9999,
         log_every: 10,
@@ -84,6 +86,7 @@ fn parse_args() -> Result<Args, String> {
             "--sample-count" => a.sample_count = num(&val, "--sample-count")?,
             "--seed" => a.seed = val.parse::<u64>().map_err(|_| "bad --seed".to_string())?,
             "--lr" => a.lr = val.parse::<f32>().map_err(|_| "bad --lr".to_string())?,
+            "--warmup" => a.warmup = num(&val, "--warmup")?,
             "--wd" => a.wd = val.parse::<f32>().map_err(|_| "bad --wd".to_string())?,
             "--ema" => a.ema = val.parse::<f32>().map_err(|_| "bad --ema".to_string())?,
             "--resume" => a.resume = true,
@@ -356,6 +359,12 @@ fn run() -> Result<(), String> {
         let grads = unet::backward(&gpu, &model, &cache, &d_pred, true, &mut wc)?.flatten();
 
         step += 1;
+        // linear LR warmup (same idea as the Python trainer's --warmup-steps)
+        let lr_now = if a.warmup > 0 && step < a.warmup {
+            a.lr * (step as f32 / a.warmup as f32)
+        } else {
+            a.lr
+        };
         for i in 0..n_tensors {
             let len = weights[i].len();
             if len == 0 {
@@ -369,7 +378,7 @@ fn run() -> Result<(), String> {
                 m_dev[i].ptr(),
                 v_dev[i].ptr(),
                 len,
-                a.lr,
+                lr_now,
                 0.9,
                 0.999,
                 1e-8,

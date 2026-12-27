@@ -6388,3 +6388,408 @@ pub fn ema_update_raw(
     ];
     launch_1d(&func, n, &mut params)
 }
+
+
+pub const CONCAT_CH_PTX: &str = r#"
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry concat_ch(
+    .param .u64 a,
+    .param .u64 b,
+    .param .u64 out,
+    .param .u32 n,
+    .param .u32 ca,
+    .param .u32 cb,
+    .param .u32 hw
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<20>;
+    .reg .b64 %rd<10>;
+    .reg .f32 %f<2>;
+
+    ld.param.u32 %r1, [n];
+    ld.param.u32 %r2, [ca];
+    ld.param.u32 %r3, [cb];
+    ld.param.u32 %r4, [hw];
+    add.u32 %r5, %r2, %r3;
+    mul.lo.u32 %r6, %r1, %r5;
+    mul.lo.u32 %r6, %r6, %r4;
+
+    mov.u32 %r7, %ctaid.x;
+    mov.u32 %r8, %ntid.x;
+    mov.u32 %r9, %tid.x;
+    mad.lo.u32 %r10, %r7, %r8, %r9;
+    setp.ge.u32 %p1, %r10, %r6;
+    @%p1 bra cc_end;
+
+    rem.u32 %r11, %r10, %r4;
+    div.u32 %r12, %r10, %r4;
+    rem.u32 %r13, %r12, %r5;
+    div.u32 %r14, %r12, %r5;
+
+    ld.param.u64 %rd1, [a];
+    ld.param.u64 %rd2, [b];
+    ld.param.u64 %rd3, [out];
+
+    setp.lt.u32 %p1, %r13, %r2;
+    @%p1 bra cc_from_a;
+    sub.u32 %r15, %r13, %r2;
+    mad.lo.u32 %r16, %r14, %r3, %r15;
+    mad.lo.u32 %r16, %r16, %r4, %r11;
+    mul.wide.u32 %rd4, %r16, 4;
+    add.u64 %rd5, %rd2, %rd4;
+    bra cc_load;
+cc_from_a:
+    mad.lo.u32 %r16, %r14, %r2, %r13;
+    mad.lo.u32 %r16, %r16, %r4, %r11;
+    mul.wide.u32 %rd4, %r16, 4;
+    add.u64 %rd5, %rd1, %rd4;
+cc_load:
+    ld.global.f32 %f1, [%rd5];
+    mul.wide.u32 %rd6, %r10, 4;
+    add.u64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f1;
+cc_end:
+    ret;
+}
+
+.visible .entry slice_ch(
+    .param .u64 src,
+    .param .u64 dst,
+    .param .u32 n,
+    .param .u32 c_total,
+    .param .u32 c_off,
+    .param .u32 c_sel,
+    .param .u32 hw
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<20>;
+    .reg .b64 %rd<10>;
+    .reg .f32 %f<2>;
+
+    ld.param.u32 %r1, [n];
+    ld.param.u32 %r2, [c_total];
+    ld.param.u32 %r3, [c_off];
+    ld.param.u32 %r4, [c_sel];
+    ld.param.u32 %r5, [hw];
+    mul.lo.u32 %r6, %r1, %r4;
+    mul.lo.u32 %r6, %r6, %r5;
+
+    mov.u32 %r7, %ctaid.x;
+    mov.u32 %r8, %ntid.x;
+    mov.u32 %r9, %tid.x;
+    mad.lo.u32 %r10, %r7, %r8, %r9;
+    setp.ge.u32 %p1, %r10, %r6;
+    @%p1 bra sl_end;
+
+    rem.u32 %r11, %r10, %r5;
+    div.u32 %r12, %r10, %r5;
+    rem.u32 %r13, %r12, %r4;
+    div.u32 %r14, %r12, %r4;
+
+    add.u32 %r15, %r13, %r3;
+    mad.lo.u32 %r16, %r14, %r2, %r15;
+    mad.lo.u32 %r16, %r16, %r5, %r11;
+
+    ld.param.u64 %rd1, [src];
+    ld.param.u64 %rd2, [dst];
+    mul.wide.u32 %rd3, %r16, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f1, [%rd4];
+    mul.wide.u32 %rd5, %r10, 4;
+    add.u64 %rd6, %rd2, %rd5;
+    st.global.f32 [%rd6], %f1;
+sl_end:
+    ret;
+}
+
+.visible .entry copy_f32(
+    .param .u64 src,
+    .param .u64 dst,
+    .param .u32 n
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<8>;
+    .reg .b64 %rd<6>;
+    .reg .f32 %f<2>;
+
+    ld.param.u32 %r1, [n];
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.u32 %r5, %r2, %r3, %r4;
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra cp_end;
+
+    ld.param.u64 %rd1, [src];
+    ld.param.u64 %rd2, [dst];
+    mul.wide.u32 %rd3, %r5, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f1, [%rd4];
+    add.u64 %rd5, %rd2, %rd3;
+    st.global.f32 [%rd5], %f1;
+cp_end:
+    ret;
+}
+"#;
+
+
+/// out = [a | b] along the channel axis: (n, ca, hw) + (n, cb, hw) -> (n, ca+cb, hw).
+#[allow(clippy::too_many_arguments)]
+pub fn concat_ch_raw(
+    gpu: &Gpu,
+    a: CUdeviceptr,
+    ca: usize,
+    b: CUdeviceptr,
+    cb: usize,
+    out: CUdeviceptr,
+    n: usize,
+    hw: usize,
+) -> Result<(), String> {
+    let module = gpu.module(CONCAT_CH_PTX)?;
+    let func = module.function("concat_ch")?;
+    let mut pa = a;
+    let mut pb = b;
+    let mut po = out;
+    let mut pn: u32 = n as u32;
+    let mut pca: u32 = ca as u32;
+    let mut pcb: u32 = cb as u32;
+    let mut phw: u32 = hw as u32;
+    let mut params: [*mut c_void; 7] = [
+        &mut pa as *mut CUdeviceptr as *mut c_void,
+        &mut pb as *mut CUdeviceptr as *mut c_void,
+        &mut po as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pca as *mut u32 as *mut c_void,
+        &mut pcb as *mut u32 as *mut c_void,
+        &mut phw as *mut u32 as *mut c_void,
+    ];
+    launch_1d(&func, n * (ca + cb) * hw, &mut params)
+}
+
+/// dst = src[:, c_off .. c_off + c_sel, :].
+#[allow(clippy::too_many_arguments)]
+pub fn slice_ch_raw(
+    gpu: &Gpu,
+    src: CUdeviceptr,
+    dst: CUdeviceptr,
+    n: usize,
+    c_total: usize,
+    c_off: usize,
+    c_sel: usize,
+    hw: usize,
+) -> Result<(), String> {
+    let module = gpu.module(CONCAT_CH_PTX)?;
+    let func = module.function("slice_ch")?;
+    let mut ps = src;
+    let mut pd = dst;
+    let mut pn: u32 = n as u32;
+    let mut pct: u32 = c_total as u32;
+    let mut pco: u32 = c_off as u32;
+    let mut pcs: u32 = c_sel as u32;
+    let mut phw: u32 = hw as u32;
+    let mut params: [*mut c_void; 7] = [
+        &mut ps as *mut CUdeviceptr as *mut c_void,
+        &mut pd as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pct as *mut u32 as *mut c_void,
+        &mut pco as *mut u32 as *mut c_void,
+        &mut pcs as *mut u32 as *mut c_void,
+        &mut phw as *mut u32 as *mut c_void,
+    ];
+    launch_1d(&func, n * c_sel * hw, &mut params)
+}
+
+/// dst = src (device to device).
+pub fn copy_f32_raw(gpu: &Gpu, src: CUdeviceptr, dst: CUdeviceptr, len: usize) -> Result<(), String> {
+    let module = gpu.module(CONCAT_CH_PTX)?;
+    let func = module.function("copy_f32")?;
+    let mut ps = src;
+    let mut pd = dst;
+    let mut pn: u32 = len as u32;
+    let mut params: [*mut c_void; 3] = [
+        &mut ps as *mut CUdeviceptr as *mut c_void,
+        &mut pd as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+    ];
+    launch_1d(&func, len, &mut params)
+}
+
+/// Stride-2 3x3 conv forward between device buffers (output is h/2 x wd/2).
+#[allow(clippy::too_many_arguments)]
+pub fn conv3x3_s2_fwd_raw(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    w: CUdeviceptr,
+    b: CUdeviceptr,
+    y: CUdeviceptr,
+    n: usize,
+    cin: usize,
+    h: usize,
+    wd: usize,
+    cout: usize,
+) -> Result<(), String> {
+    let module = gpu.module(CONV3X3_S2_PTX)?;
+    let func = module.function("conv3x3_s2")?;
+    let mut px = x;
+    let mut pw = w;
+    let mut pb = b;
+    let mut py = y;
+    let mut pn: u32 = n as u32;
+    let mut pcin: u32 = cin as u32;
+    let mut ph: u32 = h as u32;
+    let mut pwd: u32 = wd as u32;
+    let mut pcout: u32 = cout as u32;
+    let mut params: [*mut c_void; 9] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut pw as *mut CUdeviceptr as *mut c_void,
+        &mut pb as *mut CUdeviceptr as *mut c_void,
+        &mut py as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pcin as *mut u32 as *mut c_void,
+        &mut ph as *mut u32 as *mut c_void,
+        &mut pwd as *mut u32 as *mut c_void,
+        &mut pcout as *mut u32 as *mut c_void,
+    ];
+    launch_1d(&func, n * cout * (h / 2) * (wd / 2), &mut params)
+}
+
+/// Stride-2 3x3 conv backward between device buffers (dx, dw, db written in place;
+/// dx must start at zero because the dx kernel scatters with atomics).
+#[allow(clippy::too_many_arguments)]
+pub fn conv3x3_s2_bwd_raw(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    w: CUdeviceptr,
+    dy: CUdeviceptr,
+    dx: CUdeviceptr,
+    dw: CUdeviceptr,
+    db: CUdeviceptr,
+    n: usize,
+    cin: usize,
+    h: usize,
+    wd: usize,
+    cout: usize,
+) -> Result<(), String> {
+    let hout = h / 2;
+    let wout = wd / 2;
+    let mut pn: u32 = n as u32;
+    let mut pcin: u32 = cin as u32;
+    let mut ph: u32 = h as u32;
+    let mut pwd: u32 = wd as u32;
+    let mut pcout: u32 = cout as u32;
+    let mut phout: u32 = hout as u32;
+    let mut pwout: u32 = wout as u32;
+
+    let m_dx = gpu.module(CONV3X3_S2_BWD_DX_PTX)?;
+    let f_dx = m_dx.function("conv3x3_s2_bwd_dx")?;
+    let mut p_dy = dy;
+    let mut p_w = w;
+    let mut p_dx = dx;
+    let mut params_dx: [*mut c_void; 8] = [
+        &mut p_dy as *mut CUdeviceptr as *mut c_void,
+        &mut p_w as *mut CUdeviceptr as *mut c_void,
+        &mut p_dx as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pcin as *mut u32 as *mut c_void,
+        &mut ph as *mut u32 as *mut c_void,
+        &mut pwd as *mut u32 as *mut c_void,
+        &mut pcout as *mut u32 as *mut c_void,
+    ];
+    launch_1d(&f_dx, n * cout * hout * wout, &mut params_dx)?;
+
+    let m_dw = gpu.module(CONV3X3_S2_BWD_W_PTX)?;
+    let f_dw = m_dw.function("conv3x3_s2_bwd_w")?;
+    let mut p_x = x;
+    let mut p_dw = dw;
+    let mut params_dw: [*mut c_void; 8] = [
+        &mut p_x as *mut CUdeviceptr as *mut c_void,
+        &mut p_dy as *mut CUdeviceptr as *mut c_void,
+        &mut p_dw as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pcin as *mut u32 as *mut c_void,
+        &mut ph as *mut u32 as *mut c_void,
+        &mut pwd as *mut u32 as *mut c_void,
+        &mut pcout as *mut u32 as *mut c_void,
+    ];
+    launch_1d(&f_dw, cout * cin * 9, &mut params_dw)?;
+
+    let m_db = gpu.module(CONV3X3_S2_BWD_B_PTX)?;
+    let f_db = m_db.function("conv3x3_s2_bwd_b")?;
+    let mut p_db = db;
+    let mut params_db: [*mut c_void; 6] = [
+        &mut p_dy as *mut CUdeviceptr as *mut c_void,
+        &mut p_db as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut phout as *mut u32 as *mut c_void,
+        &mut pwout as *mut u32 as *mut c_void,
+        &mut pcout as *mut u32 as *mut c_void,
+    ];
+    launch_1d(&f_db, cout, &mut params_db)
+}
+
+/// Nearest-neighbour 2x upsample between device buffers.
+pub fn upsample2x_fwd_raw(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    y: CUdeviceptr,
+    n: usize,
+    c: usize,
+    h: usize,
+    wd: usize,
+) -> Result<(), String> {
+    let module = gpu.module(UPSAMPLE2X_PTX)?;
+    let func = module.function("upsample2x")?;
+    let mut px = x;
+    let mut py = y;
+    let mut pn: u32 = n as u32;
+    let mut pc: u32 = c as u32;
+    let mut ph: u32 = h as u32;
+    let mut pwd: u32 = wd as u32;
+    let mut params: [*mut c_void; 6] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut py as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pc as *mut u32 as *mut c_void,
+        &mut ph as *mut u32 as *mut c_void,
+        &mut pwd as *mut u32 as *mut c_void,
+    ];
+    launch_1d(&func, n * c * 4 * h * wd, &mut params)
+}
+
+/// Upsample backward (2x2 block sum) between device buffers.
+pub fn upsample2x_bwd_raw(
+    gpu: &Gpu,
+    dy: CUdeviceptr,
+    dx: CUdeviceptr,
+    n: usize,
+    c: usize,
+    h: usize,
+    wd: usize,
+) -> Result<(), String> {
+    let module = gpu.module(UPSAMPLE2X_BWD_PTX)?;
+    let func = module.function("upsample2x_bwd")?;
+    let mut px = dy;
+    let mut pdx = dx;
+    let mut pn: u32 = n as u32;
+    let mut pc: u32 = c as u32;
+    let mut ph: u32 = h as u32;
+    let mut pwd: u32 = wd as u32;
+    let mut params: [*mut c_void; 6] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut pdx as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pc as *mut u32 as *mut c_void,
+        &mut ph as *mut u32 as *mut c_void,
+        &mut pwd as *mut u32 as *mut c_void,
+    ];
+    launch_1d(&func, n * c * h * wd, &mut params)
+}
