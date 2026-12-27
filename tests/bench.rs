@@ -127,6 +127,13 @@ fn bench_ops() {
         .unwrap();
     });
     println!("bench  conv3x3 nhwc fwd WINO 64ch 64x64 {ms:8.2} ms");
+    let ms = bench(3, || {
+        kernels::conv3_nhwc_fwd_wino_fused_raw(
+            &gpu, bx_nhwc.ptr(), bu_wino.ptr(), bb_wino.ptr(), by_wino.ptr(), n, h, wd, c, oc,
+        )
+        .unwrap();
+    });
+    println!("bench  conv3x3 nhwc fwd WINO-F 64ch 64x64 {ms:8.2} ms");
 
     let gamma = vec![1.0f32; c];
     let beta = vec![0.0f32; c];

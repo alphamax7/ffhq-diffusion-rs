@@ -379,9 +379,13 @@ cargo test --release -- --nocapture        # 11 tests
 - Winograd F(2x2, 3x3) forward is available for the stride-1 3x3 convs and is **opt-in**:
   set `FFHQ_WINO=1` in the environment (PowerShell: `$env:FFHQ_WINO = "1"` before the
   command; bash: `FFHQ_WINO=1 cargo run ...`). The trainer's startup line prints
-  `tc=... wino=true` when it is on. It transforms the input (B^T d B) and the weights
-  (G g G^T, cached in `WeightCache`), runs the point-wise products in one batched
-  `wino_gemm` launch (blockIdx.z = the transform point) and transforms back (A^T M A).
+  `tc=... wino=true` when it is on. The weights are transformed once (G g G^T, cached in
+  `WeightCache`), the input transform (B^T d B) is **fused into the GEMM's A-tile load**
+  (each transform point is a 4-term combination of the 4x4 patch, so V is never
+  materialised), all 16 point-wise products run in one `wino_gemm_fused` launch
+  (blockIdx.z = the transform point), and the output transform (A^T M A) runs as a small
+  kernel. The older two-pass variant (`wino_in` + `wino_gemm`) is still in the crate and
+  benched as `WINO` next to the fused `WINO-F` line.
   The backward is still the direct tc conv. The numerics differ slightly (tf32 inside a
   Winograd transform), so it is off by default and the parity tests run the direct path.
 - Weights are uploaded once per weight change (`WeightCache`, cleared after AdamW).

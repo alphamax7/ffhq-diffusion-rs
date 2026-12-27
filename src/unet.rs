@@ -724,7 +724,7 @@ fn conv3_fwd_dispatch(
 ) -> Result<(), String> {
     if tc && wino_enabled() && cin % 4 == 0 && cout % 4 == 0 {
         let u = wc.wt_wino(gpu, w, cin, cout)?;
-        return kernels::conv3_nhwc_fwd_wino_raw(gpu, x, u, b, y, n, h, wd, cin, cout);
+        return kernels::conv3_nhwc_fwd_wino_fused_raw(gpu, x, u, b, y, n, h, wd, cin, cout);
     }
     if tc {
         kernels::conv3_nhwc_fwd_tc_raw(gpu, x, wt, b, y, n, h, wd, cin, cout)
