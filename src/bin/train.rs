@@ -339,6 +339,9 @@ fn run() -> Result<(), String> {
     let t0 = Instant::now();
     let mut loss_acc = 0f64;
     let mut loss_n = 0usize;
+    // per-sample loss split by noise level, so the per-image t schedule can be checked
+    let mut t_bins = [0f64; 3];
+    let mut t_bin_n = [0usize; 3];
 
     while step < a.steps {
         let mut x0 = Vec::with_capacity(a.batch * per);
@@ -365,6 +368,18 @@ fn run() -> Result<(), String> {
         let n_el = pred.len() as f32;
         let loss: f32 =
             pred.iter().zip(&noise).map(|(p, q)| (p - q) * (p - q)).sum::<f32>() / n_el;
+        for s in 0..a.batch {
+            let lo = s * per;
+            let sl: f32 = pred[lo..lo + per]
+                .iter()
+                .zip(&noise[lo..lo + per])
+                .map(|(p, q)| (p - q) * (p - q))
+                .sum::<f32>()
+                / per as f32;
+            let b = (ts[s] * 3 / timesteps).min(2);
+            t_bins[b] += sl as f64;
+            t_bin_n[b] += 1;
+        }
         let d_pred: Vec<f32> =
             pred.iter().zip(&noise).map(|(p, q)| 2.0 * (p - q) / n_el).collect();
         let grads = unet::backward(&gpu, &model, &cache, &d_pred, a.tc, &mut wc)?.flatten();
@@ -424,11 +439,17 @@ fn run() -> Result<(), String> {
             let t_lo = *ts.iter().min().unwrap_or(&0);
             let t_hi = *ts.iter().max().unwrap_or(&0);
             println!(
-                "step {step:>6}  loss {:8.4}  {ms:7.1} ms/step  t={t_lo}..{t_hi} (per image)",
-                loss_acc / loss_n as f64
+                "step {step:>6}  loss {:8.4}  {ms:7.1} ms/step  t={t_lo}..{t_hi} (per image)  \
+                 by t: low {:7.3} | mid {:7.3} | high {:7.3}",
+                loss_acc / loss_n as f64,
+                t_bins[0] / t_bin_n[0].max(1) as f64,
+                t_bins[1] / t_bin_n[1].max(1) as f64,
+                t_bins[2] / t_bin_n[2].max(1) as f64,
             );
             loss_acc = 0.0;
             loss_n = 0;
+            t_bins = [0f64; 3];
+            t_bin_n = [0usize; 3];
         }
         if a.save_every > 0 && step % a.save_every == 0 {
             for i in 0..n_tensors {
