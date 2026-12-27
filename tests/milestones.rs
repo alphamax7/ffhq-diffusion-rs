@@ -896,7 +896,9 @@ fn nhwc_ops_match_nchw() {
     }
     assert_eq!(max_diff(&uy, &uy_ref), 0.0);
     let udx = kernels::upsample2x_bwd_nhwc(&gpu, &uy, un, uc, uh, uw).expect("upsample bwd");
-    assert_eq!(max_diff(&udx, &ux), 0.0);
+    // each input pixel feeds 4 outputs, so the backward sums 4 copies
+    let ux4: Vec<f32> = ux.iter().map(|v| v * 4.0).collect();
+    assert_eq!(max_diff(&udx, &ux4), 0.0);
 
     let (bn, bhw, bc, bheads) = (2usize, 6usize, 8usize, 2usize);
     let bx: Vec<f32> = (0..bn * bhw * bc).map(|i| i as f32 * 0.01).collect();

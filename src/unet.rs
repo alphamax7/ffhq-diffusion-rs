@@ -695,6 +695,7 @@ fn resblock_fwd_cache(
     tc: bool,
     wc: &mut WeightCache,
 ) -> Result<(Buffer, ResCache), String> {
+    let _ = tc;
     let hw = h * wd;
     let g_in = groups_for(rb.in_ch);
     let g_out = groups_for(rb.out_ch);
@@ -702,47 +703,47 @@ fn resblock_fwd_cache(
 
     let n1w = wc.ptr(gpu, &rb.norm1_w)?;
     let n1b = wc.ptr(gpu, &rb.norm1_b)?;
-    let c1w = wc.ptr(gpu, &rb.conv1_w)?;
+    let c1w = wc.wt_conv(gpu, &rb.conv1_w, rb.in_ch, rb.out_ch)?;
     let c1b = wc.ptr(gpu, &rb.conv1_b)?;
     let n2w = wc.ptr(gpu, &rb.norm2_w)?;
     let n2b = wc.ptr(gpu, &rb.norm2_b)?;
-    let c2w = wc.ptr(gpu, &rb.conv2_w)?;
+    let c2w = wc.wt_conv(gpu, &rb.conv2_w, rb.out_ch, rb.out_ch)?;
     let c2b = wc.ptr(gpu, &rb.conv2_b)?;
 
     let b = gpu.alloc(n * rb.in_ch * hw)?;
     let mean1 = gpu.alloc(n * g_in)?;
     let rstd1 = gpu.alloc(n * g_in)?;
-    kernels::gn_silu_fwd_raw(
+    kernels::gn_silu_nhwc_fwd_raw(
         gpu, x.ptr(), n1w, n1b, b.ptr(), mean1.ptr(), rstd1.ptr(),
-        n, rb.in_ch, h, wd, g_in, 1e-5,
+        rb.in_ch, hw, g_in, 1e-5, true, n,
     )?;
 
     let d = gpu.alloc(len_out)?;
-    kernels::conv3_fwd_raw(gpu, b.ptr(), c1w, c1b, d.ptr(), n, rb.in_ch, h, wd, rb.out_ch, tc)?;
+    kernels::conv3_nhwc_fwd_raw(gpu, b.ptr(), c1w, c1b, d.ptr(), n, h, wd, rb.in_ch, rb.out_ch)?;
 
     let t_silu: Vec<f32> = temb.iter().map(|v| silu_scalar(*v)).collect();
     let tp = linear_host(&t_silu, &rb.tp_w, &rb.tp_b, rb.out_ch, t_silu.len());
     let btp = Buffer::from_slice(gpu, &tp)?;
-    kernels::bias_add_raw(gpu, d.ptr(), btp.ptr(), n, rb.out_ch, hw)?;
+    kernels::bias_add_nhwc_raw(gpu, d.ptr(), btp.ptr(), len_out, rb.out_ch)?;
 
     let f = gpu.alloc(len_out)?;
     let mean2 = gpu.alloc(n * g_out)?;
     let rstd2 = gpu.alloc(n * g_out)?;
-    kernels::gn_silu_fwd_raw(
+    kernels::gn_silu_nhwc_fwd_raw(
         gpu, d.ptr(), n2w, n2b, f.ptr(), mean2.ptr(), rstd2.ptr(),
-        n, rb.out_ch, h, wd, g_out, 1e-5,
+        rb.out_ch, hw, g_out, 1e-5, true, n,
     )?;
 
     let y = gpu.alloc(len_out)?;
-    kernels::conv3_fwd_raw(gpu, f.ptr(), c2w, c2b, y.ptr(), n, rb.out_ch, h, wd, rb.out_ch, tc)?;
+    kernels::conv3_nhwc_fwd_raw(gpu, f.ptr(), c2w, c2b, y.ptr(), n, h, wd, rb.out_ch, rb.out_ch)?;
 
     if rb.skip_w.is_empty() {
         kernels::add_f32_raw(gpu, y.ptr(), x.ptr(), y.ptr(), len_out)?;
     } else {
-        let sw = wc.ptr(gpu, &rb.skip_w)?;
+        let sw = wc.wt_1x1(gpu, &rb.skip_w, rb.in_ch, rb.out_ch)?;
         let sb = wc.ptr(gpu, &rb.skip_b)?;
         let skip = gpu.alloc(len_out)?;
-        kernels::conv1x1_fwd_raw(gpu, x.ptr(), sw, sb, skip.ptr(), n, rb.in_ch, hw, rb.out_ch)?;
+        kernels::conv1x1_nhwc_fwd_raw(gpu, x.ptr(), sw, sb, skip.ptr(), n * hw, rb.in_ch, rb.out_ch)?;
         kernels::add_f32_raw(gpu, y.ptr(), skip.ptr(), y.ptr(), len_out)?;
     }
 
@@ -772,37 +773,41 @@ fn attn_fwd_cache(
     let nrm = gpu.alloc(len)?;
     let mean = gpu.alloc(n * g)?;
     let rstd = gpu.alloc(n * g)?;
-    kernels::gn_fwd_raw(gpu, x.ptr(), nw, nb, nrm.ptr(), mean.ptr(), rstd.ptr(), n, ch, h, wd, g, 1e-5)?;
+    kernels::gn_silu_nhwc_fwd_raw(
+        gpu, x.ptr(), nw, nb, nrm.ptr(), mean.ptr(), rstd.ptr(), ch, hw, g, 1e-5, false, n,
+    )?;
 
-    // qkv is one (3*ch, ch) weight; each third is a contiguous block, so offset the pointer.
-    let qkvw = wc.ptr(gpu, &aw.qkv_w)?;
-    let qkvb = wc.ptr(gpu, &aw.qkv_b)?;
-    let woff = (ch * ch * 4) as CUdeviceptr;
-    let boff = (ch * 4) as CUdeviceptr;
+    // qkv is one (3*ch, ch) weight; each third is a contiguous block of its own.
+    let qwt = wc.wt_1x1(gpu, &aw.qkv_w[0..ch * ch], ch, ch)?;
+    let kwt = wc.wt_1x1(gpu, &aw.qkv_w[ch * ch..2 * ch * ch], ch, ch)?;
+    let vwt = wc.wt_1x1(gpu, &aw.qkv_w[2 * ch * ch..3 * ch * ch], ch, ch)?;
+    let qb = wc.ptr(gpu, &aw.qkv_b[0..ch])?;
+    let kb = wc.ptr(gpu, &aw.qkv_b[ch..2 * ch])?;
+    let vb = wc.ptr(gpu, &aw.qkv_b[2 * ch..3 * ch])?;
     let q = gpu.alloc(len)?;
     let k = gpu.alloc(len)?;
     let v = gpu.alloc(len)?;
-    kernels::conv1x1_fwd_raw(gpu, nrm.ptr(), qkvw, qkvb, q.ptr(), n, ch, hw, ch)?;
-    kernels::conv1x1_fwd_raw(gpu, nrm.ptr(), qkvw + woff, qkvb + boff, k.ptr(), n, ch, hw, ch)?;
-    kernels::conv1x1_fwd_raw(gpu, nrm.ptr(), qkvw + 2 * woff, qkvb + 2 * boff, v.ptr(), n, ch, hw, ch)?;
+    kernels::conv1x1_nhwc_fwd_raw(gpu, nrm.ptr(), qwt, qb, q.ptr(), n * hw, ch, ch)?;
+    kernels::conv1x1_nhwc_fwd_raw(gpu, nrm.ptr(), kwt, kb, k.ptr(), n * hw, ch, ch)?;
+    kernels::conv1x1_nhwc_fwd_raw(gpu, nrm.ptr(), vwt, vb, v.ptr(), n * hw, ch, ch)?;
 
     let qt = gpu.alloc(len)?;
     let kt = gpu.alloc(len)?;
     let vt = gpu.alloc(len)?;
-    kernels::nchw_to_bhnd_raw(gpu, q.ptr(), qt.ptr(), n, ch, h, wd, heads)?;
-    kernels::nchw_to_bhnd_raw(gpu, k.ptr(), kt.ptr(), n, ch, h, wd, heads)?;
-    kernels::nchw_to_bhnd_raw(gpu, v.ptr(), vt.ptr(), n, ch, h, wd, heads)?;
+    kernels::nhwc_to_bhnd_raw(gpu, q.ptr(), qt.ptr(), len, ch, hw, heads, d)?;
+    kernels::nhwc_to_bhnd_raw(gpu, k.ptr(), kt.ptr(), len, ch, hw, heads, d)?;
+    kernels::nhwc_to_bhnd_raw(gpu, v.ptr(), vt.ptr(), len, ch, hw, heads, d)?;
 
     let att = gpu.alloc(len)?;
     kernels::attention_fwd_raw(gpu, qt.ptr(), kt.ptr(), vt.ptr(), att.ptr(), n * heads, hw, d)?;
 
     let o = gpu.alloc(len)?;
-    kernels::bhnd_to_nchw_raw(gpu, att.ptr(), o.ptr(), n, ch, h, wd, heads)?;
+    kernels::bhnd_to_nhwc_raw(gpu, att.ptr(), o.ptr(), len, ch, hw, heads, d)?;
 
-    let pw = wc.ptr(gpu, &aw.proj_w)?;
+    let pw = wc.wt_1x1(gpu, &aw.proj_w, ch, ch)?;
     let pb = wc.ptr(gpu, &aw.proj_b)?;
     let proj = gpu.alloc(len)?;
-    kernels::conv1x1_fwd_raw(gpu, o.ptr(), pw, pb, proj.ptr(), n, ch, hw, ch)?;
+    kernels::conv1x1_nhwc_fwd_raw(gpu, o.ptr(), pw, pb, proj.ptr(), n * hw, ch, ch)?;
     kernels::add_f32_raw(gpu, proj.ptr(), x.ptr(), proj.ptr(), len)?;
 
     Ok((proj, AttnCache { x, nrm, o, qt, kt, vt, mean, rstd }))
@@ -831,18 +836,20 @@ pub fn forward_with_cache(
     tc: bool,
     wc: &mut WeightCache,
 ) -> Result<(Vec<f32>, UnetCache), String> {
+    let _ = tc;
     let cfg = &m.cfg;
     let h0 = cfg.image_size;
     let n = x.len() / (cfg.in_ch * h0 * h0);
     let nl = cfg.n_levels();
     let (temb, emb, y1, z1) = time_embedding_cache(m, t);
 
-    // upload the input once; everything after this stays on the device
-    let bx = Buffer::from_slice(gpu, x)?;
-    let iw = wc.ptr(gpu, &m.init_w)?;
+    // the network runs channels-last: convert the NCHW input on the host, upload once
+    let x_nhwc = kernels::nchw_to_nhwc(x, n, cfg.in_ch, h0, h0);
+    let bx = Buffer::from_slice(gpu, &x_nhwc)?;
+    let iw = wc.wt_conv(gpu, &m.init_w, cfg.in_ch, cfg.base_channels)?;
     let ib = wc.ptr(gpu, &m.init_b)?;
     let mut h = gpu.alloc(n * cfg.base_channels * h0 * h0)?;
-    kernels::conv3_fwd_raw(gpu, bx.ptr(), iw, ib, h.ptr(), n, cfg.in_ch, h0, h0, cfg.base_channels, tc)?;
+    kernels::conv3_nhwc_fwd_raw(gpu, bx.ptr(), iw, ib, h.ptr(), n, h0, h0, cfg.in_ch, cfg.base_channels)?;
     dbg_check("init conv", &h);
 
     let mut skips: Vec<Buffer> = Vec::new();
@@ -873,10 +880,10 @@ pub fn forward_with_cache(
         skips.push(sk);
         if let Some((w, b)) = &m.down_conv[level] {
             let c = cfg.level_ch(level);
-            let wq = wc.ptr(gpu, w)?;
+            let wq = wc.wt_conv(gpu, w, c, c)?;
             let bq = wc.ptr(gpu, b)?;
             let y = gpu.alloc(n * c * (res / 2) * (res / 2))?;
-            kernels::conv3x3_s2_fwd_raw(gpu, h.ptr(), wq, bq, y.ptr(), n, c, res, res, c)?;
+            kernels::conv3x3_s2_nhwc_fwd_raw(gpu, h.ptr(), wq, bq, y.ptr(), n, res, res, c, c)?;
             dbg_check("down conv", &y);
             h = y;
             res /= 2;
@@ -900,7 +907,10 @@ pub fn forward_with_cache(
         let skip_i = nl - 1 - idx;
         let skip_ch = cfg.level_ch(level);
         let cat = gpu.alloc(n * (cur_ch + skip_ch) * res * res)?;
-        kernels::concat_ch_raw(gpu, h.ptr(), cur_ch, skips[skip_i].ptr(), skip_ch, cat.ptr(), n, res * res)?;
+        kernels::concat_ch_nhwc_raw(
+            gpu, h.ptr(), skips[skip_i].ptr(), cat.ptr(),
+            n * res * res * (cur_ch + skip_ch), cur_ch, cur_ch + skip_ch,
+        )?;
         dbg_check("concat", &cat);
         h = cat;
         cur_ch += skip_ch;
@@ -925,13 +935,15 @@ pub fn forward_with_cache(
         up_cache.push(bc);
         if let Some((w, b)) = &m.up_conv[idx] {
             let up = gpu.alloc(n * cur_ch * (res * 2) * (res * 2))?;
-            kernels::upsample2x_fwd_raw(gpu, h.ptr(), up.ptr(), n, cur_ch, res, res)?;
+            kernels::upsample2x_nhwc_fwd_raw(
+                gpu, h.ptr(), up.ptr(), n * 4 * res * res * cur_ch, cur_ch, res, res,
+            )?;
             dbg_check("upsample", &up);
             res *= 2;
-            let wq = wc.ptr(gpu, w)?;
+            let wq = wc.wt_conv(gpu, w, cur_ch, cur_ch)?;
             let bq = wc.ptr(gpu, b)?;
             let y = gpu.alloc(n * cur_ch * res * res)?;
-            kernels::conv3_fwd_raw(gpu, up.ptr(), wq, bq, y.ptr(), n, cur_ch, res, res, cur_ch, tc)?;
+            kernels::conv3_nhwc_fwd_raw(gpu, up.ptr(), wq, bq, y.ptr(), n, res, res, cur_ch, cur_ch)?;
             dbg_check("up conv", &y);
             up_conv_in.push(Some(up));
             h = y;
@@ -947,16 +959,16 @@ pub fn forward_with_cache(
     let rstd = gpu.alloc(n * g_fin)?;
     let fnw = wc.ptr(gpu, &m.final_norm_w)?;
     let fnb = wc.ptr(gpu, &m.final_norm_b)?;
-    kernels::gn_silu_fwd_raw(
+    kernels::gn_silu_nhwc_fwd_raw(
         gpu, final_in.ptr(), fnw, fnb, h_silu.ptr(), meanf.ptr(), rstd.ptr(),
-        n, cur_ch, res, res, g_fin, 1e-5,
+        cur_ch, res * res, g_fin, 1e-5, true, n,
     )?;
     dbg_check("final gn_silu", &h_silu);
-    let fw = wc.ptr(gpu, &m.final_w)?;
+    let fw = wc.wt_conv(gpu, &m.final_w, cur_ch, cfg.out_ch)?;
     let fb = wc.ptr(gpu, &m.final_b)?;
     let out_buf = gpu.alloc(n * cfg.out_ch * res * res)?;
-    kernels::conv3_fwd_raw(gpu, h_silu.ptr(), fw, fb, out_buf.ptr(), n, cur_ch, res, res, cfg.out_ch, tc)?;
-    let out = out_buf.to_vec()?;
+    kernels::conv3_nhwc_fwd_raw(gpu, h_silu.ptr(), fw, fb, out_buf.ptr(), n, res, res, cur_ch, cfg.out_ch)?;
+    let out = kernels::nhwc_to_nchw(&out_buf.to_vec()?, n, cfg.out_ch, res, res);
 
     let cache = UnetCache {
         emb,
@@ -988,6 +1000,7 @@ fn resblock_backward(
     tc: bool,
     wc: &mut WeightCache,
 ) -> Result<(Buffer, ResGrads, Vec<f32>), String> {
+    let _ = tc;
     let hw = h * wd;
     let td = t_silu.len();
     let g_in = groups_for(rb.in_ch);
@@ -1006,21 +1019,21 @@ fn resblock_backward(
     // the tc conv backward accumulates dW with add_f32, so it starts at zero
     let g_c2w = Buffer::zeros(gpu, rb.conv2_w.len())?;
     let g_c2b = gpu.alloc(rb.out_ch)?;
-    kernels::conv3_bwd_raw(
+    kernels::conv3_nhwc_bwd_raw(
         gpu, c.f.ptr(), c2w, dout.ptr(), d_f.ptr(), g_c2w.ptr(), g_c2b.ptr(),
-        n, rb.out_ch, h, wd, rb.out_ch, tc,
+        n, h, wd, rb.out_ch, rb.out_ch,
     )?;
 
     let d_d = gpu.alloc(len_out)?;
     let g_n2w = gpu.alloc(rb.out_ch)?;
     let g_n2b = gpu.alloc(rb.out_ch)?;
-    kernels::gn_silu_bwd_raw(
-        gpu, d_f.ptr(), c.d.ptr(), n2w, n2b, c.mean2.ptr(), c.rstd2.ptr(),
-        d_d.ptr(), g_n2w.ptr(), g_n2b.ptr(), n, rb.out_ch, h, wd, g_out,
+    kernels::gn_silu_nhwc_bwd_raw(
+        gpu, d_f.ptr(), c.d.ptr(), n2w, c.mean2.ptr(), c.rstd2.ptr(),
+        d_d.ptr(), g_n2w.ptr(), g_n2b.ptr(), n2b, rb.out_ch, hw, g_out, true, n,
     )?;
 
     let d_tp_buf = gpu.alloc(rb.out_ch)?;
-    kernels::sum_ch_raw(gpu, d_d.ptr(), d_tp_buf.ptr(), n, rb.out_ch, hw)?;
+    kernels::conv3_nhwc_db_raw(gpu, d_d.ptr(), d_tp_buf.ptr(), n * hw, rb.out_ch)?;
     let d_tp = d_tp_buf.to_vec()?;
 
     let mut g_tpw = vec![0f32; rb.out_ch * td];
@@ -1040,17 +1053,17 @@ fn resblock_backward(
     let d_b = gpu.alloc(len_in)?;
     let g_c1w = Buffer::zeros(gpu, rb.conv1_w.len())?;
     let g_c1b = gpu.alloc(rb.out_ch)?;
-    kernels::conv3_bwd_raw(
+    kernels::conv3_nhwc_bwd_raw(
         gpu, c.b.ptr(), c1w, d_d.ptr(), d_b.ptr(), g_c1w.ptr(), g_c1b.ptr(),
-        n, rb.in_ch, h, wd, rb.out_ch, tc,
+        n, h, wd, rb.in_ch, rb.out_ch,
     )?;
 
     let d_xn = gpu.alloc(len_in)?;
     let g_n1w = gpu.alloc(rb.in_ch)?;
     let g_n1b = gpu.alloc(rb.in_ch)?;
-    kernels::gn_silu_bwd_raw(
-        gpu, d_b.ptr(), c.x.ptr(), n1w, n1b, c.mean1.ptr(), c.rstd1.ptr(),
-        d_xn.ptr(), g_n1w.ptr(), g_n1b.ptr(), n, rb.in_ch, h, wd, g_in,
+    kernels::gn_silu_nhwc_bwd_raw(
+        gpu, d_b.ptr(), c.x.ptr(), n1w, c.mean1.ptr(), c.rstd1.ptr(),
+        d_xn.ptr(), g_n1w.ptr(), g_n1b.ptr(), n1b, rb.in_ch, hw, g_in, true, n,
     )?;
 
     let mut g_sw: Vec<f32> = Vec::new();
@@ -1062,9 +1075,9 @@ fn resblock_backward(
         let d_xs = gpu.alloc(len_in)?;
         let gsw = gpu.alloc(rb.skip_w.len())?;
         let gsb = gpu.alloc(rb.out_ch)?;
-        kernels::conv1x1_bwd_raw(
+        kernels::conv1x1_nhwc_bwd_raw(
             gpu, c.x.ptr(), sw, dout.ptr(), d_xs.ptr(), gsw.ptr(), gsb.ptr(),
-            n, rb.in_ch, hw, rb.out_ch,
+            n * hw, rb.in_ch, rb.out_ch,
         )?;
         kernels::add_f32_raw(gpu, d_xn.ptr(), d_xs.ptr(), d_xn.ptr(), len_in)?;
         g_sw = gsw.to_vec()?;
@@ -1110,10 +1123,10 @@ fn attn_backward(
     let d_o = gpu.alloc(len)?;
     let g_pw = gpu.alloc(aw.proj_w.len())?;
     let g_pb = gpu.alloc(ch)?;
-    kernels::conv1x1_bwd_raw(gpu, c.o.ptr(), pw, dout.ptr(), d_o.ptr(), g_pw.ptr(), g_pb.ptr(), n, ch, hw, ch)?;
+    kernels::conv1x1_nhwc_bwd_raw(gpu, c.o.ptr(), pw, dout.ptr(), d_o.ptr(), g_pw.ptr(), g_pb.ptr(), n * hw, ch, ch)?;
 
     let d_att = gpu.alloc(len)?;
-    kernels::nchw_to_bhnd_raw(gpu, d_o.ptr(), d_att.ptr(), n, ch, h, wd, heads)?;
+    kernels::nhwc_to_bhnd_raw(gpu, d_o.ptr(), d_att.ptr(), len, ch, hw, heads, d)?;
 
     let d_qt = Buffer::zeros(gpu, len)?;
     let d_kt = Buffer::zeros(gpu, len)?;
@@ -1126,9 +1139,9 @@ fn attn_backward(
     let d_q = gpu.alloc(len)?;
     let d_k = gpu.alloc(len)?;
     let d_v = gpu.alloc(len)?;
-    kernels::bhnd_to_nchw_raw(gpu, d_qt.ptr(), d_q.ptr(), n, ch, h, wd, heads)?;
-    kernels::bhnd_to_nchw_raw(gpu, d_kt.ptr(), d_k.ptr(), n, ch, h, wd, heads)?;
-    kernels::bhnd_to_nchw_raw(gpu, d_vt.ptr(), d_v.ptr(), n, ch, h, wd, heads)?;
+    kernels::bhnd_to_nhwc_raw(gpu, d_qt.ptr(), d_q.ptr(), len, ch, hw, heads, d)?;
+    kernels::bhnd_to_nhwc_raw(gpu, d_kt.ptr(), d_k.ptr(), len, ch, hw, heads, d)?;
+    kernels::bhnd_to_nhwc_raw(gpu, d_vt.ptr(), d_v.ptr(), len, ch, hw, heads, d)?;
 
     let qkvw = wc.ptr(gpu, &aw.qkv_w)?;
     let woff = (ch * ch * 4) as CUdeviceptr;
@@ -1138,25 +1151,26 @@ fn attn_backward(
     let d_n = gpu.alloc(len)?;
     let d_tmp = gpu.alloc(len)?;
 
-    kernels::conv1x1_bwd_raw(gpu, c.nrm.ptr(), qkvw, d_q.ptr(), d_n.ptr(), g_qkvw.ptr(), g_qkvb.ptr(), n, ch, hw, ch)?;
-    kernels::conv1x1_bwd_raw(
+    kernels::conv1x1_nhwc_bwd_raw(gpu, c.nrm.ptr(), qkvw, d_q.ptr(), d_n.ptr(), g_qkvw.ptr(), g_qkvb.ptr(), n * hw, ch, ch)?;
+    kernels::conv1x1_nhwc_bwd_raw(
         gpu, c.nrm.ptr(), qkvw + woff, d_k.ptr(), d_tmp.ptr(),
-        g_qkvw.ptr() + woff, g_qkvb.ptr() + boff, n, ch, hw, ch,
+        g_qkvw.ptr() + woff, g_qkvb.ptr() + boff, n * hw, ch, ch,
     )?;
     kernels::add_f32_raw(gpu, d_n.ptr(), d_tmp.ptr(), d_n.ptr(), len)?;
-    kernels::conv1x1_bwd_raw(
+    kernels::conv1x1_nhwc_bwd_raw(
         gpu, c.nrm.ptr(), qkvw + 2 * woff, d_v.ptr(), d_tmp.ptr(),
-        g_qkvw.ptr() + 2 * woff, g_qkvb.ptr() + 2 * boff, n, ch, hw, ch,
+        g_qkvw.ptr() + 2 * woff, g_qkvb.ptr() + 2 * boff, n * hw, ch, ch,
     )?;
     kernels::add_f32_raw(gpu, d_n.ptr(), d_tmp.ptr(), d_n.ptr(), len)?;
 
     let nw = wc.ptr(gpu, &aw.norm_w)?;
+    let nb = wc.ptr(gpu, &aw.norm_b)?;
     let d_xn = gpu.alloc(len)?;
     let g_nw = gpu.alloc(ch)?;
     let g_nb = gpu.alloc(ch)?;
-    kernels::gn_bwd_raw(
+    kernels::gn_silu_nhwc_bwd_raw(
         gpu, d_n.ptr(), c.x.ptr(), nw, c.mean.ptr(), c.rstd.ptr(),
-        d_xn.ptr(), g_nw.ptr(), g_nb.ptr(), n, ch, h, wd, g,
+        d_xn.ptr(), g_nw.ptr(), g_nb.ptr(), nb, ch, hw, g, false, n,
     )?;
     kernels::add_f32_raw(gpu, d_xn.ptr(), dout.ptr(), d_xn.ptr(), len)?;
 
@@ -1186,6 +1200,7 @@ pub fn backward(
     tc: bool,
     wc: &mut WeightCache,
 ) -> Result<UnetGrads, String> {
+    let _ = tc;
     let cfg = &m.cfg;
     let h0 = cfg.image_size;
     let n = cache.x_in.len / (cfg.in_ch * h0 * h0);
@@ -1195,7 +1210,8 @@ pub fn backward(
 
     let base_ch = cfg.level_ch(0);
     let g_base = groups_for(base_ch);
-    let bdout = Buffer::from_slice(gpu, d_out)?;
+    let d_out_nhwc = kernels::nchw_to_nhwc(d_out, n, cfg.out_ch, h0, h0);
+    let bdout = Buffer::from_slice(gpu, &d_out_nhwc)?;
 
     // final: conv <- gn_silu <- h
     let h_silu = gpu.alloc(n * base_ch * h0 * h0)?;
@@ -1203,9 +1219,9 @@ pub fn backward(
     let rstd_f = gpu.alloc(n * g_base)?;
     let fnw = wc.ptr(gpu, &m.final_norm_w)?;
     let fnb = wc.ptr(gpu, &m.final_norm_b)?;
-    kernels::gn_silu_fwd_raw(
+    kernels::gn_silu_nhwc_fwd_raw(
         gpu, cache.final_in.ptr(), fnw, fnb, h_silu.ptr(), mean_f.ptr(), rstd_f.ptr(),
-        n, base_ch, h0, h0, g_base, 1e-5,
+        base_ch, h0 * h0, g_base, 1e-5, true, n,
     )?;
 
     let d_fgn = gpu.alloc(n * base_ch * h0 * h0)?;
@@ -1214,17 +1230,17 @@ pub fn backward(
     let g_fb = gpu.alloc(cfg.out_ch)?;
     dbg_check("final gn_silu", &h_silu);
     let fw = wc.ptr(gpu, &m.final_w)?;
-    kernels::conv3_bwd_raw(
+    kernels::conv3_nhwc_bwd_raw(
         gpu, h_silu.ptr(), fw, bdout.ptr(), d_fgn.ptr(), g_fw.ptr(), g_fb.ptr(),
-        n, base_ch, h0, h0, cfg.out_ch, tc,
+        n, h0, h0, base_ch, cfg.out_ch,
     )?;
 
     let mut d_h = gpu.alloc(n * base_ch * h0 * h0)?;
     let g_fnw = gpu.alloc(base_ch)?;
     let g_fnb = gpu.alloc(base_ch)?;
-    kernels::gn_silu_bwd_raw(
-        gpu, d_fgn.ptr(), cache.final_in.ptr(), fnw, fnb, mean_f.ptr(), rstd_f.ptr(),
-        d_h.ptr(), g_fnw.ptr(), g_fnb.ptr(), n, base_ch, h0, h0, g_base,
+    kernels::gn_silu_nhwc_bwd_raw(
+        gpu, d_fgn.ptr(), cache.final_in.ptr(), fnw, mean_f.ptr(), rstd_f.ptr(),
+        d_h.ptr(), g_fnw.ptr(), g_fnb.ptr(), fnb, base_ch, h0 * h0, g_base, true, n,
     )?;
 
     let mut up_grads: Vec<Vec<BlockGrads>> = Vec::new();
@@ -1243,13 +1259,15 @@ pub fn backward(
             let d_hup = gpu.alloc(n * skip_ch * r2 * r2)?;
             let g_w = Buffer::zeros(gpu, w.len())?;
             let g_b = gpu.alloc(skip_ch)?;
-            kernels::conv3_bwd_raw(
+            kernels::conv3_nhwc_bwd_raw(
                 gpu, h_up.ptr(), wq, d_h.ptr(), d_hup.ptr(), g_w.ptr(), g_b.ptr(),
-                n, skip_ch, r2, r2, skip_ch, tc,
+                n, r2, r2, skip_ch, skip_ch,
             )?;
             up_conv_grads.push(Some((g_w.to_vec()?, g_b.to_vec()?)));
             let d_ups = gpu.alloc(n * skip_ch * r * r)?;
-            kernels::upsample2x_bwd_raw(gpu, d_hup.ptr(), d_ups.ptr(), n, skip_ch, r, r)?;
+            kernels::upsample2x_nhwc_bwd_raw(
+                gpu, d_hup.ptr(), d_ups.ptr(), n * r * r * skip_ch, skip_ch, r, r,
+            )?;
             d_h = d_ups;
         } else {
             up_conv_grads.push(None);
@@ -1282,8 +1300,8 @@ pub fn backward(
         let total = ch_prev + skip_ch;
         let d_prev = gpu.alloc(n * ch_prev * hw)?;
         let d_skip = gpu.alloc(n * skip_ch * hw)?;
-        kernels::slice_ch_raw(gpu, d.ptr(), d_prev.ptr(), n, total, 0, ch_prev, hw)?;
-        kernels::slice_ch_raw(gpu, d.ptr(), d_skip.ptr(), n, total, ch_prev, skip_ch, hw)?;
+        kernels::slice_ch_nhwc_raw(gpu, d.ptr(), d_prev.ptr(), n * hw * ch_prev, total, 0, ch_prev)?;
+        kernels::slice_ch_nhwc_raw(gpu, d.ptr(), d_skip.ptr(), n * hw * skip_ch, total, ch_prev, skip_ch)?;
         d_skips.push(d_skip);
         d_h = d_prev;
     }
@@ -1344,9 +1362,9 @@ pub fn backward(
             let d_prev = Buffer::zeros(gpu, n * chprev * rprev * rprev)?;
             let g_w = Buffer::zeros(gpu, w.len())?;
             let g_b = Buffer::zeros(gpu, chprev)?;
-            kernels::conv3x3_s2_bwd_raw(
+            kernels::conv3x3_s2_nhwc_bwd_raw(
                 gpu, x_in.ptr(), wq, d_cur.ptr(), d_prev.ptr(), g_w.ptr(), g_b.ptr(),
-                n, chprev, rprev, rprev, chprev,
+                n, rprev, rprev, chprev, chprev,
             )?;
             down_conv_grads[level - 1] = Some((g_w.to_vec()?, g_b.to_vec()?));
             d_cur = d_prev;
@@ -1358,9 +1376,9 @@ pub fn backward(
     let g_iw = Buffer::zeros(gpu, m.init_w.len())?;
     let g_ib = gpu.alloc(cfg.base_channels)?;
     let iw = wc.ptr(gpu, &m.init_w)?;
-    kernels::conv3_bwd_raw(
+    kernels::conv3_nhwc_bwd_raw(
         gpu, cache.x_in.ptr(), iw, d_cur.ptr(), d_x.ptr(), g_iw.ptr(), g_ib.ptr(),
-        n, cfg.in_ch, h0, h0, cfg.base_channels, tc,
+        n, h0, h0, cfg.in_ch, cfg.base_channels,
     )?;
     let _ = d_x;
 
@@ -1732,12 +1750,13 @@ pub fn set_weights(m: &mut Unet, tensors: &[Vec<f32>]) -> Result<(), String> {
 /// while the cache is alive; call `clear()` when the weights change.
 pub struct WeightCache {
     map: HashMap<(usize, usize), CUdeviceptr>,
+    map_t: HashMap<(usize, usize), CUdeviceptr>,
     keep: Vec<Buffer>,
 }
 
 impl WeightCache {
     pub fn new() -> WeightCache {
-        WeightCache { map: HashMap::new(), keep: Vec::new() }
+        WeightCache { map: HashMap::new(), map_t: HashMap::new(), keep: Vec::new() }
     }
 
     /// Upload `s` on first sight, then return its device pointer.
@@ -1753,9 +1772,38 @@ impl WeightCache {
         Ok(p)
     }
 
+    /// Upload the 3x3 conv weight transposed to (9*cin, cout) for the NHWC forward.
+    pub fn wt_conv(&mut self, gpu: &Gpu, w: &[f32], cin: usize, cout: usize) -> Result<CUdeviceptr, String> {
+        let key = (w.as_ptr() as usize, w.len());
+        if let Some(p) = self.map_t.get(&key) {
+            return Ok(*p);
+        }
+        let t = kernels::transpose_conv_weight(w, cin, cout);
+        let b = Buffer::from_slice(gpu, &t)?;
+        let p = b.ptr();
+        self.keep.push(b);
+        self.map_t.insert(key, p);
+        Ok(p)
+    }
+
+    /// Upload a 1x1 conv weight transposed to (cin, cout) for the NHWC forward.
+    pub fn wt_1x1(&mut self, gpu: &Gpu, w: &[f32], cin: usize, cout: usize) -> Result<CUdeviceptr, String> {
+        let key = (w.as_ptr() as usize, w.len());
+        if let Some(p) = self.map_t.get(&key) {
+            return Ok(*p);
+        }
+        let t = kernels::transpose_conv1x1_weight(w, cin, cout);
+        let b = Buffer::from_slice(gpu, &t)?;
+        let p = b.ptr();
+        self.keep.push(b);
+        self.map_t.insert(key, p);
+        Ok(p)
+    }
+
     /// Forget every cached upload (after the host weights changed).
     pub fn clear(&mut self) {
         self.map.clear();
+        self.map_t.clear();
         self.keep.clear();
     }
 }

@@ -11855,3 +11855,64 @@ pub fn conv3x3_s2_nhwc_dw(
     conv3x3_s2_nhwc_dw_raw(gpu, bx.ptr(), bdy.ptr(), bdw.ptr(), n, h, wd, cin, cout)?;
     bdw.to_vec()
 }
+
+/// 3x3 conv backward on channels-last tensors: dX, dW (model layout) and dB in one call.
+#[allow(clippy::too_many_arguments)]
+pub fn conv3_nhwc_bwd_raw(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    w: CUdeviceptr,
+    dy: CUdeviceptr,
+    dx: CUdeviceptr,
+    dw: CUdeviceptr,
+    db: CUdeviceptr,
+    n: usize,
+    h: usize,
+    wd: usize,
+    cin: usize,
+    cout: usize,
+) -> Result<(), String> {
+    conv3_nhwc_dx_raw(gpu, dy, w, dx, n, h, wd, cin, cout)?;
+    conv3_nhwc_dw_raw(gpu, x, dy, dw, n, h, wd, cin, cout)?;
+    conv3_nhwc_db_raw(gpu, dy, db, n * h * wd, cout)
+}
+
+/// 1x1 conv backward on channels-last tensors: dX, dW (model layout) and dB in one call.
+#[allow(clippy::too_many_arguments)]
+pub fn conv1x1_nhwc_bwd_raw(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    w: CUdeviceptr,
+    dy: CUdeviceptr,
+    dx: CUdeviceptr,
+    dw: CUdeviceptr,
+    db: CUdeviceptr,
+    p: usize,
+    cin: usize,
+    cout: usize,
+) -> Result<(), String> {
+    conv1x1_nhwc_dx_raw(gpu, dy, w, dx, p, cin, cout)?;
+    conv1x1_nhwc_dw_raw(gpu, x, dy, dw, p, cin, cout)?;
+    conv3_nhwc_db_raw(gpu, dy, db, p, cout)
+}
+
+/// Stride-2 3x3 conv backward on channels-last tensors: dX, dW (model layout) and dB.
+#[allow(clippy::too_many_arguments)]
+pub fn conv3x3_s2_nhwc_bwd_raw(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    w: CUdeviceptr,
+    dy: CUdeviceptr,
+    dx: CUdeviceptr,
+    dw: CUdeviceptr,
+    db: CUdeviceptr,
+    n: usize,
+    h: usize,
+    wd: usize,
+    cin: usize,
+    cout: usize,
+) -> Result<(), String> {
+    conv3x3_s2_nhwc_dx_raw(gpu, dy, w, dx, n, h, wd, cin, cout)?;
+    conv3x3_s2_nhwc_dw_raw(gpu, x, dy, dw, n, h, wd, cin, cout)?;
+    conv3_nhwc_db_raw(gpu, dy, db, n * (h / 2) * (wd / 2), cout)
+}
