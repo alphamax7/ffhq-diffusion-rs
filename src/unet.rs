@@ -732,6 +732,48 @@ fn conv3_bwd_dispatch(
     }
 }
 
+/// 1x1 conv forward: fp32 implicit GEMM or tf32 tensor cores (a plain GEMM over pixels).
+#[allow(clippy::too_many_arguments)]
+fn conv1x1_fwd_dispatch(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    wt: CUdeviceptr,
+    b: CUdeviceptr,
+    y: CUdeviceptr,
+    p: usize,
+    cin: usize,
+    cout: usize,
+    tc: bool,
+) -> Result<(), String> {
+    if tc {
+        kernels::conv1x1_nhwc_fwd_tc_raw(gpu, x, wt, b, y, p, cin, cout)
+    } else {
+        kernels::conv1x1_nhwc_fwd_raw(gpu, x, wt, b, y, p, cin, cout)
+    }
+}
+
+/// 1x1 conv backward: fp32 implicit GEMM or tf32 tensor cores.
+#[allow(clippy::too_many_arguments)]
+fn conv1x1_bwd_dispatch(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    w: CUdeviceptr,
+    dy: CUdeviceptr,
+    dx: CUdeviceptr,
+    dw: CUdeviceptr,
+    db: CUdeviceptr,
+    p: usize,
+    cin: usize,
+    cout: usize,
+    tc: bool,
+) -> Result<(), String> {
+    if tc {
+        kernels::conv1x1_nhwc_bwd_tc_raw(gpu, x, w, dy, dx, dw, db, p, cin, cout)
+    } else {
+        kernels::conv1x1_nhwc_bwd_raw(gpu, x, w, dy, dx, dw, db, p, cin, cout)
+    }
+}
+
 fn resblock_fwd_cache(
     gpu: &Gpu,
     rb: &ResBlockW,
@@ -791,7 +833,7 @@ fn resblock_fwd_cache(
         let sw = wc.wt_1x1(gpu, &rb.skip_w, rb.in_ch, rb.out_ch)?;
         let sb = wc.ptr(gpu, &rb.skip_b)?;
         let skip = gpu.alloc(len_out)?;
-        kernels::conv1x1_nhwc_fwd_raw(gpu, x.ptr(), sw, sb, skip.ptr(), n * hw, rb.in_ch, rb.out_ch)?;
+        conv1x1_fwd_dispatch(gpu, x.ptr(), sw, sb, skip.ptr(), n * hw, rb.in_ch, rb.out_ch, tc)?;
         kernels::add_f32_raw(gpu, y.ptr(), skip.ptr(), y.ptr(), len_out)?;
     }
 
@@ -806,6 +848,7 @@ fn attn_fwd_cache(
     h: usize,
     wd: usize,
     max_heads: usize,
+    tc: bool,
     wc: &mut WeightCache,
 ) -> Result<(Buffer, AttnCache), String> {
     let ch = aw.ch;
@@ -835,9 +878,9 @@ fn attn_fwd_cache(
     let q = gpu.alloc(len)?;
     let k = gpu.alloc(len)?;
     let v = gpu.alloc(len)?;
-    kernels::conv1x1_nhwc_fwd_raw(gpu, nrm.ptr(), qwt, qb, q.ptr(), n * hw, ch, ch)?;
-    kernels::conv1x1_nhwc_fwd_raw(gpu, nrm.ptr(), kwt, kb, k.ptr(), n * hw, ch, ch)?;
-    kernels::conv1x1_nhwc_fwd_raw(gpu, nrm.ptr(), vwt, vb, v.ptr(), n * hw, ch, ch)?;
+    conv1x1_fwd_dispatch(gpu, nrm.ptr(), qwt, qb, q.ptr(), n * hw, ch, ch, tc)?;
+    conv1x1_fwd_dispatch(gpu, nrm.ptr(), kwt, kb, k.ptr(), n * hw, ch, ch, tc)?;
+    conv1x1_fwd_dispatch(gpu, nrm.ptr(), vwt, vb, v.ptr(), n * hw, ch, ch, tc)?;
 
     let qt = gpu.alloc(len)?;
     let kt = gpu.alloc(len)?;
@@ -855,7 +898,7 @@ fn attn_fwd_cache(
     let pw = wc.wt_1x1(gpu, &aw.proj_w, ch, ch)?;
     let pb = wc.ptr(gpu, &aw.proj_b)?;
     let proj = gpu.alloc(len)?;
-    kernels::conv1x1_nhwc_fwd_raw(gpu, o.ptr(), pw, pb, proj.ptr(), n * hw, ch, ch)?;
+    conv1x1_fwd_dispatch(gpu, o.ptr(), pw, pb, proj.ptr(), n * hw, ch, ch, tc)?;
     kernels::add_f32_raw(gpu, proj.ptr(), x.ptr(), proj.ptr(), len)?;
 
     Ok((proj, AttnCache { x, nrm, o, qt, kt, vt, mean, rstd }))
@@ -914,7 +957,7 @@ pub fn forward_with_cache(
                     bc.push(BlockCache::Res(c));
                 }
                 Block::Attn(aw) => {
-                    let (out, c) = attn_fwd_cache(gpu, aw, h, n, res, res, cfg.heads, wc)?;
+                    let (out, c) = attn_fwd_cache(gpu, aw, h, n, res, res, cfg.heads, tc, wc)?;
                     h = out;
                     dbg_check("down attn", &h);
                     bc.push(BlockCache::Attn(c));
@@ -940,7 +983,7 @@ pub fn forward_with_cache(
 
     let (h_m1, c_m1) = resblock_fwd_cache(gpu, &m.mid1, h, &temb, n, res, res, tc, wc)?;
     dbg_check("mid1", &h_m1);
-    let (h_ma, c_ma) = attn_fwd_cache(gpu, &m.mid_attn, h_m1, n, res, res, cfg.heads, wc)?;
+    let (h_ma, c_ma) = attn_fwd_cache(gpu, &m.mid_attn, h_m1, n, res, res, cfg.heads, tc, wc)?;
     dbg_check("mid attn", &h_ma);
     let (h_m2, c_m2) = resblock_fwd_cache(gpu, &m.mid2, h_ma, &temb, n, res, res, tc, wc)?;
     dbg_check("mid2", &h_m2);
@@ -973,7 +1016,7 @@ pub fn forward_with_cache(
                     bc.push(BlockCache::Res(c));
                 }
                 Block::Attn(aw) => {
-                    let (out, c) = attn_fwd_cache(gpu, aw, h, n, res, res, cfg.heads, wc)?;
+                    let (out, c) = attn_fwd_cache(gpu, aw, h, n, res, res, cfg.heads, tc, wc)?;
                     h = out;
                     dbg_check("up attn", &h);
                     bc.push(BlockCache::Attn(c));
@@ -1126,9 +1169,9 @@ fn resblock_backward(
         let d_xs = gpu.alloc(len_in)?;
         let gsw = gpu.alloc(rb.skip_w.len())?;
         let gsb = gpu.alloc(rb.out_ch)?;
-        kernels::conv1x1_nhwc_bwd_raw(
+        conv1x1_bwd_dispatch(
             gpu, c.x.ptr(), sw, dout.ptr(), d_xs.ptr(), gsw.ptr(), gsb.ptr(),
-            n * hw, rb.in_ch, rb.out_ch,
+            n * hw, rb.in_ch, rb.out_ch, tc,
         )?;
         kernels::add_f32_raw(gpu, d_xn.ptr(), d_xs.ptr(), d_xn.ptr(), len_in)?;
         g_sw = gsw.to_vec()?;
@@ -1161,6 +1204,7 @@ fn attn_backward(
     h: usize,
     wd: usize,
     max_heads: usize,
+    tc: bool,
     wc: &mut WeightCache,
 ) -> Result<(Buffer, AttnGrads), String> {
     let ch = aw.ch;
@@ -1174,7 +1218,7 @@ fn attn_backward(
     let d_o = gpu.alloc(len)?;
     let g_pw = gpu.alloc(aw.proj_w.len())?;
     let g_pb = gpu.alloc(ch)?;
-    kernels::conv1x1_nhwc_bwd_raw(gpu, c.o.ptr(), pw, dout.ptr(), d_o.ptr(), g_pw.ptr(), g_pb.ptr(), n * hw, ch, ch)?;
+    conv1x1_bwd_dispatch(gpu, c.o.ptr(), pw, dout.ptr(), d_o.ptr(), g_pw.ptr(), g_pb.ptr(), n * hw, ch, ch, tc)?;
 
     let d_att = gpu.alloc(len)?;
     kernels::nhwc_to_bhnd_raw(gpu, d_o.ptr(), d_att.ptr(), len, ch, hw, heads, d)?;
@@ -1202,15 +1246,15 @@ fn attn_backward(
     let d_n = gpu.alloc(len)?;
     let d_tmp = gpu.alloc(len)?;
 
-    kernels::conv1x1_nhwc_bwd_raw(gpu, c.nrm.ptr(), qkvw, d_q.ptr(), d_n.ptr(), g_qkvw.ptr(), g_qkvb.ptr(), n * hw, ch, ch)?;
-    kernels::conv1x1_nhwc_bwd_raw(
+    conv1x1_bwd_dispatch(gpu, c.nrm.ptr(), qkvw, d_q.ptr(), d_n.ptr(), g_qkvw.ptr(), g_qkvb.ptr(), n * hw, ch, ch, tc)?;
+    conv1x1_bwd_dispatch(
         gpu, c.nrm.ptr(), qkvw + woff, d_k.ptr(), d_tmp.ptr(),
-        g_qkvw.ptr() + woff, g_qkvb.ptr() + boff, n * hw, ch, ch,
+        g_qkvw.ptr() + woff, g_qkvb.ptr() + boff, n * hw, ch, ch, tc,
     )?;
     kernels::add_f32_raw(gpu, d_n.ptr(), d_tmp.ptr(), d_n.ptr(), len)?;
-    kernels::conv1x1_nhwc_bwd_raw(
+    conv1x1_bwd_dispatch(
         gpu, c.nrm.ptr(), qkvw + 2 * woff, d_v.ptr(), d_tmp.ptr(),
-        g_qkvw.ptr() + 2 * woff, g_qkvb.ptr() + 2 * boff, n * hw, ch, ch,
+        g_qkvw.ptr() + 2 * woff, g_qkvb.ptr() + 2 * boff, n * hw, ch, ch, tc,
     )?;
     kernels::add_f32_raw(gpu, d_n.ptr(), d_tmp.ptr(), d_n.ptr(), len)?;
 
@@ -1337,7 +1381,7 @@ pub fn backward(
                     d = dx;
                 }
                 (Block::Attn(aw), BlockCache::Attn(c)) => {
-                    let (dx, g) = attn_backward(gpu, aw, c, &d, n, r, r, cfg.heads, wc)?;
+                    let (dx, g) = attn_backward(gpu, aw, c, &d, n, r, r, cfg.heads, tc, wc)?;
                     bgrads.push(BlockGrads::Attn(g));
                     d = dx;
                 }
@@ -1369,7 +1413,7 @@ pub fn backward(
     };
     add_to(&mut d_silu_temb, &d_st);
     let (d_ma, g_ma) = match &cache.mid_attn {
-        BlockCache::Attn(c) => attn_backward(gpu, &m.mid_attn, c, &d_m2, n, r_mid, r_mid, cfg.heads, wc)?,
+        BlockCache::Attn(c) => attn_backward(gpu, &m.mid_attn, c, &d_m2, n, r_mid, r_mid, cfg.heads, tc, wc)?,
         _ => return Err("unet: mid_attn cache mismatch".to_string()),
     };
     let (d_m1, g_m1, d_st) = match &cache.mid1 {
@@ -1396,7 +1440,7 @@ pub fn backward(
                     d_cur = dx;
                 }
                 (Block::Attn(aw), BlockCache::Attn(c)) => {
-                    let (dx, g) = attn_backward(gpu, aw, c, &d_cur, n, r, r, cfg.heads, wc)?;
+                    let (dx, g) = attn_backward(gpu, aw, c, &d_cur, n, r, r, cfg.heads, tc, wc)?;
                     bgrads.push(BlockGrads::Attn(g));
                     d_cur = dx;
                 }

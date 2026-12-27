@@ -148,8 +148,9 @@ History of the big steps:
 - The old NCHW tc conv (im2col + gemm) round-tripped the 9.4 MB im2col matrix over PCIe
   per conv, which is why tc used to lose everywhere; the NHWC implicit GEMM never
   materialises it.
-- The trainer defaults to fp32; `--tc` switches every stride-1 3×3 conv (14 sites) to tc.
-  1×1 attention convs and the stride-2 downsample are still fp32 (~20 % of FLOPs).
+- Tensor cores are the trainer default (`--no-tc` opts out). They cover every stride-1
+  3×3 conv (14 sites) and the 1×1 convs (attention qkv/proj + skip convs, via `gemm_tc`).
+  The stride-2 downsample is still fp32 (~8 % of FLOPs).
 
 ## 7. Trainer and data facts
 

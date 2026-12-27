@@ -14331,3 +14331,68 @@ pub fn conv3_nhwc_dw_tc(
     conv3_nhwc_dw_tc_raw(gpu, bx.ptr(), bdy.ptr(), bdw.ptr(), n, h, wd, cin, cout)?;
     bdw.to_vec()
 }
+
+// ---------------------------------------------------------------- 1x1 conv on tensor cores
+// A 1x1 conv in NHWC is a plain GEMM over the pixels, so the tested gemm_tc kernel does it.
+
+/// 1x1 conv forward with tf32 tensor cores: y = x (P x cin) x wt (cin x cout) + b.
+pub fn conv1x1_nhwc_fwd_tc_raw(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    wt: CUdeviceptr,
+    b: CUdeviceptr,
+    y: CUdeviceptr,
+    p: usize,
+    cin: usize,
+    cout: usize,
+) -> Result<(), String> {
+    gemm_tc_raw(gpu, x, wt, y, p, cout, cin)?;
+    bias_add_nhwc_raw(gpu, y, b, p * cout, cout)
+}
+
+/// 1x1 conv input gradient with tf32 tensor cores: dx = dy (P x cout) x w (cout x cin).
+pub fn conv1x1_nhwc_dx_tc_raw(
+    gpu: &Gpu,
+    dy: CUdeviceptr,
+    w: CUdeviceptr,
+    dx: CUdeviceptr,
+    p: usize,
+    cin: usize,
+    cout: usize,
+) -> Result<(), String> {
+    gemm_tc_raw(gpu, dy, w, dx, p, cin, cout)
+}
+
+/// 1x1 conv weight gradient with tf32 tensor cores: dw = dy^T x (cout x cin).
+pub fn conv1x1_nhwc_dw_tc_raw(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    dy: CUdeviceptr,
+    dw: CUdeviceptr,
+    p: usize,
+    cin: usize,
+    cout: usize,
+) -> Result<(), String> {
+    let dyt = gpu.alloc(cout * p)?;
+    transpose_raw(gpu, dy, dyt.ptr(), p, cout)?;
+    gemm_tc_raw(gpu, dyt.ptr(), x, dw, cout, cin, p)
+}
+
+/// 1x1 conv backward with tf32 tensor cores: dX, dW and dB.
+#[allow(clippy::too_many_arguments)]
+pub fn conv1x1_nhwc_bwd_tc_raw(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    w: CUdeviceptr,
+    dy: CUdeviceptr,
+    dx: CUdeviceptr,
+    dw: CUdeviceptr,
+    db: CUdeviceptr,
+    p: usize,
+    cin: usize,
+    cout: usize,
+) -> Result<(), String> {
+    conv1x1_nhwc_dx_tc_raw(gpu, dy, w, dx, p, cin, cout)?;
+    conv1x1_nhwc_dw_tc_raw(gpu, x, dy, dw, p, cin, cout)?;
+    conv3_nhwc_db_raw(gpu, dy, db, p, cout)
+}

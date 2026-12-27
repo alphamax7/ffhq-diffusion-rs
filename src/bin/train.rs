@@ -44,7 +44,7 @@ fn default_args() -> Args {
         batch: 8,
         lr: 2e-4,
         warmup: 500,
-        tc: false,
+        tc: true,
         wd: 0.0,
         ema: 0.9999,
         log_every: 10,
@@ -90,6 +90,7 @@ fn parse_args() -> Result<Args, String> {
             "--lr" => a.lr = val.parse::<f32>().map_err(|_| "bad --lr".to_string())?,
             "--warmup" => a.warmup = num(&val, "--warmup")?,
             "--tc" => a.tc = true,
+            "--no-tc" => a.tc = false,
             "--wd" => a.wd = val.parse::<f32>().map_err(|_| "bad --wd".to_string())?,
             "--ema" => a.ema = val.parse::<f32>().map_err(|_| "bad --ema".to_string())?,
             "--resume" => a.resume = true,
@@ -98,7 +99,7 @@ fn parse_args() -> Result<Args, String> {
                     "train --data <file.bin> --out <dir> [--steps N] [--batch N] [--lr F] [--wd F]\n\
                      \x20     [--ema F] [--log-every N] [--save-every N] [--sample-every N]\n\
                      \x20     [--sample-steps N] [--sample-count N] [--seed N] [--resume]\n\
-                     \x20     [--warmup N] [--tc]"
+                     \x20     [--warmup N] [--no-tc]  (tensor cores are on by default)"
                 );
                 std::process::exit(0);
             }
