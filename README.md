@@ -17,6 +17,8 @@ The GPU tests print `SKIP ...` and pass when no CUDA driver is present, so the f
 safe to run anywhere. On the RTX 3050 machine they print
 `device: NVIDIA GeForce RTX 3050 ...` and `vadd: 4096 elements correct`.
 
+Full usage guide (binaries, flags, library API, examples): [`USAGE.md`](USAGE.md).
+
 ## Files
 
 | file | role |
@@ -31,6 +33,7 @@ safe to run anywhere. On the RTX 3050 machine they print
 | `tests/bench.rs` | timings (`#[ignore]`): ops, full 64x64 UNet, `diag_shapes` |
 | `tools/export_bin.py` | packs an image folder into the flat binary the trainer reads |
 | `FINDINGS.md` | the confirmed findings: parity anchors, layout/weight conventions, PTX rules, bugs and their causes, bench numbers |
+| `USAGE.md` | how to use the crate: the two binaries and every flag, the data format, the library API, a training and a sampling loop, troubleshooting |
 
 ## Milestones
 

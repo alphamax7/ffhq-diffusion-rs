@@ -1,0 +1,414 @@
+# Using ffhq-diffusion-rs
+
+A zero-dependency Rust crate that trains and samples the FFHQ-64 DDPM on the GPU through
+the NVIDIA driver API only (no crates, no CUDA toolkit, no PyTorch). Everything below is
+for the crate as it stands: 11 milestone tests, `train` and `sample` binaries, and a
+library you can call from your own Rust code.
+
+---
+
+## 1. Requirements
+
+| need | notes |
+| --- | --- |
+| Rust (2021 edition) | stable toolchain, `cargo` |
+| NVIDIA driver | `nvcuda.dll` (Windows) or `libcuda.so.1` (Linux), loaded at runtime by `src/gpu.rs` |
+| GPU | sm_75 or newer (developed on an RTX 3050 Laptop, sm_86); 4 GB is enough for 64x64 |
+| No CUDA toolkit | the driver's own library is the only external interface |
+| No crates | `Cargo.toml` has an empty `[dependencies]`; `m0_zero_dependencies` asserts it |
+
+The GPU tests print `SKIP ...` and pass when no driver is present, so `cargo test` is safe
+on a machine without a GPU.
+
+---
+
+## 2. Quick start
+
+```bash
+cargo test --release -- --nocapture          # 11 tests, prints the build line
+python tools/export_bin.py --src data/ffhq64 --dst data/ffhq64.bin
+cargo run --release --bin train  -- --data data/ffhq64.bin --out runs/ffhq64 --steps 2000
+cargo run --release --bin sample -- --ckpt runs/ffhq64/last.bin --out runs/ffhq64/samples
+```
+
+The benches are `#[ignore]`d:
+
+```bash
+cargo test --release --test bench -- --ignored --nocapture
+```
+
+---
+
+## 3. The `train` binary
+
+```
+cargo run --release --bin train -- --data data/ffhq64.bin --out runs/ffhq64 --steps 2000
+```
+
+One step: draw `--batch` images, draw **one timestep per image**, noise them with
+`q_sample`, run the UNet (tensor cores by default), MSE loss against the noise, backward,
+AdamW, EMA shadow update.
+
+| flag | default | meaning |
+| --- | --- | --- |
+| `--data PATH` | `data/ffhq64.bin` | packed dataset (see section 5) |
+| `--out DIR` | `runs/ffhq64` | checkpoint + sample output directory |
+| `--steps N` | 1000 | total steps (counted from the resumed step) |
+| `--batch N` | 8 | images per step |
+| `--lr F` | 2e-4 | AdamW learning rate |
+| `--warmup N` | 500 | linear LR warmup steps (0 = off) |
+| `--wd F` | 0.0 | AdamW weight decay |
+| `--ema F` | 0.9999 | EMA decay of the shadow weights |
+| `--no-tc` | off | use the fp32 conv kernels instead of tf32 tensor cores |
+| `--log-every N` | 10 | log period |
+| `--save-every N` | 500 | checkpoint period (0 = only at the end) |
+| `--sample-every N` | 0 | write a DDIM sample grid every N steps |
+| `--sample-steps N` | 50 | DDIM steps for that grid |
+| `--sample-count N` | 16 | images in that grid |
+| `--seed N` | 0 | RNG seed (init, noise, timesteps, samples) |
+| `--resume` | off | load `<out>/last.bin` and continue from its step |
+| `--help` | | usage |
+
+Outputs:
+
+- `<out>/last.bin` — checkpoint: `FFHQCHK1` magic, step, tensor count, then four tensor
+  sets (weights, AdamW `m`, AdamW `v`, EMA shadow). Read/written by
+  `ffhq_diffusion_rs::ckpt::{save, load}`.
+- `<out>/sample_XXXXXX.ppm` — DDIM grid from the EMA weights when `--sample-every` is set
+  (P6, one tile per image).
+
+Log line:
+
+```
+step     10  loss  55.3427   1731.2 ms/step  t=188..983 (per image)  by t: low 12.345 | mid 48.678 | high 91.234
+```
+
+`t=lo..hi` is the range of the batch's timesteps, `by t:` is the per-sample loss split into
+`t < 333`, `333..666`, `>= 666` (reset each log). On a non-finite loss the trainer stops
+and prints how many of pred / grads / weights were non-finite.
+
+---
+
+## 4. The `sample` binary
+
+```
+cargo run --release --bin sample -- --ckpt runs/ffhq64/last.bin --out runs/ffhq64/samples
+```
+
+Loads the checkpoint, takes the EMA weights, runs DDIM from pure noise, writes
+`sample_000.ppm` … and `grid.ppm` (all images tiled).
+
+| flag | default | meaning |
+| --- | --- | --- |
+| `--ckpt PATH` | `runs/ffhq64/last.bin` | checkpoint to load |
+| `--out DIR` | `runs/ffhq64/samples` | where the PPM files go |
+| `--count N` | 16 | images to generate |
+| `--steps N` | 50 | DDIM steps (the schedule is linear from t=999 down to 0) |
+| `--seed N` | 0 | initial noise seed |
+| `--weights ema\|raw` | `ema` | EMA shadow or the live weights |
+| `--no-tc` | off | sample on the fp32 path |
+
+PPM is a header + raw RGB bytes; convert with ImageMagick (`magick grid.ppm grid.png`),
+Pillow (`Image.open("grid.ppm").save("grid.png")`) or ffmpeg.
+
+---
+
+## 5. Data preparation
+
+`tools/export_bin.py` packs a folder of 64x64 images into the flat binary the Rust side
+reads (no image codec on the Rust side):
+
+```bash
+python tools/export_bin.py --src data/ffhq64 --dst data/ffhq64.bin
+```
+
+File layout (`src/data.rs`):
+
+```
+magic   "FFHQ64B\0"   (8 bytes)
+u32     version = 1
+u32     count
+u32     h, w, c
+count * h * w * c bytes of uint8 RGB, row-major, HWC
+```
+
+`data::Dataset::open(path)` → `.count`, `.h/.w/.c`, `.get(idx)` returns one image as CHW
+floats in [-1, 1] (the same normalisation as the Python loader).
+
+---
+
+## 6. Library API
+
+Add the crate as a path dependency (`ffhq_diffusion_rs = { path = "../ffhq-diffusion-rs" }`).
+
+### `gpu` — the driver layer
+
+```rust
+use ffhq_diffusion_rs::gpu::{Buffer, Gpu};
+
+let gpu = Gpu::new()?;                 // loads the driver, picks device 0
+println!("{}", gpu.name);
+let a = Buffer::from_slice(&gpu, &[1.0, 2.0, 3.0])?;  // upload
+let b = gpu.alloc(3)?;                 // 3 floats from the pool (uninitialised)
+let z = Buffer::zeros(&gpu, 3)?;       // zeroed
+let v = a.to_vec()?;                   // download (synchronous)
+b.copy_from(&[4.0, 5.0, 6.0])?;        // host -> device
+let p = a.ptr();                       // CUdeviceptr for *_raw kernels
+```
+
+- `Gpu::alloc(floats)` hands out recycled memory from a pool (256 MB chunk); a `Buffer`
+  returns its memory to the pool when dropped. Buffers written with atomics must start
+  from `Buffer::zeros`.
+- `gpu.module(ptx)` loads a PTX module (JIT error log is printed on failure),
+  `module.function("name")` looks up an entry point, and
+  `func.launch((gx, gy, gz), (bx, by, bz), shared_bytes, &mut params)` calls
+  `cuLaunchKernel` on the default stream. `params` is an array of pointers to the
+  parameter values.
+- `gpu.synchronize()` is only needed before timing or after a suspected fault; kernels on
+  the default stream are ordered and `Buffer::to_vec()` already waits.
+
+### `kernels` — hand-written PTX
+
+Two flavours for most ops:
+
+- **host wrappers** — take and return `Vec<f32>` (upload + launch + download):
+  `conv2d_fwd`, `conv2d_bwd`, `conv3x3_s2`, `conv1x1`, `group_norm_fwd`, `group_norm_bwd`,
+  `group_norm_silu_fwd`, `group_norm_silu_bwd`, `attention_fwd`, `attention_bwd`, `silu`,
+  `silu_bwd`, `adamw_step`, `ema_update`, `gemm`, `gemm_tc`, `ddim_step`, `ddim_sample`,
+  `upsample2x`, `nchw_to_bhnd`, `bhnd_to_nchw`, …
+- **`*_raw` launchers** — take `CUdeviceptr`s and never copy:
+  `conv3_nhwc_fwd_raw`, `conv3_nhwc_bwd_raw`, `conv3x3_s2_nhwc_*_raw`,
+  `conv1x1_nhwc_*_raw`, `gn_silu_nhwc_fwd_raw`, `bias_add_nhwc_raw`, `concat_ch_nhwc_raw`,
+  `slice_ch_nhwc_raw`, `upsample2x_nhwc_fwd_raw`, `attention_fwd_raw`, `adamw_step_raw`,
+  `ema_update_raw`, `add_f32_raw`, `transpose_raw`, `conv3_nhwc_db_raw`, …
+  The tensor-core convs are `conv3_nhwc_{fwd,dx,dw}_tc_raw`, `conv3x3_s2_nhwc_*_tc_raw`
+  and `conv1x1_nhwc_*_tc_raw`.
+
+Layout convention: **device activations are channels-last** `(n, h, wd, c)`;
+index `((b*h + y)*wd + x)*c + ch`. Model weights stay in the PyTorch layout
+`(cout, cin, 3, 3)` — `w[(co*cin + ci)*9 + tap]`, `tap = ky*3 + kx`. The conv forward
+kernels take a **transposed** weight `(9*cin, cout)` and the tc dX kernel takes
+`(9, cout, cin)`; `WeightCache` produces and caches all three layouts.
+
+### `unet` — the model
+
+```rust
+use ffhq_diffusion_rs::unet::{self, WeightCache};
+
+let cfg = unet::ffhq64_config();               // 64x64, base 64, 4 levels, attention at 16 and 8
+let mut m = unet::random_unet(cfg, 0);         // seeded init
+let w = unet::flatten_weights(&m);             // Vec<Vec<f32>>, the same order as UnetGrads
+unet::set_weights(&mut m, &w)?;                // write weights back in
+```
+
+Forward / backward (device path, the one the trainer uses):
+
+```rust
+let mut wc = WeightCache::new();               // caches uploaded + transposed weights
+let (pred, cache) = unet::forward_with_cache(&gpu, &m, &x, t, /*tc*/ true, &mut wc)?;
+let grads = unet::backward(&gpu, &m, &cache, &d_pred, true, &mut wc)?;
+let flat = grads.flatten();                    // Vec<Vec<f32>>, same order as flatten_weights
+wc.clear();                                    // after the weights change (after AdamW)
+```
+
+- `x` and `pred` are NCHW `(n, 3, 64, 64)` floats in [-1, 1]; the conversion to NHWC and
+  back happens inside.
+- `t: f32` is one timestep for the whole batch. For one timestep per image use
+  `unet::forward_with_cache_ts(&gpu, &m, &x, &ts, tc, &mut wc)` with `ts.len() == n`
+  (that is what the trainer does).
+- `tc = true` runs every conv on tf32 tensor cores; `false` runs the fp32 kernels (the
+  parity oracle).
+- `unet::forward(&gpu, &m, &x, t, tc)` is the simple host-path forward (no cache, no
+  arena) — slower, used by the parity test and by `sample`.
+- `unet::load_with_io(bytes)` reads the parity blob used by `tests/milestones.rs`.
+- `unet::Rng::new(seed)` is a small xorshift RNG with `.normal()` and `.below(n)`.
+
+### `diffusion` — the schedule
+
+```rust
+use ffhq_diffusion_rs::diffusion::{alphas_cumprod, cosine_betas, q_sample};
+let betas = cosine_betas(1000, 0.008);
+let ab = alphas_cumprod(&betas);          // Vec<f64>, length 1000
+let xt = q_sample(x0, noise, ab[t]);      // scalar, f64
+```
+
+### `ckpt` — checkpoints
+
+```rust
+use ffhq_diffusion_rs::ckpt;
+ckpt::save("runs/ffhq64/last.bin", step, &weights, &m, &v, &ema)?;
+let (step, weights, m, v, ema) = ckpt::load("runs/ffhq64/last.bin")?;
+```
+
+### `data` — the dataset
+
+```rust
+use ffhq_diffusion_rs::data::Dataset;
+let mut ds = Dataset::open("data/ffhq64.bin")?;
+let img = ds.get(0)?;                      // CHW f32 in [-1, 1]
+println!("{} images of {}x{}x{}", ds.count, ds.c, ds.h, ds.w);
+```
+
+---
+
+## 7. A training loop in ~40 lines
+
+```rust
+use ffhq_diffusion_rs::data::Dataset;
+use ffhq_diffusion_rs::diffusion::{alphas_cumprod, cosine_betas, q_sample};
+use ffhq_diffusion_rs::gpu::{Gpu, Buffer};
+use ffhq_diffusion_rs::kernels;
+use ffhq_diffusion_rs::unet;
+
+fn main() -> Result<(), String> {
+    let gpu = Gpu::new()?;
+    let cfg = unet::ffhq64_config();
+    let mut m = unet::random_unet(cfg.clone(), 0);
+    let mut weights = unet::flatten_weights(&m);
+    let n_params: usize = weights.iter().map(|t| t.len()).sum();
+    let mut mm: Vec<Vec<f32>> = weights.iter().map(|t| vec![0.0; t.len()]).collect();
+    let mut vv: Vec<Vec<f32>> = weights.iter().map(|t| vec![0.0; t.len()]).collect();
+
+    // device-resident optimiser state, one buffer per tensor
+    let w_dev: Vec<Buffer> = weights.iter().map(|t| Buffer::from_slice(&gpu, t)).collect::<Result<_, _>>()?;
+    let m_dev: Vec<Buffer> = weights.iter().map(|t| Buffer::zeros(&gpu, t.len())).collect::<Result<_, _>>()?;
+    let v_dev: Vec<Buffer> = weights.iter().map(|t| Buffer::zeros(&gpu, t.len())).collect::<Result<_, _>>()?;
+    let g_dev: Vec<Buffer> = weights.iter().map(|t| gpu.alloc(t.len())).collect::<Result<_, _>>()?;
+
+    let ab = alphas_cumprod(&cosine_betas(1000, 0.008));
+    let mut ds = Dataset::open("data/ffhq64.bin")?;
+    let mut rng = unet::Rng::new(0);
+    let mut wc = unet::WeightCache::new();
+
+    for step in 1..=1000usize {
+        let batch = 8;
+        let per = 3 * 64 * 64;
+        let mut x0 = Vec::with_capacity(batch * per);
+        for _ in 0..batch {
+            x0.extend_from_slice(&ds.get(rng.below(ds.count))?);
+        }
+        let ts: Vec<f32> = (0..batch).map(|_| rng.below(1000) as f32).collect();
+        let noise: Vec<f32> = (0..x0.len()).map(|_| rng.normal()).collect();
+        let xt: Vec<f32> = (0..x0.len())
+            .map(|i| q_sample(x0[i] as f64, noise[i] as f64, ab[ts[i / per] as usize]) as f32)
+            .collect();
+
+        wc.clear();
+        let (pred, cache) = unet::forward_with_cache_ts(&gpu, &m, &xt, &ts, true, &mut wc)?;
+        let n_el = pred.len() as f32;
+        let loss: f32 = pred.iter().zip(&noise).map(|(p, q)| (p - q) * (p - q)).sum::<f32>() / n_el;
+        let d_pred: Vec<f32> = pred.iter().zip(&noise).map(|(p, q)| 2.0 * (p - q) / n_el).collect();
+        let grads = unet::backward(&gpu, &m, &cache, &d_pred, true, &mut wc)?.flatten();
+
+        for i in 0..weights.len() {
+            if weights[i].is_empty() { continue; }
+            g_dev[i].copy_from(&grads[i])?;
+            kernels::adamw_step_raw(&gpu, w_dev[i].ptr(), g_dev[i].ptr(), m_dev[i].ptr(),
+                                    v_dev[i].ptr(), weights[i].len(), 2e-4, 0.9, 0.999, 1e-8, 0.0, step)?;
+        }
+        for i in 0..weights.len() {
+            if weights[i].is_empty() { continue; }
+            weights[i] = w_dev[i].to_vec()?;
+        }
+        unet::set_weights(&mut m, &weights)?;
+        if step % 50 == 0 { println!("step {step}  loss {loss:.4}"); }
+    }
+    let _ = (mm, vv, n_params);
+    Ok(())
+}
+```
+
+`src/bin/train.rs` is the full version (EMA shadow, warmup, checkpoints, logging, sample
+grids, per-tensor zero handling for empty tensors).
+
+---
+
+## 8. Sampling loop
+
+```rust
+let ab = alphas_cumprod(&cosine_betas(1000, 0.008));
+let steps = 50usize;
+let last = (ab.len() - 1) as f64;
+let seq: Vec<usize> = (0..steps)
+    .map(|i| ((1.0 - i as f64 / (steps.max(2) as f64 - 1.0)) * last).round() as usize)
+    .collect();
+
+let mut rng = unet::Rng::new(0);
+let mut x: Vec<f32> = (0..16 * 3 * 64 * 64).map(|_| rng.normal()).collect();  // pure noise
+for i in 0..seq.len() {
+    let t = seq[i];
+    let eps = unet::forward(&gpu, &m, &x, t as f32, true)?;
+    x = if i + 1 == seq.len() {
+        let a_t = ab[t] as f32;
+        x.iter().zip(&eps)
+            .map(|(xv, ev)| ((xv - (1.0 - a_t).sqrt() * ev) / a_t.sqrt()).clamp(-1.0, 1.0))
+            .collect()
+    } else {
+        kernels::ddim_step(&gpu, &x, &eps, ab[t] as f32, ab[seq[i + 1]] as f32, true)?
+    };
+}
+// x is 16 images, NCHW, floats in [-1, 1]
+```
+
+---
+
+## 9. Parity with PyTorch
+
+The parity tests are the contract; the numbers they print are in `FINDINGS.md`.
+
+- fp32 kernels are the oracle: they match the PyTorch reference to ~1e-7…1e-6.
+- tf32 (tensor cores) rounds inputs to 10 mantissa bits: ~1e-3 relative on the forward and
+  ~4e-3…6e-3 on gradients. The tests allow 2e-3 / 1e-2.
+- The parity blobs `tests/data/unet_parity.bin` and `tests/data/train_step.bin` were
+  produced by the Python reference; `unet::load_with_io` reads the first one.
+
+```bash
+cargo test --release -- --nocapture        # 11 tests
+```
+
+---
+
+## 10. Performance notes
+
+- Tensor cores are the default (`--no-tc` for fp32). The convs are implicit GEMM on
+  channels-last tensors, 32-pixel flattened tiles, 32-channel k-chunks (4 `mma` per
+  `bar.sync`), shared tiles padded to 33 columns to avoid bank conflicts.
+- Weights are uploaded once per weight change (`WeightCache`, cleared after AdamW).
+- `gpu.alloc` recycles buffers from a pool; the UNet forward/backward keeps its
+  activations on device.
+- Bench (`--ignored`): `bench_ops` (per-op) and `bench_unet_64` (whole UNet, n=1).
+  GPU clocks drift between runs, so compare ratios inside one run.
+
+---
+
+## 11. Troubleshooting
+
+| message | cause / fix |
+| --- | --- |
+| `SKIP m6: no CUDA driver here (...)` | no `nvcuda.dll` / `libcuda.so.1` on the machine; GPU tests skip, CPU tests still run |
+| `cuModuleLoadDataEx failed (code 218)` | PTX rejected by the JIT — the message includes the ptxas line; check `.reg` declarations cover the highest index used and that the target is sm_75+ |
+| `cuLaunchKernel failed: invalid argument (code 1)` | block size larger than the kernel's `.maxntid`, or a zero grid dimension |
+| `illegal memory access (code 700)` | an out-of-bounds index in a kernel; the context is dead afterwards, rerun |
+| `cuMemAlloc failed` | pool exhausted (or the context already faulted); free buffers or raise the pool size in `gpu.rs` |
+| stale results after `git pull` | `cargo clean` — extracted files can keep old mtimes and cargo reuses old binaries |
+| `not an FFHQ64 binary` | repack the dataset with `tools/export_bin.py` |
+
+---
+
+## 12. File map
+
+| file | what is in it |
+| --- | --- |
+| `src/gpu.rs` | driver bindings, `Gpu`, `Buffer`, `Module`, `Function`, allocation pool |
+| `src/kernels.rs` | all PTX kernels, host wrappers and `*_raw` launchers |
+| `src/unet.rs` | UNet config/weights, forward/backward (device arena), `WeightCache`, RNG |
+| `src/diffusion.rs` | cosine schedule, `q_sample` |
+| `src/data.rs` | FFHQ64 binary dataset reader |
+| `src/ckpt.rs` | checkpoint format |
+| `src/bin/train.rs` | the trainer |
+| `src/bin/sample.rs` | DDIM sampling from a checkpoint |
+| `tests/milestones.rs` | the 11 parity tests |
+| `tests/bench.rs` | `#[ignore]`d timing harness |
+| `tools/export_bin.py` | image folder → `ffhq64.bin` |
+| `README.md` | project overview, layout, performance |
+| `FINDINGS.md` | confirmed numbers, PTX rules, bug root causes |
