@@ -7465,9 +7465,8 @@ sb_load:
     and.pred %p2, %p2, %p3;
     mov.f32 %f0, 0f00000000;
     @!%p2 bra sb_store;
-    mad.lo.u32 %r32, %r30, 9, %r20;
-    mul.lo.u32 %r32, %r32, %r4;
-    add.u32 %r32, %r32, %r31;
+    mad.lo.u32 %r32, %r30, %r4, %r31;
+    mad.lo.u32 %r32, %r32, 9, %r20;
     mul.wide.u32 %rd7, %r32, 4;
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
@@ -7837,9 +7836,8 @@ p_done:
     add.u32 %r35, %r15, %r16;
     setp.lt.u32 %p3, %r35, %r4;
     @!%p3 bra epi_end;
-    mad.lo.u32 %r36, %r34, 9, %r20;
-    mul.lo.u32 %r36, %r36, %r4;
-    add.u32 %r36, %r36, %r35;
+    mad.lo.u32 %r36, %r34, %r4, %r35;
+    mad.lo.u32 %r36, %r36, 9, %r20;
     mul.wide.u32 %rd7, %r36, 4;
     add.u64 %rd8, %rd3, %rd7;
     st.global.f32 [%rd8], %f10;
@@ -7850,9 +7848,8 @@ p_done:
     add.u32 %r35, %r15, %r16;
     setp.lt.u32 %p3, %r35, %r4;
     @!%p3 bra epi_end;
-    mad.lo.u32 %r36, %r34, 9, %r20;
-    mul.lo.u32 %r36, %r36, %r4;
-    add.u32 %r36, %r36, %r35;
+    mad.lo.u32 %r36, %r34, %r4, %r35;
+    mad.lo.u32 %r36, %r36, 9, %r20;
     mul.wide.u32 %rd7, %r36, 4;
     add.u64 %rd8, %rd3, %rd7;
     st.global.f32 [%rd8], %f11;
@@ -7863,9 +7860,8 @@ p_done:
     add.u32 %r35, %r15, %r16;
     setp.lt.u32 %p3, %r35, %r4;
     @!%p3 bra epi_end;
-    mad.lo.u32 %r36, %r34, 9, %r20;
-    mul.lo.u32 %r36, %r36, %r4;
-    add.u32 %r36, %r36, %r35;
+    mad.lo.u32 %r36, %r34, %r4, %r35;
+    mad.lo.u32 %r36, %r36, 9, %r20;
     mul.wide.u32 %rd7, %r36, 4;
     add.u64 %rd8, %rd3, %rd7;
     st.global.f32 [%rd8], %f12;
@@ -7876,9 +7872,8 @@ p_done:
     add.u32 %r35, %r15, %r16;
     setp.lt.u32 %p3, %r35, %r4;
     @!%p3 bra epi_end;
-    mad.lo.u32 %r36, %r34, 9, %r20;
-    mul.lo.u32 %r36, %r36, %r4;
-    add.u32 %r36, %r36, %r35;
+    mad.lo.u32 %r36, %r34, %r4, %r35;
+    mad.lo.u32 %r36, %r36, 9, %r20;
     mul.wide.u32 %rd7, %r36, 4;
     add.u64 %rd8, %rd3, %rd7;
     st.global.f32 [%rd8], %f13;
@@ -7889,9 +7884,8 @@ p_done:
     add.u32 %r35, %r15, %r16;
     setp.lt.u32 %p3, %r35, %r4;
     @!%p3 bra epi_end;
-    mad.lo.u32 %r36, %r34, 9, %r20;
-    mul.lo.u32 %r36, %r36, %r4;
-    add.u32 %r36, %r36, %r35;
+    mad.lo.u32 %r36, %r34, %r4, %r35;
+    mad.lo.u32 %r36, %r36, 9, %r20;
     mul.wide.u32 %rd7, %r36, 4;
     add.u64 %rd8, %rd3, %rd7;
     st.global.f32 [%rd8], %f14;
@@ -7902,9 +7896,8 @@ p_done:
     add.u32 %r35, %r15, %r16;
     setp.lt.u32 %p3, %r35, %r4;
     @!%p3 bra epi_end;
-    mad.lo.u32 %r36, %r34, 9, %r20;
-    mul.lo.u32 %r36, %r36, %r4;
-    add.u32 %r36, %r36, %r35;
+    mad.lo.u32 %r36, %r34, %r4, %r35;
+    mad.lo.u32 %r36, %r36, 9, %r20;
     mul.wide.u32 %rd7, %r36, 4;
     add.u64 %rd8, %rd3, %rd7;
     st.global.f32 [%rd8], %f15;
@@ -7915,9 +7908,8 @@ p_done:
     add.u32 %r35, %r15, %r16;
     setp.lt.u32 %p3, %r35, %r4;
     @!%p3 bra epi_end;
-    mad.lo.u32 %r36, %r34, 9, %r20;
-    mul.lo.u32 %r36, %r36, %r4;
-    add.u32 %r36, %r36, %r35;
+    mad.lo.u32 %r36, %r34, %r4, %r35;
+    mad.lo.u32 %r36, %r36, 9, %r20;
     mul.wide.u32 %rd7, %r36, 4;
     add.u64 %rd8, %rd3, %rd7;
     st.global.f32 [%rd8], %f16;
@@ -7928,9 +7920,8 @@ p_done:
     add.u32 %r35, %r15, %r16;
     setp.lt.u32 %p3, %r35, %r4;
     @!%p3 bra epi_end;
-    mad.lo.u32 %r36, %r34, 9, %r20;
-    mul.lo.u32 %r36, %r36, %r4;
-    add.u32 %r36, %r36, %r35;
+    mad.lo.u32 %r36, %r34, %r4, %r35;
+    mad.lo.u32 %r36, %r36, 9, %r20;
     mul.wide.u32 %rd7, %r36, 4;
     add.u64 %rd8, %rd3, %rd7;
     st.global.f32 [%rd8], %f17;
@@ -8173,7 +8164,7 @@ pub fn transpose_conv_weight(w: &[f32], cin: usize, cout: usize) -> Vec<f32> {
     for co in 0..cout {
         for tap in 0..9 {
             for ci in 0..cin {
-                out[(tap * cin + ci) * cout + co] = w[(co * 9 + tap) * cin + ci];
+                out[(tap * cin + ci) * cout + co] = w[(co * cin + ci) * 9 + tap];
             }
         }
     }
