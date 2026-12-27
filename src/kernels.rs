@@ -11503,6 +11503,7 @@ pub fn gn_silu_nhwc_fwd_raw(
     groups: usize,
     eps: f32,
     silu: bool,
+    n: usize,
 ) -> Result<(), String> {
     let module = gpu.module(GN_SILU_NHWC_FWD_PTX)?;
     let func = module.function("gn_silu_nhwc_fwd")?;
@@ -11549,6 +11550,7 @@ pub fn gn_silu_nhwc_bwd_raw(
     hw: usize,
     groups: usize,
     silu: bool,
+    n: usize,
 ) -> Result<(), String> {
     let module = gpu.module(GN_SILU_NHWC_BWD_PTX)?;
     let func = module.function("gn_silu_nhwc_bwd")?;
@@ -11632,7 +11634,7 @@ pub fn concat_ch_nhwc_raw(
         &mut p_ca as *mut u32 as *mut c_void,
         &mut p_ctot as *mut u32 as *mut c_void,
     ];
-    func.launch((((n * hw * (ca + cb) + 255) / 256) as u32, 1, 1), (256, 1, 1), 0, &mut params)
+    func.launch((((total + 255) / 256) as u32, 1, 1), (256, 1, 1), 0, &mut params)
 }
 
 #[allow(clippy::too_many_arguments)]
