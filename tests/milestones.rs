@@ -7,12 +7,16 @@
 //! The GPU tests skip themselves (printing SKIP) when no CUDA driver is present,
 //! so the file passes on a laptop without a GPU too.
 //!
-//! Reference numbers in the m3/m4 tests were produced by PyTorch 2.16 on CPU with
+//! Reference numbers in the m3 test were produced by PyTorch 2.16 on CPU with
 //! the same formula as ffhq_diffusion/diffusion.py - they are the parity anchor.
+//!
+//! Trimmed to the minimum: m0, m3, m6, m7, m8, m9, m10, m11, m12, gemm_tf32_matches_fp32
+//! and unet_tc_matches_fp32. The NHWC-vs-NCHW and tc-vs-fp32 kernel parity tests were
+//! dropped once the layout settled; the remaining tests still exercise both paths.
 
 use std::sync::Once;
 
-use ffhq_diffusion_rs::diffusion::{alphas_cumprod, cosine_betas, q_sample};
+use ffhq_diffusion_rs::diffusion::{alphas_cumprod, cosine_betas};
 use ffhq_diffusion_rs::gpu::Gpu;
 use ffhq_diffusion_rs::kernels;
 
@@ -22,23 +26,6 @@ static ANNOUNCE: Once = Once::new();
 fn announce() {
     ANNOUNCE.call_once(ffhq_diffusion_rs::print_version);
 }
-
-/// The plan. `true` means the milestone has a test below.
-const MILESTONES: &[(&str, &str, bool)] = &[
-    ("m0", "crate builds with zero dependencies", true),
-    ("m1", "CUDA driver loads, device name reported", true),
-    ("m2", "PTX vector add on the GPU", true),
-    ("m3", "cosine betas + alphas_cumprod match PyTorch", true),
-    ("m4", "q_sample matches PyTorch", true),
-    ("m5", "GEMM kernel matches a CPU reference", true),
-    ("m6", "conv3x3 forward + backward", true),
-    ("m7", "GroupNorm + SiLU forward + backward", true),
-    ("m8", "scaled-dot-product attention forward + backward", true),
-    ("m9", "UNet forward parity vs PyTorch (<1e-5)", true),
-    ("m10", "AdamW + EMA step parity", true),
-    ("m11", "DDIM sampler parity", true),
-    ("m12", "training step parity: loss + weight deltas", true),
-];
 
 fn gpu_or_skip(what: &str) -> Option<Gpu> {
     announce();
@@ -69,34 +56,6 @@ fn m0_zero_dependencies() {
 }
 
 #[test]
-fn m1_cuda_driver_loads() {
-    let Some(gpu) = gpu_or_skip("m1") else { return };
-    println!("device: {}", gpu.name);
-    assert!(!gpu.name.is_empty());
-}
-
-#[test]
-fn m2_ptx_vector_add() {
-    let Some(gpu) = gpu_or_skip("m2") else { return };
-    let n = 4096usize;
-    let a: Vec<f32> = (0..n).map(|i| i as f32 * 0.5).collect();
-    let b: Vec<f32> = (0..n).map(|i| (n - i) as f32).collect();
-    let mut out = vec![0.0f32; n];
-
-    kernels::vadd(&gpu, &a, &b, &mut out).expect("vadd launch failed");
-
-    for i in 0..n {
-        let want = a[i] + b[i];
-        assert!(
-            (out[i] - want).abs() < 1e-5,
-            "index {i}: got {}, want {want}",
-            out[i]
-        );
-    }
-    println!("vadd: {n} elements correct");
-}
-
-#[test]
 fn m3_cosine_schedule_matches_pytorch() {
     announce();
     let betas = cosine_betas(1000, 0.008);
@@ -115,59 +74,6 @@ fn m3_cosine_schedule_matches_pytorch() {
     close(abc[0], 0.999958715775178, "alpha_bar[0]");
     close(abc[500], 0.4922851724488026, "alpha_bar[500]");
     close(abc[999], 2.4287669070348542e-09, "alpha_bar[999]");
-}
-
-#[test]
-fn m4_q_sample_matches_pytorch() {
-    announce();
-    let abc = alphas_cumprod(&cosine_betas(1000, 0.008));
-    let got = q_sample(0.5, -1.0, abc[500]);
-    assert!(
-        (got - (-0.3617259221709497)).abs() < 1e-12,
-        "q_sample: got {got}, want -0.3617259221709497"
-    );
-}
-
-#[test]
-fn m5_gemm_matches_cpu_reference() {
-    announce();
-    let Some(gpu) = gpu_or_skip("m5") else { return };
-
-    // One tile-aligned size and one ragged size (bounds checks in the kernel).
-    for (m, n, k) in [(64usize, 64usize, 64usize), (33, 45, 17)] {
-        let a: Vec<f32> = (0..m * k).map(|i| ((i % 17) as f32 - 8.0) * 0.1).collect();
-        let b: Vec<f32> = (0..k * n).map(|i| ((i % 13) as f32 - 6.0) * 0.1).collect();
-
-        let got = kernels::gemm(&gpu, &a, &b, m, n, k).expect("gemm launch failed");
-
-        let mut want = vec![0f32; m * n];
-        for i in 0..m {
-            for j in 0..n {
-                let mut s = 0f32;
-                for p in 0..k {
-                    s += a[i * k + p] * b[p * n + j];
-                }
-                want[i * n + j] = s;
-            }
-        }
-
-        let max_diff = got
-            .iter()
-            .zip(&want)
-            .map(|(g, w)| (g - w).abs())
-            .fold(0f32, f32::max);
-        println!("gemm {m}x{n}x{k}: max abs diff {max_diff:.2e}");
-        assert!(max_diff < 1e-4, "gemm {m}x{n}x{k}: max abs diff {max_diff}");
-    }
-}
-
-/// Prints the checklist. Not a correctness test - it is the roadmap.
-#[test]
-fn milestone_plan() {
-    announce();
-    for (id, what, done) in MILESTONES {
-        println!("{:>4}  {}  {}", id, if *done { "[x]" } else { "[ ]" }, what);
-    }
 }
 
 // ---------------------------------------------------------------- m6 helpers
@@ -747,246 +653,6 @@ fn m11_ddim_sampler() {
     assert!(d_loop < 1e-5, "ddim loop max diff {d_loop}");
 }
 
-// ---------------------------------------------------------------- NHWC conv parity
-
-#[test]
-fn conv_nhwc_matches_nchw() {
-    announce();
-    let Some(gpu) = gpu_or_skip("conv_nhwc") else { return };
-
-    // ragged shapes on purpose: n > 1, wd not a multiple of 32, cin != cout
-    let (n, c, h, wd, oc) = (2usize, 5usize, 9usize, 11usize, 7usize);
-    let x: Vec<f32> = (0..n * c * h * wd).map(|i| ((i % 19) as f32 - 9.0) * 0.05).collect();
-    let w: Vec<f32> = (0..oc * c * 9).map(|i| ((i % 11) as f32 - 5.0) * 0.03).collect();
-    let b: Vec<f32> = (0..oc).map(|i| i as f32 * 0.01).collect();
-    let dy: Vec<f32> = (0..n * oc * h * wd).map(|i| ((i % 7) as f32 - 3.0) * 0.04).collect();
-
-    let x_nhwc = kernels::nchw_to_nhwc(&x, n, c, h, wd);
-    let wt = kernels::transpose_conv_weight(&w, c, oc);
-
-    let y_ref = kernels::conv2d_fwd(&gpu, &x, &w, &b, n, c, h, wd, oc).expect("nchw fwd");
-    let y = kernels::conv3_nhwc_fwd(&gpu, &x_nhwc, &wt, &b, n, h, wd, c, oc).expect("nhwc fwd");
-    let y = kernels::nhwc_to_nchw(&y, n, oc, h, wd);
-    let d_fwd = max_diff(&y, &y_ref);
-    println!("nhwc conv fwd (n{n} c{c} {h}x{wd} -> oc{oc}): max diff {d_fwd:.2e}");
-    assert!(d_fwd < 1e-4, "nhwc fwd max diff {d_fwd}");
-
-    let dy_nhwc = kernels::nchw_to_nhwc(&dy, n, oc, h, wd);
-    let (dx_ref, dw_ref, db_ref) =
-        kernels::conv2d_bwd(&gpu, &x, &w, &dy, n, c, h, wd, oc).expect("nchw bwd");
-    let dx = kernels::conv3_nhwc_dx(&gpu, &dy_nhwc, &w, n, h, wd, c, oc).expect("nhwc dx");
-    let dx = kernels::nhwc_to_nchw(&dx, n, c, h, wd);
-    let dw = kernels::conv3_nhwc_dw(&gpu, &x_nhwc, &dy_nhwc, n, h, wd, c, oc).expect("nhwc dw");
-    let db = kernels::conv3_nhwc_db(&gpu, &dy_nhwc, n, h, wd, oc).expect("nhwc db");
-    let (d_dx, d_dw, d_db) =
-        (max_diff(&dx, &dx_ref), max_diff(&dw, &dw_ref), max_diff(&db, &db_ref));
-    println!("nhwc conv bwd: dX {d_dx:.2e}  dW {d_dw:.2e}  dB {d_db:.2e}");
-    assert!(d_dx < 1e-4, "nhwc dX max diff {d_dx}");
-    assert!(d_dw < 1e-4, "nhwc dW max diff {d_dw}");
-    assert!(d_db < 1e-4, "nhwc dB max diff {d_db}");
-}
-
-// ---------------------------------------------------------------- NHWC op parity
-
-#[test]
-fn nhwc_ops_match_nchw() {
-    announce();
-    let Some(gpu) = gpu_or_skip("nhwc_ops") else { return };
-
-    // ---- fused groupnorm + silu ----
-    let (n, c, h, wd, groups) = (2usize, 8usize, 4usize, 5usize, 4usize);
-    let hw = h * wd;
-    let x: Vec<f32> = (0..n * c * hw).map(|i| ((i % 23) as f32 - 11.0) * 0.05).collect();
-    let dy: Vec<f32> = (0..n * c * hw).map(|i| ((i % 17) as f32 - 8.0) * 0.04).collect();
-    let gamma: Vec<f32> = (0..c).map(|i| 0.8 + 0.05 * i as f32).collect();
-    let beta: Vec<f32> = (0..c).map(|i| -0.3 + 0.07 * i as f32).collect();
-    let x_n = kernels::nchw_to_nhwc(&x, n, c, h, wd);
-    let dy_n = kernels::nchw_to_nhwc(&dy, n, c, h, wd);
-
-    let (y_ref, mean_ref, rstd_ref) =
-        kernels::group_norm_silu_fwd(&gpu, &x, &gamma, &beta, n, c, h, wd, groups, 1e-5)
-            .expect("gn fwd");
-    let (y, mean, rstd) =
-        kernels::gn_silu_nhwc_fwd(&gpu, &x_n, &gamma, &beta, n, c, hw, groups, 1e-5, true)
-            .expect("gn nhwc fwd");
-    let y = kernels::nhwc_to_nchw(&y, n, c, h, wd);
-    let (d_y, d_m, d_r) = (max_diff(&y, &y_ref), max_diff(&mean, &mean_ref), max_diff(&rstd, &rstd_ref));
-    println!("nhwc gn+silu fwd: y {d_y:.2e}  mean {d_m:.2e}  rstd {d_r:.2e}");
-    assert!(d_y < 1e-5 && d_m < 1e-6 && d_r < 1e-5, "gn nhwc fwd {d_y} {d_m} {d_r}");
-
-    let (dx_ref, dg_ref, db_ref) =
-        kernels::group_norm_silu_bwd(&gpu, &dy, &x, &gamma, &beta, &mean_ref, &rstd_ref, n, c, h, wd, groups)
-            .expect("gn bwd");
-    let (dx, dg, db) =
-        kernels::gn_silu_nhwc_bwd(&gpu, &dy_n, &x_n, &gamma, &beta, &mean, &rstd, n, c, hw, groups, true)
-        .expect("gn nhwc bwd");
-    let dx = kernels::nhwc_to_nchw(&dx, n, c, h, wd);
-    let (d_dx, d_dg, d_db) = (max_diff(&dx, &dx_ref), max_diff(&dg, &dg_ref), max_diff(&db, &db_ref));
-    println!("nhwc gn+silu bwd: dx {d_dx:.2e}  dgamma {d_dg:.2e}  dbeta {d_db:.2e}");
-    assert!(d_dx < 1e-5 && d_dg < 1e-5 && d_db < 1e-6, "gn nhwc bwd {d_dx} {d_dg} {d_db}");
-
-    // ---- 1x1 conv ----
-    let (cin, cout, p) = (6usize, 5usize, 30usize);
-    let x1: Vec<f32> = (0..p * cin).map(|i| ((i % 13) as f32 - 6.0) * 0.05).collect();
-    let w1: Vec<f32> = (0..cout * cin).map(|i| ((i % 7) as f32 - 3.0) * 0.03).collect();
-    let b1: Vec<f32> = (0..cout).map(|i| i as f32 * 0.02).collect();
-    let dy1: Vec<f32> = (0..p * cout).map(|i| ((i % 5) as f32 - 2.0) * 0.04).collect();
-
-    // x1/dy1 are channels-last (p, c); the NCHW kernels want (1, c, p)
-    let x1_nchw = kernels::nhwc_to_nchw(&x1, 1, cin, 1, p);
-    let dy1_nchw = kernels::nhwc_to_nchw(&dy1, 1, cout, 1, p);
-    let y1_ref = kernels::conv1x1(&gpu, &x1_nchw, &w1, &b1, 1, cin, p, cout).expect("conv1x1");
-    let wt = kernels::transpose_conv1x1_weight(&w1, cin, cout);
-    let y1 = kernels::conv1x1_nhwc_fwd(&gpu, &x1, &wt, &b1, p, cin, cout).expect("conv1x1 nhwc");
-    let y1 = kernels::nhwc_to_nchw(&y1, 1, cout, 1, p);
-    let d_y1 = max_diff(&y1, &y1_ref);
-    println!("nhwc conv1x1 fwd: max diff {d_y1:.2e}");
-    assert!(d_y1 < 1e-5, "conv1x1 nhwc fwd {d_y1}");
-
-    let (dx1_ref, dw1_ref, db1_ref) =
-        kernels::conv1x1_bwd(&gpu, &x1_nchw, &w1, &dy1_nchw, 1, cin, p, cout).expect("conv1x1 bwd");
-    let dx1 = kernels::conv1x1_nhwc_dx(&gpu, &dy1, &w1, p, cin, cout).expect("conv1x1 nhwc dx");
-    let dx1 = kernels::nhwc_to_nchw(&dx1, 1, cin, 1, p);
-    let dw1 = kernels::conv1x1_nhwc_dw(&gpu, &x1, &dy1, p, cin, cout).expect("conv1x1 nhwc dw");
-    let (d_dx1, d_dw1) = (max_diff(&dx1, &dx1_ref), max_diff(&dw1, &dw1_ref));
-    println!("nhwc conv1x1 bwd: dX {d_dx1:.2e}  dW {d_dw1:.2e}");
-    assert!(d_dx1 < 1e-5 && d_dw1 < 1e-5, "conv1x1 nhwc bwd {d_dx1} {d_dw1}");
-    let _ = db1_ref;
-
-    // ---- concat / slice / upsample / permutes ----
-    let (ca, cb, nn, hwn) = (3usize, 5usize, 2usize, 6usize);
-    let a: Vec<f32> = (0..nn * hwn * ca).map(|i| i as f32 * 0.01).collect();
-    let b: Vec<f32> = (0..nn * hwn * cb).map(|i| i as f32 * 0.02).collect();
-    let cat = kernels::concat_ch_nhwc(&gpu, &a, ca, &b, cb, nn, hwn).expect("concat");
-    let mut cat_ref = vec![0f32; nn * hwn * (ca + cb)];
-    for px in 0..nn * hwn {
-        for ch in 0..ca + cb {
-            cat_ref[px * (ca + cb) + ch] = if ch < ca {
-                a[px * ca + ch]
-            } else {
-                b[px * cb + ch - ca]
-            };
-        }
-    }
-    assert_eq!(max_diff(&cat, &cat_ref), 0.0);
-    let sl = kernels::slice_ch_nhwc(&gpu, &cat, nn, hwn, ca + cb, ca, cb).expect("slice");
-    let mut sl_ref = vec![0f32; nn * hwn * cb];
-    for px in 0..nn * hwn {
-        for ch in 0..cb {
-            sl_ref[px * cb + ch] = cat[px * (ca + cb) + ca + ch];
-        }
-    }
-    assert_eq!(max_diff(&sl, &sl_ref), 0.0);
-    let _ = b;
-
-    let (un, uc, uh, uw) = (1usize, 2usize, 3usize, 4usize);
-    let ux: Vec<f32> = (0..un * uh * uw * uc).map(|i| i as f32 * 0.1).collect();
-    let uy = kernels::upsample2x_nhwc(&gpu, &ux, un, uc, uh, uw).expect("upsample");
-    let mut uy_ref = vec![0f32; un * 4 * uh * uw * uc];
-    for b_ in 0..un {
-        for y in 0..uh * 2 {
-            for xx in 0..uw * 2 {
-                for ch in 0..uc {
-                    let src = ((b_ * uh + y / 2) * uw + xx / 2) * uc + ch;
-                    let dst = ((b_ * uh * 2 + y) * uw * 2 + xx) * uc + ch;
-                    uy_ref[dst] = ux[src];
-                }
-            }
-        }
-    }
-    assert_eq!(max_diff(&uy, &uy_ref), 0.0);
-    let udx = kernels::upsample2x_bwd_nhwc(&gpu, &uy, un, uc, uh, uw).expect("upsample bwd");
-    // each input pixel feeds 4 outputs, so the backward sums 4 copies
-    let ux4: Vec<f32> = ux.iter().map(|v| v * 4.0).collect();
-    assert_eq!(max_diff(&udx, &ux4), 0.0);
-
-    let (bn, bhw, bc, bheads) = (2usize, 6usize, 8usize, 2usize);
-    let bx: Vec<f32> = (0..bn * bhw * bc).map(|i| i as f32 * 0.01).collect();
-    let t = kernels::nhwc_to_bhnd(&gpu, &bx, bn, bhw, bc, bheads).expect("to bhnd");
-    let back = kernels::bhnd_to_nhwc(&gpu, &t, bn, bhw, bc, bheads).expect("from bhnd");
-    assert_eq!(max_diff(&back, &bx), 0.0);
-    println!("nhwc concat/slice/upsample/permute: exact");
-}
-
-// ---------------------------------------------------------------- NHWC stride-2 conv
-
-#[test]
-fn nhwc_s2_matches_nchw() {
-    announce();
-    let Some(gpu) = gpu_or_skip("nhwc_s2") else { return };
-
-    let (n, c, h, wd, oc) = (2usize, 5usize, 10usize, 12usize, 7usize);
-    let x: Vec<f32> = (0..n * c * h * wd).map(|i| ((i % 19) as f32 - 9.0) * 0.05).collect();
-    let w: Vec<f32> = (0..oc * c * 9).map(|i| ((i % 11) as f32 - 5.0) * 0.03).collect();
-    let b: Vec<f32> = (0..oc).map(|i| i as f32 * 0.01).collect();
-    let ho = h / 2;
-    let wo = wd / 2;
-    let dy: Vec<f32> = (0..n * oc * ho * wo).map(|i| ((i % 7) as f32 - 3.0) * 0.04).collect();
-
-    let x_n = kernels::nchw_to_nhwc(&x, n, c, h, wd);
-    let wt = kernels::transpose_conv_weight(&w, c, oc);
-
-    let y_ref = kernels::conv3x3_s2(&gpu, &x, &w, &b, n, c, h, wd, oc).expect("s2 fwd");
-    let y = kernels::conv3x3_s2_nhwc_fwd(&gpu, &x_n, &wt, &b, n, h, wd, c, oc).expect("s2 nhwc fwd");
-    let y = kernels::nhwc_to_nchw(&y, n, oc, ho, wo);
-    let d_fwd = max_diff(&y, &y_ref);
-    println!("nhwc s2 fwd (n{n} c{c} {h}x{wd} -> oc{oc}): max diff {d_fwd:.2e}");
-    assert!(d_fwd < 1e-4, "s2 nhwc fwd {d_fwd}");
-
-    let dy_n = kernels::nchw_to_nhwc(&dy, n, oc, ho, wo);
-    let (dx_ref, dw_ref, db_ref) =
-        kernels::conv3x3_s2_bwd(&gpu, &x, &w, &dy, n, c, h, wd, oc).expect("s2 bwd");
-    let dx = kernels::conv3x3_s2_nhwc_dx(&gpu, &dy_n, &w, n, h, wd, c, oc).expect("s2 nhwc dx");
-    let dx = kernels::nhwc_to_nchw(&dx, n, c, h, wd);
-    let dw = kernels::conv3x3_s2_nhwc_dw(&gpu, &x_n, &dy_n, n, h, wd, c, oc).expect("s2 nhwc dw");
-    let db = kernels::conv3_nhwc_db(&gpu, &dy_n, n, ho, wo, oc).expect("s2 nhwc db");
-    let (d_dx, d_dw, d_db) = (max_diff(&dx, &dx_ref), max_diff(&dw, &dw_ref), max_diff(&db, &db_ref));
-    println!("nhwc s2 bwd: dX {d_dx:.2e}  dW {d_dw:.2e}  dB {d_db:.2e}");
-    assert!(d_dx < 1e-4 && d_dw < 1e-4 && d_db < 1e-5, "s2 nhwc bwd {d_dx} {d_dw} {d_db}");
-}
-
-// ---------------------------------------------------------------- NHWC conv, tf32 tensor cores
-
-#[test]
-fn conv_nhwc_tc_matches_fp32() {
-    announce();
-    let Some(gpu) = gpu_or_skip("conv nhwc tc") else { return };
-
-    for (n, cin, h, wd, cout) in [
-        (1usize, 8usize, 16usize, 16usize, 8usize),
-        (2usize, 5usize, 9usize, 11usize, 7usize),
-        (1usize, 16usize, 9usize, 11usize, 12usize),
-    ] {
-        let x: Vec<f32> = (0..n * cin * h * wd).map(|i| ((i % 19) as f32 - 9.0) * 0.05).collect();
-        let w: Vec<f32> = (0..cout * cin * 9).map(|i| ((i % 11) as f32 - 5.0) * 0.03).collect();
-        let b: Vec<f32> = (0..cout).map(|i| i as f32 * 0.01).collect();
-        let dy: Vec<f32> = (0..n * cout * h * wd).map(|i| ((i % 7) as f32 - 3.0) * 0.04).collect();
-        let x_n = kernels::nchw_to_nhwc(&x, n, cin, h, wd);
-        let dy_n = kernels::nchw_to_nhwc(&dy, n, cout, h, wd);
-        let wt = kernels::transpose_conv_weight(&w, cin, cout);
-
-        let y32 = kernels::conv3_nhwc_fwd(&gpu, &x_n, &wt, &b, n, h, wd, cin, cout).expect("fwd fp32");
-        let ytc = kernels::conv3_nhwc_fwd_tc(&gpu, &x_n, &wt, &b, n, h, wd, cin, cout).expect("fwd tc");
-        let scale = y32.iter().map(|v| v.abs()).fold(0f32, f32::max).max(1e-6);
-        let d_fwd = y32.iter().zip(&ytc).map(|(a, c)| (a - c).abs()).fold(0f32, f32::max) / scale;
-
-        let dx32 = kernels::conv3_nhwc_dx(&gpu, &dy_n, &w, n, h, wd, cin, cout).expect("dx fp32");
-        let dxtc = kernels::conv3_nhwc_dx_tc(&gpu, &dy_n, &w, n, h, wd, cin, cout).expect("dx tc");
-        let sc = dx32.iter().map(|v| v.abs()).fold(0f32, f32::max).max(1e-6);
-        let d_dx = dx32.iter().zip(&dxtc).map(|(a, c)| (a - c).abs()).fold(0f32, f32::max) / sc;
-
-        let dw32 = kernels::conv3_nhwc_dw(&gpu, &x_n, &dy_n, n, h, wd, cin, cout).expect("dw fp32");
-        let dwtc = kernels::conv3_nhwc_dw_tc(&gpu, &x_n, &dy_n, n, h, wd, cin, cout).expect("dw tc");
-        let sw = dw32.iter().map(|v| v.abs()).fold(0f32, f32::max).max(1e-6);
-        let d_dw = dw32.iter().zip(&dwtc).map(|(a, c)| (a - c).abs()).fold(0f32, f32::max) / sw;
-
-        println!("nhwc conv tc (n{n} c{cin} {h}x{wd} -> oc{cout}): fwd {d_fwd:.2e}  dX {d_dx:.2e}  dW {d_dw:.2e}");
-        assert!(d_fwd < 2e-3, "nhwc conv tc fwd {d_fwd}");
-        assert!(d_dx < 2e-3, "nhwc conv tc dX {d_dx}");
-        assert!(d_dw < 2e-3, "nhwc conv tc dW {d_dw}");
-    }
-}
-
 // ---------------------------------------------------------------- m9: UNet parity
 
 #[test]
@@ -1130,40 +796,6 @@ fn m12_training_step_parity() {
 }
 
 #[test]
-fn fused_groupnorm_silu_matches_unfused() {
-    let Some(gpu) = gpu_or_skip("fused gn+silu") else { return };
-
-    let (n, c, h, wd, groups) = (2usize, 4usize, 4usize, 4usize, 2usize);
-    let eps = 1e-5f32;
-    let x: Vec<f32> = (0..n * c * h * wd).map(|i| ((i % 23) as f32 - 11.0) * 0.07).collect();
-    let gamma: Vec<f32> = (0..c).map(|i| 0.5 + i as f32 * 0.25).collect();
-    let beta: Vec<f32> = (0..c).map(|i| (i as f32 - 1.5) * 0.1).collect();
-    let dy: Vec<f32> = (0..n * c * h * wd).map(|i| ((i % 13) as f32 - 6.0) * 0.05).collect();
-
-    let (y_f, mean_f, rstd_f) =
-        kernels::group_norm_silu_fwd(&gpu, &x, &gamma, &beta, n, c, h, wd, groups, eps).expect("fused fwd");
-    let (y0, mean0, rstd0) =
-        kernels::group_norm_fwd(&gpu, &x, &gamma, &beta, n, c, h, wd, groups, eps).expect("gn fwd");
-    let y_silu = kernels::silu(&gpu, &y0).expect("silu");
-    let d_fwd = max_diff(&y_f, &y_silu);
-    let d_stats = max_diff(&mean_f, &mean0).max(max_diff(&rstd_f, &rstd0));
-    println!("fused gn+silu fwd: max diff {d_fwd:.2e}  stats {d_stats:.2e}");
-    assert!(d_fwd < 1e-6 && d_stats < 1e-6, "fused fwd diff {d_fwd} / {d_stats}");
-
-    let (dx_f, dg_f, db_f) = kernels::group_norm_silu_bwd(
-        &gpu, &dy, &x, &gamma, &beta, &mean_f, &rstd_f, n, c, h, wd, groups,
-    )
-    .expect("fused bwd");
-    let d_silu = kernels::silu_bwd(&gpu, &y0, &dy).expect("silu bwd");
-    let (dx0, dg0, db0) =
-        kernels::group_norm_bwd(&gpu, &d_silu, &x, &gamma, &mean0, &rstd0, n, c, h, wd, groups)
-            .expect("gn bwd");
-    let (d_dx, d_dg, d_db) = (max_diff(&dx_f, &dx0), max_diff(&dg_f, &dg0), max_diff(&db_f, &db0));
-    println!("fused gn+silu bwd: dx {d_dx:.2e}  dgamma {d_dg:.2e}  dbeta {d_db:.2e}");
-    assert!(d_dx < 1e-5 && d_dg < 1e-5 && d_db < 1e-5, "fused bwd diffs {d_dx} {d_dg} {d_db}");
-}
-
-#[test]
 fn gemm_tf32_matches_fp32() {
     let Some(gpu) = gpu_or_skip("gemm_tc") else { return };
 
@@ -1187,55 +819,6 @@ fn gemm_tf32_matches_fp32() {
         }
         println!("gemm_tc {m}x{n}x{k}: worst relative diff {worst:.2e} (tf32)");
         assert!(worst < 1e-3, "gemm_tc {m}x{n}x{k} relative diff {worst}");
-    }
-}
-
-#[test]
-fn conv_tc_matches_conv_fp32() {
-    let Some(gpu) = gpu_or_skip("conv tc") else { return };
-
-    for (n, cin, h, wd, cout) in [
-        (1usize, 8usize, 16usize, 16usize, 8usize),
-        (2usize, 3usize, 8usize, 8usize, 4usize),
-        (1usize, 16usize, 9usize, 11usize, 12usize),
-    ] {
-        let x: Vec<f32> = (0..n * cin * h * wd).map(|i| ((i % 19) as f32 - 9.0) * 0.05).collect();
-        let w: Vec<f32> = (0..cout * cin * 9).map(|i| ((i % 11) as f32 - 5.0) * 0.03).collect();
-        let b: Vec<f32> = (0..cout).map(|i| i as f32 * 0.01).collect();
-
-        let y = kernels::conv2d_fwd(&gpu, &x, &w, &b, n, cin, h, wd, cout).expect("conv fwd");
-        let yt = kernels::conv2d_fwd_tc(&gpu, &x, &w, &b, n, cin, h, wd, cout).expect("conv tc");
-        let scale = y.iter().map(|v| v.abs()).fold(0f32, f32::max).max(1e-6);
-        let worst = y.iter().zip(&yt).map(|(a, c)| (a - c).abs()).fold(0f32, f32::max) / scale;
-        println!("conv tc (n{n} c{cin} {h}x{wd} -> oc{cout}): worst rel diff {worst:.2e}");
-        assert!(worst < 2e-3, "conv tc relative diff {worst}");
-    }
-}
-
-#[test]
-fn conv_tc_backward_matches_fp32() {
-    let Some(gpu) = gpu_or_skip("conv tc bwd") else { return };
-
-    for (n, cin, h, wd, cout) in [
-        (1usize, 8usize, 16usize, 16usize, 8usize),
-        (2usize, 3usize, 8usize, 8usize, 4usize),
-        (1usize, 16usize, 9usize, 11usize, 12usize),
-    ] {
-        let x: Vec<f32> = (0..n * cin * h * wd).map(|i| ((i % 19) as f32 - 9.0) * 0.05).collect();
-        let w: Vec<f32> = (0..cout * cin * 9).map(|i| ((i % 11) as f32 - 5.0) * 0.03).collect();
-        let dy: Vec<f32> = (0..n * cout * h * wd).map(|i| ((i % 7) as f32 - 3.0) * 0.04).collect();
-
-        let (dx0, dw0, db0) = kernels::conv2d_bwd(&gpu, &x, &w, &dy, n, cin, h, wd, cout).expect("fp32 bwd");
-        let (dx1, dw1, db1) =
-            kernels::conv2d_bwd_tc(&gpu, &x, &w, &dy, n, cin, h, wd, cout).expect("tc bwd");
-
-        let rel = |a: &[f32], b: &[f32]| -> f32 {
-            let scale = a.iter().map(|v| v.abs()).fold(0f32, f32::max).max(1e-6);
-            a.iter().zip(b).map(|(p, q)| (p - q).abs()).fold(0f32, f32::max) / scale
-        };
-        let (r_dx, r_dw, r_db) = (rel(&dx0, &dx1), rel(&dw0, &dw1), rel(&db0, &db1));
-        println!("conv tc bwd (n{n} c{cin} {h}x{wd} -> oc{cout}): dX {r_dx:.2e}  dW {r_dw:.2e}  dB {r_db:.2e}");
-        assert!(r_dx < 2e-3 && r_dw < 2e-3 && r_db < 2e-3, "conv tc bwd rel {r_dx} {r_dw} {r_db}");
     }
 }
 

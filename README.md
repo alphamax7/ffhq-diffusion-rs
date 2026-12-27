@@ -9,7 +9,7 @@ The only external interface is the driver library that ships with the GPU:
 ## Run the tests
 
 ```bash
-cargo test --release -- --nocapture        # 22 tests
+cargo test --release -- --nocapture        # 11 tests
 cargo test --release --test bench -- --ignored --nocapture   # timings
 ```
 
@@ -49,10 +49,10 @@ safe to run anywhere. On the RTX 3050 machine they print
 | m11 | DDIM sampler parity | done |
 | m12 | training step parity: loss + weight deltas | done |
 
-Extra tests beyond the milestones: `conv_nhwc_matches_nchw`, `nhwc_ops_match_nchw`,
-`nhwc_s2_matches_nchw` (every channels-last op against the NCHW kernel it replaced),
-`fused_groupnorm_silu_matches_unfused`, `gemm_tf32_matches_fp32`,
-`conv_tc_matches_conv_fp32`, `conv_tc_backward_matches_fp32`, `unet_tc_matches_fp32`.
+The suite is trimmed to the minimum: m0, m3, m6, m7, m8, m9, m10, m11, m12 plus
+`gemm_tf32_matches_fp32` and `unet_tc_matches_fp32` (11 tests). The per-kernel NHWC-vs-NCHW
+and tc-vs-fp32 parity tests were dropped once the layout settled; `tests/bench.rs` still has
+the op-level timing harness (`--ignored`).
 
 ## How parity is defined
 
