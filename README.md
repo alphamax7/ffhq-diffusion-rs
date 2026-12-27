@@ -101,8 +101,10 @@ bwd 1.91 dX + 2.09 dW + 0.97 dB = 4.97 ms (was 8.93).
   (`conv_nhwc_tc_matches_fp32`, tolerance 2e-3). dX reads the weight in the (9, cout, cin)
   layout (`WeightCache::wt_dx`). The 1x1 convs (attention qkv/proj and the skip convs)
   also run on tensor cores — a 1x1 conv in NHWC is a plain GEMM over the pixels, so they
-  call the tested `gemm_tc` kernel (+ a transpose for dW). Tensor cores are the trainer
-  default; `--no-tc` drops back to the fp32 path (the parity oracle).
+  call the tested `gemm_tc` kernel (+ a transpose for dW), and the stride-2 downsample has
+  its own tc kernels (`conv3x3_s2_nhwc_*_tc`, same tile with stride-2 tap offsets and a
+  parity check in dX). Every conv is on tensor cores now; `--no-tc` drops back to the
+  fp32 path (the parity oracle).
 
 Not yet applied (the big ones): Winograd for the 3x3 convs, CUDA graphs, fp16 storage with
 fp32 accumulate, per-sample timesteps in the trainer.

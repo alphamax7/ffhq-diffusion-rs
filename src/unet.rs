@@ -774,6 +774,53 @@ fn conv1x1_bwd_dispatch(
     }
 }
 
+/// Stride-2 3x3 conv forward: fp32 implicit GEMM or tf32 tensor cores.
+#[allow(clippy::too_many_arguments)]
+fn conv3_s2_fwd_dispatch(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    wt: CUdeviceptr,
+    b: CUdeviceptr,
+    y: CUdeviceptr,
+    n: usize,
+    h: usize,
+    wd: usize,
+    cin: usize,
+    cout: usize,
+    tc: bool,
+) -> Result<(), String> {
+    if tc {
+        kernels::conv3x3_s2_nhwc_fwd_tc_raw(gpu, x, wt, b, y, n, h, wd, cin, cout)
+    } else {
+        kernels::conv3x3_s2_nhwc_fwd_raw(gpu, x, wt, b, y, n, h, wd, cin, cout)
+    }
+}
+
+/// Stride-2 3x3 conv backward: fp32 implicit GEMM or tf32 tensor cores.
+#[allow(clippy::too_many_arguments)]
+fn conv3_s2_bwd_dispatch(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    w: CUdeviceptr,
+    wdx: CUdeviceptr,
+    dy: CUdeviceptr,
+    dx: CUdeviceptr,
+    dw: CUdeviceptr,
+    db: CUdeviceptr,
+    n: usize,
+    h: usize,
+    wd: usize,
+    cin: usize,
+    cout: usize,
+    tc: bool,
+) -> Result<(), String> {
+    if tc {
+        kernels::conv3x3_s2_nhwc_bwd_tc_raw(gpu, x, wdx, dy, dx, dw, db, n, h, wd, cin, cout)
+    } else {
+        kernels::conv3x3_s2_nhwc_bwd_raw(gpu, x, w, dy, dx, dw, db, n, h, wd, cin, cout)
+    }
+}
+
 fn resblock_fwd_cache(
     gpu: &Gpu,
     rb: &ResBlockW,
@@ -974,7 +1021,7 @@ pub fn forward_with_cache(
             let wq = wc.wt_conv(gpu, w, c, c)?;
             let bq = wc.ptr(gpu, b)?;
             let y = gpu.alloc(n * c * (res / 2) * (res / 2))?;
-            kernels::conv3x3_s2_nhwc_fwd_raw(gpu, h.ptr(), wq, bq, y.ptr(), n, res, res, c, c)?;
+            conv3_s2_fwd_dispatch(gpu, h.ptr(), wq, bq, y.ptr(), n, res, res, c, c, tc)?;
             dbg_check("down conv", &y);
             h = y;
             res /= 2;
@@ -1459,9 +1506,10 @@ pub fn backward(
             let d_prev = Buffer::zeros(gpu, n * chprev * rprev * rprev)?;
             let g_w = Buffer::zeros(gpu, w.len())?;
             let g_b = Buffer::zeros(gpu, chprev)?;
-            kernels::conv3x3_s2_nhwc_bwd_raw(
-                gpu, x_in.ptr(), wq, d_cur.ptr(), d_prev.ptr(), g_w.ptr(), g_b.ptr(),
-                n, rprev, rprev, chprev, chprev,
+            let wq_dx = wc.wt_dx(gpu, w, chprev, chprev)?;
+            conv3_s2_bwd_dispatch(
+                gpu, x_in.ptr(), wq, wq_dx, d_cur.ptr(), d_prev.ptr(), g_w.ptr(), g_b.ptr(),
+                n, rprev, rprev, chprev, chprev, tc,
             )?;
             down_conv_grads[level - 1] = Some((g_w.to_vec()?, g_b.to_vec()?));
             d_cur = d_prev;
