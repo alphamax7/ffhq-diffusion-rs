@@ -11978,6 +11978,7 @@ pub const CONV3_NHWC_FWD_TC_PTX: &str = r#".version 8.0
     rem.u32 %r22, %r23, %r3;
     div.u32 %r24, %r23, %r3;
     rem.u32 %r25, %r24, %r2;
+    mul.lo.u32 %r24, %r24, %r3;
     setp.lt.u32 %p1, %r23, %r16;
     @!%p1 mov.u32 %r22, 0xFFFF0000;
     @!%p1 mov.u32 %r25, 0xFFFF0000;
@@ -11990,6 +11991,7 @@ pub const CONV3_NHWC_FWD_TC_PTX: &str = r#".version 8.0
     rem.u32 %r22, %r23, %r3;
     div.u32 %r24, %r23, %r3;
     rem.u32 %r25, %r24, %r2;
+    mul.lo.u32 %r24, %r24, %r3;
     setp.lt.u32 %p1, %r23, %r16;
     @!%p1 mov.u32 %r22, 0xFFFF0000;
     @!%p1 mov.u32 %r25, 0xFFFF0000;
@@ -12002,6 +12004,7 @@ pub const CONV3_NHWC_FWD_TC_PTX: &str = r#".version 8.0
     rem.u32 %r22, %r23, %r3;
     div.u32 %r24, %r23, %r3;
     rem.u32 %r25, %r24, %r2;
+    mul.lo.u32 %r24, %r24, %r3;
     setp.lt.u32 %p1, %r23, %r16;
     @!%p1 mov.u32 %r22, 0xFFFF0000;
     @!%p1 mov.u32 %r25, 0xFFFF0000;
@@ -12014,6 +12017,7 @@ pub const CONV3_NHWC_FWD_TC_PTX: &str = r#".version 8.0
     rem.u32 %r22, %r23, %r3;
     div.u32 %r24, %r23, %r3;
     rem.u32 %r25, %r24, %r2;
+    mul.lo.u32 %r24, %r24, %r3;
     setp.lt.u32 %p1, %r23, %r16;
     @!%p1 mov.u32 %r22, 0xFFFF0000;
     @!%p1 mov.u32 %r25, 0xFFFF0000;
@@ -12026,6 +12030,7 @@ pub const CONV3_NHWC_FWD_TC_PTX: &str = r#".version 8.0
     rem.u32 %r22, %r23, %r3;
     div.u32 %r24, %r23, %r3;
     rem.u32 %r25, %r24, %r2;
+    mul.lo.u32 %r24, %r24, %r3;
     setp.lt.u32 %p1, %r23, %r16;
     @!%p1 mov.u32 %r22, 0xFFFF0000;
     @!%p1 mov.u32 %r25, 0xFFFF0000;
@@ -12038,6 +12043,7 @@ pub const CONV3_NHWC_FWD_TC_PTX: &str = r#".version 8.0
     rem.u32 %r22, %r23, %r3;
     div.u32 %r24, %r23, %r3;
     rem.u32 %r25, %r24, %r2;
+    mul.lo.u32 %r24, %r24, %r3;
     setp.lt.u32 %p1, %r23, %r16;
     @!%p1 mov.u32 %r22, 0xFFFF0000;
     @!%p1 mov.u32 %r25, 0xFFFF0000;
@@ -12050,6 +12056,7 @@ pub const CONV3_NHWC_FWD_TC_PTX: &str = r#".version 8.0
     rem.u32 %r22, %r23, %r3;
     div.u32 %r24, %r23, %r3;
     rem.u32 %r25, %r24, %r2;
+    mul.lo.u32 %r24, %r24, %r3;
     setp.lt.u32 %p1, %r23, %r16;
     @!%p1 mov.u32 %r22, 0xFFFF0000;
     @!%p1 mov.u32 %r25, 0xFFFF0000;
@@ -12062,6 +12069,7 @@ pub const CONV3_NHWC_FWD_TC_PTX: &str = r#".version 8.0
     rem.u32 %r22, %r23, %r3;
     div.u32 %r24, %r23, %r3;
     rem.u32 %r25, %r24, %r2;
+    mul.lo.u32 %r24, %r24, %r3;
     setp.lt.u32 %p1, %r23, %r16;
     @!%p1 mov.u32 %r22, 0xFFFF0000;
     @!%p1 mov.u32 %r25, 0xFFFF0000;
@@ -12743,6 +12751,7 @@ pub const CONV3_NHWC_DX_TC_PTX: &str = r#".version 8.0
     rem.u32 %r22, %r23, %r3;
     div.u32 %r24, %r23, %r3;
     rem.u32 %r25, %r24, %r2;
+    mul.lo.u32 %r24, %r24, %r3;
     setp.lt.u32 %p1, %r23, %r16;
     @!%p1 mov.u32 %r22, 0xFFFF0000;
     @!%p1 mov.u32 %r25, 0xFFFF0000;
@@ -12755,6 +12764,7 @@ pub const CONV3_NHWC_DX_TC_PTX: &str = r#".version 8.0
     rem.u32 %r22, %r23, %r3;
     div.u32 %r24, %r23, %r3;
     rem.u32 %r25, %r24, %r2;
+    mul.lo.u32 %r24, %r24, %r3;
     setp.lt.u32 %p1, %r23, %r16;
     @!%p1 mov.u32 %r22, 0xFFFF0000;
     @!%p1 mov.u32 %r25, 0xFFFF0000;
@@ -12767,6 +12777,7 @@ pub const CONV3_NHWC_DX_TC_PTX: &str = r#".version 8.0
     rem.u32 %r22, %r23, %r3;
     div.u32 %r24, %r23, %r3;
     rem.u32 %r25, %r24, %r2;
+    mul.lo.u32 %r24, %r24, %r3;
     setp.lt.u32 %p1, %r23, %r16;
     @!%p1 mov.u32 %r22, 0xFFFF0000;
     @!%p1 mov.u32 %r25, 0xFFFF0000;
@@ -12779,6 +12790,7 @@ pub const CONV3_NHWC_DX_TC_PTX: &str = r#".version 8.0
     rem.u32 %r22, %r23, %r3;
     div.u32 %r24, %r23, %r3;
     rem.u32 %r25, %r24, %r2;
+    mul.lo.u32 %r24, %r24, %r3;
     setp.lt.u32 %p1, %r23, %r16;
     @!%p1 mov.u32 %r22, 0xFFFF0000;
     @!%p1 mov.u32 %r25, 0xFFFF0000;
@@ -12791,6 +12803,7 @@ pub const CONV3_NHWC_DX_TC_PTX: &str = r#".version 8.0
     rem.u32 %r22, %r23, %r3;
     div.u32 %r24, %r23, %r3;
     rem.u32 %r25, %r24, %r2;
+    mul.lo.u32 %r24, %r24, %r3;
     setp.lt.u32 %p1, %r23, %r16;
     @!%p1 mov.u32 %r22, 0xFFFF0000;
     @!%p1 mov.u32 %r25, 0xFFFF0000;
@@ -12803,6 +12816,7 @@ pub const CONV3_NHWC_DX_TC_PTX: &str = r#".version 8.0
     rem.u32 %r22, %r23, %r3;
     div.u32 %r24, %r23, %r3;
     rem.u32 %r25, %r24, %r2;
+    mul.lo.u32 %r24, %r24, %r3;
     setp.lt.u32 %p1, %r23, %r16;
     @!%p1 mov.u32 %r22, 0xFFFF0000;
     @!%p1 mov.u32 %r25, 0xFFFF0000;
@@ -12815,6 +12829,7 @@ pub const CONV3_NHWC_DX_TC_PTX: &str = r#".version 8.0
     rem.u32 %r22, %r23, %r3;
     div.u32 %r24, %r23, %r3;
     rem.u32 %r25, %r24, %r2;
+    mul.lo.u32 %r24, %r24, %r3;
     setp.lt.u32 %p1, %r23, %r16;
     @!%p1 mov.u32 %r22, 0xFFFF0000;
     @!%p1 mov.u32 %r25, 0xFFFF0000;
@@ -12827,6 +12842,7 @@ pub const CONV3_NHWC_DX_TC_PTX: &str = r#".version 8.0
     rem.u32 %r22, %r23, %r3;
     div.u32 %r24, %r23, %r3;
     rem.u32 %r25, %r24, %r2;
+    mul.lo.u32 %r24, %r24, %r3;
     setp.lt.u32 %p1, %r23, %r16;
     @!%p1 mov.u32 %r22, 0xFFFF0000;
     @!%p1 mov.u32 %r25, 0xFFFF0000;
