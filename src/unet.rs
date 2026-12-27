@@ -358,26 +358,6 @@ fn conv3(
     }
 }
 
-/// 3x3 conv backward, fp32 or tensor-core (tf32).
-fn conv3_bwd(
-    gpu: &Gpu,
-    x: &[f32],
-    w: &[f32],
-    dy: &[f32],
-    n: usize,
-    cin: usize,
-    h: usize,
-    wd: usize,
-    cout: usize,
-    tc: bool,
-) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>), String> {
-    if tc {
-        kernels::conv2d_bwd_tc(gpu, x, w, dy, n, cin, h, wd, cout)
-    } else {
-        kernels::conv2d_bwd(gpu, x, w, dy, n, cin, h, wd, cout)
-    }
-}
-
 fn resblock_fwd(
     gpu: &Gpu,
     rb: &ResBlockW,

@@ -24,6 +24,7 @@ struct Args {
     batch: usize,
     lr: f32,
     warmup: usize,
+    tc: bool,
     wd: f32,
     ema: f32,
     log_every: usize,
@@ -43,6 +44,7 @@ fn default_args() -> Args {
         batch: 8,
         lr: 2e-4,
         warmup: 500,
+        tc: false,
         wd: 0.0,
         ema: 0.9999,
         log_every: 10,
@@ -87,6 +89,7 @@ fn parse_args() -> Result<Args, String> {
             "--seed" => a.seed = val.parse::<u64>().map_err(|_| "bad --seed".to_string())?,
             "--lr" => a.lr = val.parse::<f32>().map_err(|_| "bad --lr".to_string())?,
             "--warmup" => a.warmup = num(&val, "--warmup")?,
+            "--tc" => a.tc = true,
             "--wd" => a.wd = val.parse::<f32>().map_err(|_| "bad --wd".to_string())?,
             "--ema" => a.ema = val.parse::<f32>().map_err(|_| "bad --ema".to_string())?,
             "--resume" => a.resume = true,
@@ -94,7 +97,8 @@ fn parse_args() -> Result<Args, String> {
                 println!(
                     "train --data <file.bin> --out <dir> [--steps N] [--batch N] [--lr F] [--wd F]\n\
                      \x20     [--ema F] [--log-every N] [--save-every N] [--sample-every N]\n\
-                     \x20     [--sample-steps N] [--sample-count N] [--seed N] [--resume]"
+                     \x20     [--sample-steps N] [--sample-count N] [--seed N] [--resume]\n\
+                     \x20     [--warmup N] [--tc]"
                 );
                 std::process::exit(0);
             }
@@ -286,7 +290,10 @@ fn run() -> Result<(), String> {
         unet::set_weights(&mut model, &weights)?;
         println!("resumed from {ckpt} at step {s}");
     }
-    println!("params: {n_params} in {n_tensors} tensors; steps {start_step}..{}", a.steps);
+    println!(
+        "params: {n_params} in {n_tensors} tensors; steps {start_step}..{}; tc={}",
+        a.steps, a.tc
+    );
 
     // device-resident optimiser state: weights, AdamW moments, EMA shadow, grad staging
     let mut w_dev: Vec<Buffer> = Vec::with_capacity(n_tensors);
@@ -350,13 +357,13 @@ fn run() -> Result<(), String> {
         }
 
         wc.clear(); // the weights changed last step
-        let (pred, cache) = unet::forward_with_cache(&gpu, &model, &xt, t as f32, true, &mut wc)?;
+        let (pred, cache) = unet::forward_with_cache(&gpu, &model, &xt, t as f32, a.tc, &mut wc)?;
         let n_el = pred.len() as f32;
         let loss: f32 =
             pred.iter().zip(&noise).map(|(p, q)| (p - q) * (p - q)).sum::<f32>() / n_el;
         let d_pred: Vec<f32> =
             pred.iter().zip(&noise).map(|(p, q)| 2.0 * (p - q) / n_el).collect();
-        let grads = unet::backward(&gpu, &model, &cache, &d_pred, true, &mut wc)?.flatten();
+        let grads = unet::backward(&gpu, &model, &cache, &d_pred, a.tc, &mut wc)?.flatten();
 
         step += 1;
         // linear LR warmup (same idea as the Python trainer's --warmup-steps)
