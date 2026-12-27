@@ -4696,12 +4696,12 @@ pub const GEMM_TC_PTX: &str = r#"
 )
 .maxntid 128
 {
-    .shared .align 4 .f32 sA[1056];
-    .shared .align 4 .f32 sB[1056];
+    .shared .align 16 .f32 sA[2112];
+    .shared .align 16 .f32 sB[2112];
 
-    .reg .pred %p<10>;
-    .reg .b32 %r<44>;
-    .reg .b64 %rd<20>;
+    .reg .pred %p<12>;
+    .reg .b32 %r<56>;
+    .reg .b64 %rd<24>;
     .reg .f32 %f<24>;
 
     ld.param.u32 %r1, [m];
@@ -4734,69 +4734,154 @@ pub const GEMM_TC_PTX: &str = r#"
     mov.f32 %f16, 0f00000000;
     mov.f32 %f17, 0f00000000;
 
-    mov.u64 %rd10, sA;
-    mov.u64 %rd11, sB;
+    mov.u32 %r40, 0;
+    mov.u32 %r41, 0;
 
-    mov.u32 %r15, 0;
-kt_loop:
-    setp.ge.u32 %p1, %r15, %r3;
-    @%p1 bra kt_done;
+    // ---- issue global->shared loads for k-tile %r41, stage %r40 ----
+    mul.lo.u32 %r50, %r40, 4224;
+    cvt.u64.u32 %rd13, %r50;
+    mov.u64 %rd10, sA;
+    add.u64 %rd10, %rd10, %rd13;
+    mov.u64 %rd11, sB;
+    add.u64 %rd11, %rd11, %rd13;
 
     mov.u32 %r16, 0;
-ld_a:
+p0_a:
     setp.ge.u32 %p1, %r16, 8;
-    @%p1 bra ld_a_done;
+    @%p1 bra p0_a_done;
     mad.lo.u32 %r17, %r16, 128, %r4;
     shr.u32 %r18, %r17, 5;
     and.b32 %r19, %r17, 31;
     add.u32 %r20, %r11, %r18;
-    add.u32 %r21, %r15, %r19;
+    add.u32 %r21, %r41, %r19;
     setp.lt.u32 %p2, %r20, %r1;
     setp.lt.u32 %p3, %r21, %r3;
     and.pred %p4, %p2, %p3;
-    mov.f32 %f0, 0f00000000;
     mul.wide.u32 %rd4, %r20, %r3;
     cvt.u64.u32 %rd5, %r21;
     add.u64 %rd6, %rd4, %rd5;
     shl.b64 %rd7, %rd6, 2;
     add.u64 %rd8, %rd1, %rd7;
-    @%p4 ld.global.f32 %f0, [%rd8];
     mad.lo.u32 %r22, %r18, 33, %r19;
     mul.wide.u32 %rd9, %r22, 4;
     add.u64 %rd12, %rd10, %rd9;
-    st.shared.f32 [%rd12], %f0;
+    @%p4 cp.async.ca.shared.global [%rd12], [%rd8], 4;
+    @!%p4 st.shared.f32 [%rd12], 0f00000000;
     add.u32 %r16, %r16, 1;
-    bra ld_a;
-ld_a_done:
+    bra p0_a;
+p0_a_done:
 
     mov.u32 %r16, 0;
-ld_b:
+p0_b:
     setp.ge.u32 %p1, %r16, 8;
-    @%p1 bra ld_b_done;
+    @%p1 bra p0_b_done;
     mad.lo.u32 %r17, %r16, 128, %r4;
     shr.u32 %r18, %r17, 5;
     and.b32 %r19, %r17, 31;
-    add.u32 %r20, %r15, %r18;
+    add.u32 %r20, %r41, %r18;
     add.u32 %r21, %r12, %r19;
     setp.lt.u32 %p2, %r20, %r3;
     setp.lt.u32 %p3, %r21, %r2;
     and.pred %p4, %p2, %p3;
-    mov.f32 %f0, 0f00000000;
     mul.wide.u32 %rd4, %r20, %r2;
     cvt.u64.u32 %rd5, %r21;
     add.u64 %rd6, %rd4, %rd5;
     shl.b64 %rd7, %rd6, 2;
     add.u64 %rd8, %rd2, %rd7;
-    @%p4 ld.global.f32 %f0, [%rd8];
     mad.lo.u32 %r22, %r18, 33, %r19;
     mul.wide.u32 %rd9, %r22, 4;
     add.u64 %rd12, %rd11, %rd9;
-    st.shared.f32 [%rd12], %f0;
+    @%p4 cp.async.ca.shared.global [%rd12], [%rd8], 4;
+    @!%p4 st.shared.f32 [%rd12], 0f00000000;
     add.u32 %r16, %r16, 1;
-    bra ld_b;
-ld_b_done:
+    bra p0_b;
+p0_b_done:
 
+    cp.async.commit_group;
+
+kt_loop:
+    setp.ge.u32 %p1, %r41, %r3;
+    @%p1 bra kt_done;
+
+    add.u32 %r42, %r41, 32;
+    setp.lt.u32 %p5, %r42, %r3;
+    @!%p5 bra kt_nonext;
+    xor.b32 %r43, %r40, 1;
+
+    // ---- issue global->shared loads for k-tile %r42, stage %r43 ----
+    mul.lo.u32 %r50, %r43, 4224;
+    cvt.u64.u32 %rd13, %r50;
+    mov.u64 %rd10, sA;
+    add.u64 %rd10, %rd10, %rd13;
+    mov.u64 %rd11, sB;
+    add.u64 %rd11, %rd11, %rd13;
+
+    mov.u32 %r16, 0;
+nx_a:
+    setp.ge.u32 %p1, %r16, 8;
+    @%p1 bra nx_a_done;
+    mad.lo.u32 %r17, %r16, 128, %r4;
+    shr.u32 %r18, %r17, 5;
+    and.b32 %r19, %r17, 31;
+    add.u32 %r20, %r11, %r18;
+    add.u32 %r21, %r42, %r19;
+    setp.lt.u32 %p2, %r20, %r1;
+    setp.lt.u32 %p3, %r21, %r3;
+    and.pred %p4, %p2, %p3;
+    mul.wide.u32 %rd4, %r20, %r3;
+    cvt.u64.u32 %rd5, %r21;
+    add.u64 %rd6, %rd4, %rd5;
+    shl.b64 %rd7, %rd6, 2;
+    add.u64 %rd8, %rd1, %rd7;
+    mad.lo.u32 %r22, %r18, 33, %r19;
+    mul.wide.u32 %rd9, %r22, 4;
+    add.u64 %rd12, %rd10, %rd9;
+    @%p4 cp.async.ca.shared.global [%rd12], [%rd8], 4;
+    @!%p4 st.shared.f32 [%rd12], 0f00000000;
+    add.u32 %r16, %r16, 1;
+    bra nx_a;
+nx_a_done:
+
+    mov.u32 %r16, 0;
+nx_b:
+    setp.ge.u32 %p1, %r16, 8;
+    @%p1 bra nx_b_done;
+    mad.lo.u32 %r17, %r16, 128, %r4;
+    shr.u32 %r18, %r17, 5;
+    and.b32 %r19, %r17, 31;
+    add.u32 %r20, %r42, %r18;
+    add.u32 %r21, %r12, %r19;
+    setp.lt.u32 %p2, %r20, %r3;
+    setp.lt.u32 %p3, %r21, %r2;
+    and.pred %p4, %p2, %p3;
+    mul.wide.u32 %rd4, %r20, %r2;
+    cvt.u64.u32 %rd5, %r21;
+    add.u64 %rd6, %rd4, %rd5;
+    shl.b64 %rd7, %rd6, 2;
+    add.u64 %rd8, %rd2, %rd7;
+    mad.lo.u32 %r22, %r18, 33, %r19;
+    mul.wide.u32 %rd9, %r22, 4;
+    add.u64 %rd12, %rd11, %rd9;
+    @%p4 cp.async.ca.shared.global [%rd12], [%rd8], 4;
+    @!%p4 st.shared.f32 [%rd12], 0f00000000;
+    add.u32 %r16, %r16, 1;
+    bra nx_b;
+nx_b_done:
+
+    cp.async.commit_group;
+    cp.async.wait_group 1;
+    bra kt_ready;
+kt_nonext:
+    cp.async.wait_group 0;
+kt_ready:
     bar.sync 0;
+
+    mul.lo.u32 %r50, %r40, 4224;
+    cvt.u64.u32 %rd13, %r50;
+    mov.u64 %rd10, sA;
+    add.u64 %rd10, %rd10, %rd13;
+    mov.u64 %rd11, sB;
+    add.u64 %rd11, %rd11, %rd13;
 
     mad.lo.u32 %r24, %r9, 16, %r13;
     add.u32 %r25, %r24, 8;
@@ -4877,7 +4962,9 @@ kk_loop:
     bra kk_loop;
 kk_done:
     bar.sync 0;
-    add.u32 %r15, %r15, 32;
+
+    mov.u32 %r41, %r42;
+    xor.b32 %r40, %r40, 1;
     bra kt_loop;
 kt_done:
 
