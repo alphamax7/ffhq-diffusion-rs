@@ -3,8 +3,9 @@
 //!     cargo run --release --bin sample -- --ckpt runs/ffhq64/last.bin --out runs/ffhq64/samples
 //!
 //! Loads `last.bin` (weights, AdamW moments, EMA shadow), picks the EMA weights (or the
-//! raw ones with `--weights raw`), runs DDIM from pure noise and writes one PPM per image
-//! plus a grid.
+//! raw ones with `--weights raw`), runs DDIM from pure noise and writes one PNG per image
+//! plus a grid (`--ppm` writes P6 PPM instead). The PNG encoder is ~40 lines of std only
+//! (stored deflate blocks), so the crate stays dependency-free.
 
 use std::fs;
 
@@ -22,6 +23,7 @@ struct Args {
     seed: u64,
     use_ema: bool,
     tc: bool,
+    ppm: bool,
 }
 
 fn default_args() -> Args {
@@ -33,6 +35,7 @@ fn default_args() -> Args {
         seed: 0,
         use_ema: true,
         tc: true,
+        ppm: false,
     }
 }
 
@@ -70,10 +73,12 @@ fn parse_args() -> Result<Args, String> {
             }
             "--no-tc" => a.tc = false,
             "--tc" => a.tc = true,
+            "--ppm" => a.ppm = true,
             "--help" | "-h" => {
                 println!(
                     "sample --ckpt runs/ffhq64/last.bin --out runs/ffhq64/samples\n\
-                     \x20     [--count 16] [--steps 50] [--seed 0] [--weights ema|raw] [--no-tc]"
+                     \x20     [--count 16] [--steps 50] [--seed 0] [--weights ema|raw]\n\
+                     \x20     [--no-tc] [--ppm]   (PNG is the default output)"
                 );
                 std::process::exit(0);
             }
@@ -84,11 +89,10 @@ fn parse_args() -> Result<Args, String> {
     Ok(a)
 }
 
-/// Write one [-1, 1] CHW image as a PPM (P6).
-fn write_image(path: &str, img: &[f32], size: usize) -> Result<(), String> {
+/// One [-1, 1] CHW image -> RGB8 rows (size*size*3 bytes).
+fn image_rgb(img: &[f32], size: usize) -> Vec<u8> {
     let hw = size * size;
-    let mut out: Vec<u8> = Vec::with_capacity(size * size * 3 + 32);
-    out.extend_from_slice(format!("P6\n{size} {size}\n255\n").as_bytes());
+    let mut out = Vec::with_capacity(hw * 3);
     for y in 0..size {
         for x in 0..size {
             for ch in 0..3 {
@@ -97,17 +101,16 @@ fn write_image(path: &str, img: &[f32], size: usize) -> Result<(), String> {
             }
         }
     }
-    fs::write(path, &out).map_err(|e| format!("write {path}: {e}"))
+    out
 }
 
-/// Write a grid of [-1, 1] CHW images as a PPM (P6).
-fn write_grid(path: &str, imgs: &[f32], count: usize, size: usize) -> Result<(), String> {
+/// Tile `count` images into a grid; returns (rgb, width, height).
+fn grid_rgb(imgs: &[f32], count: usize, size: usize) -> (Vec<u8>, usize, usize) {
     let cols = ((count as f64).sqrt().ceil() as usize).max(1);
     let rows = (count + cols - 1) / cols;
     let (w, h) = (cols * size, rows * size);
-    let mut out: Vec<u8> = Vec::with_capacity(w * h * 3 + 32);
-    out.extend_from_slice(format!("P6\n{w} {h}\n255\n").as_bytes());
     let hw = size * size;
+    let mut out = vec![0u8; w * h * 3];
     for r in 0..rows {
         for y in 0..size {
             for c in 0..cols {
@@ -119,12 +122,87 @@ fn write_grid(path: &str, imgs: &[f32], count: usize, size: usize) -> Result<(),
                         } else {
                             -1.0
                         };
-                        out.push(((v.clamp(-1.0, 1.0) + 1.0) * 127.5) as u8);
+                        let o = ((r * size + y) * w + (c * size + x)) * 3 + ch;
+                        out[o] = ((v.clamp(-1.0, 1.0) + 1.0) * 127.5) as u8;
                     }
                 }
             }
         }
     }
+    (out, w, h)
+}
+
+/// Write raw RGB8 as a binary PPM (P6).
+fn write_ppm(path: &str, rgb: &[u8], w: usize, h: usize) -> Result<(), String> {
+    let mut out: Vec<u8> = Vec::with_capacity(rgb.len() + 32);
+    out.extend_from_slice(format!("P6\n{w} {h}\n255\n").as_bytes());
+    out.extend_from_slice(rgb);
+    fs::write(path, &out).map_err(|e| format!("write {path}: {e}"))
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for &b in data {
+        c ^= b as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+        }
+    }
+    !c
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for &x in data {
+        a = (a + x as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    (b << 16) | a
+}
+
+fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let mut crc_in = Vec::with_capacity(4 + data.len());
+    crc_in.extend_from_slice(kind);
+    crc_in.extend_from_slice(data);
+    out.extend_from_slice(&crc32(&crc_in).to_be_bytes());
+}
+
+/// Write RGB8 as a PNG: 8-bit truecolour, filter 0 per row, zlib stream made of stored
+/// (uncompressed) deflate blocks. Valid PNG, no compressor needed.
+fn write_png(path: &str, rgb: &[u8], w: usize, h: usize) -> Result<(), String> {
+    let mut raw = Vec::with_capacity((w * 3 + 1) * h);
+    for y in 0..h {
+        raw.push(0u8);
+        raw.extend_from_slice(&rgb[y * w * 3..(y + 1) * w * 3]);
+    }
+    let mut z: Vec<u8> = vec![0x78, 0x01];
+    let mut off = 0usize;
+    loop {
+        let n = (raw.len() - off).min(65535);
+        let last = off + n >= raw.len();
+        z.push(if last { 1 } else { 0 });
+        z.extend_from_slice(&(n as u16).to_le_bytes());
+        z.extend_from_slice(&(!(n as u16)).to_le_bytes());
+        z.extend_from_slice(&raw[off..off + n]);
+        off += n;
+        if last {
+            break;
+        }
+    }
+    z.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&(w as u32).to_be_bytes());
+    ihdr.extend_from_slice(&(h as u32).to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    png_chunk(&mut out, b"IHDR", &ihdr);
+    png_chunk(&mut out, b"IDAT", &z);
+    png_chunk(&mut out, b"IEND", &[]);
     fs::write(path, &out).map_err(|e| format!("write {path}: {e}"))
 }
 
@@ -181,12 +259,23 @@ fn run() -> Result<(), String> {
     }
 
     fs::create_dir_all(&a.out).map_err(|e| format!("mkdir {}: {e}", a.out))?;
+    let ext = if a.ppm { "ppm" } else { "png" };
     for i in 0..a.count {
-        let path = format!("{}/sample_{:03}.ppm", a.out, i);
-        write_image(&path, &x[i * per..(i + 1) * per], size)?;
+        let rgb = image_rgb(&x[i * per..(i + 1) * per], size);
+        let path = format!("{}/sample_{:03}.{ext}", a.out, i);
+        if a.ppm {
+            write_ppm(&path, &rgb, size, size)?;
+        } else {
+            write_png(&path, &rgb, size, size)?;
+        }
     }
-    let grid = format!("{}/grid.ppm", a.out);
-    write_grid(&grid, &x, a.count, size)?;
+    let (grgb, gw, gh) = grid_rgb(&x, a.count, size);
+    let grid = format!("{}/grid.{ext}", a.out);
+    if a.ppm {
+        write_ppm(&grid, &grgb, gw, gh)?;
+    } else {
+        write_png(&grid, &grgb, gw, gh)?;
+    }
     println!("wrote {} images + {grid}", a.count);
     Ok(())
 }

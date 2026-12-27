@@ -96,20 +96,23 @@ cargo run --release --bin sample -- --ckpt runs/ffhq64/last.bin --out runs/ffhq6
 ```
 
 Loads the checkpoint, takes the EMA weights, runs DDIM from pure noise, writes
-`sample_000.ppm` … and `grid.ppm` (all images tiled).
+`sample_000.png` … and `grid.png` (all images tiled).
 
 | flag | default | meaning |
 | --- | --- | --- |
 | `--ckpt PATH` | `runs/ffhq64/last.bin` | checkpoint to load |
-| `--out DIR` | `runs/ffhq64/samples` | where the PPM files go |
+| `--out DIR` | `runs/ffhq64/samples` | where the image files go |
 | `--count N` | 16 | images to generate |
 | `--steps N` | 50 | DDIM steps (the schedule is linear from t=999 down to 0) |
 | `--seed N` | 0 | initial noise seed |
 | `--weights ema\|raw` | `ema` | EMA shadow or the live weights |
 | `--no-tc` | off | sample on the fp32 path |
+| `--ppm` | off | write P6 PPM instead of PNG |
 
-PPM is a header + raw RGB bytes; convert with ImageMagick (`magick grid.ppm grid.png`),
-Pillow (`Image.open("grid.ppm").save("grid.png")`) or ffmpeg.
+The PNG writer is part of the binary (about 40 lines of std): 8-bit truecolour, filter 0
+per row, a zlib stream made of *stored* (uncompressed) deflate blocks, CRC-32 per chunk
+and Adler-32 for the stream — valid PNG without any crate, just bigger than a compressed
+one. `--ppm` writes the older P6 files (a header + raw RGB bytes).
 
 ---
 

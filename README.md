@@ -157,9 +157,9 @@ low/mid/high noise levels.
     cargo run --release --bin sample -- --ckpt runs/ffhq64/last.bin --out runs/ffhq64/samples
 
 Loads the checkpoint, takes the EMA weights (the raw weights with `--weights raw`), runs DDIM
-from pure noise and writes `sample_000.ppm` ... one P6 file per image plus `grid.ppm`.
+from pure noise and writes `sample_000.png` ... one PNG per image plus `grid.png`.
 Options: `--count N` (default 16), `--steps N` (DDIM steps, default 50), `--seed N`,
-`--weights ema|raw`, `--no-tc`.
+`--weights ema|raw`, `--no-tc`, `--ppm` (P6 PPM instead of PNG).
 
-PPM is a plain binary format; convert it with anything (`magick grid.ppm grid.png`, Pillow,
-ffmpeg) if you want PNG/JPG.
+The PNG encoder is built into the binary (stored deflate blocks + CRC-32/Adler-32, no
+crate), so the output opens in any image viewer.
