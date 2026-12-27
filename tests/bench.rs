@@ -134,6 +134,13 @@ fn bench_ops() {
         .unwrap();
     });
     println!("bench  conv3x3 nhwc fwd WINO-F 64ch 64x64 {ms:8.2} ms");
+    let ms = bench(3, || {
+        kernels::conv3_nhwc_fwd_f16_raw(
+            &gpu, bx_nhwc.ptr(), bu_wino.ptr(), bb_wino.ptr(), by_wino.ptr(), n, h, wd, c, oc,
+        )
+        .unwrap();
+    });
+    println!("bench  conv3x3 nhwc fwd F16 64ch 64x64   {ms:8.2} ms");
 
     let gamma = vec![1.0f32; c];
     let beta = vec![0.0f32; c];
@@ -309,16 +316,18 @@ fn bench_sweep() {
     let m = unet::random_unet(unet::ffhq64_config(), 0x1234_5678_9abc_def0);
     let x: Vec<f32> = (0..3 * 64 * 64).map(|i| ((i % 19) as f32 - 9.0) * 0.01).collect();
 
-    let combos: [(&str, bool, u8); 4] = [
-        ("fp32", false, 0),
-        ("tc", true, 0),
-        ("tc+wino", true, 1),
-        ("tc+wino2", true, 2),
+    let combos: [(&str, bool, u8, bool); 5] = [
+        ("fp32", false, 0, false),
+        ("tc", true, 0, false),
+        ("tc+f16", true, 0, true),
+        ("tc+wino", true, 1, false),
+        ("tc+wino2", true, 2, false),
     ];
 
     let mut rows: Vec<(String, f64, f64)> = Vec::new();
-    for (name, tc, wino) in combos {
+    for (name, tc, wino, f16) in combos {
         unet::set_wino_mode(wino);
+        unet::set_f16_mode(f16);
         let mut wc = unet::WeightCache::new();
         // warm the pool and the weight cache once before timing
         unet::forward_with_cache(&gpu, &m, &x, 500.0, tc, &mut wc).expect("forward");
@@ -344,4 +353,5 @@ fn bench_sweep() {
     }
     println!("sweep  fastest: {} ({:.2} ms)", rows[0].0, rows[0].1 + rows[0].2);
     unet::set_wino_mode(0);
+    unet::set_f16_mode(false);
 }

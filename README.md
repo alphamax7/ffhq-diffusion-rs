@@ -108,6 +108,10 @@ bwd 1.91 dX + 2.09 dW + 0.97 dB = 4.97 ms (was 8.93).
   its own tc kernels (`conv3x3_s2_nhwc_*_tc`, same tile with stride-2 tap offsets and a
   parity check in dX). Every conv is on tensor cores now; `--no-tc` drops back to the
   fp32 path (the parity oracle).
+- f16 tensor-core convs (`mma.m16n8k16`, f32 accumulate) for the stride-1 3x3 convs are
+  **opt-in**: `--f16` / `FFHQ_F16=1`. The shared tiles are f16 with stride 34 halves, the
+  tile that was [k][x] is stored transposed so the two k values of a fragment are one
+  aligned 32-bit shared word; activations stay f32 in memory.
 - Winograd F(2x2, 3x3) forward for the stride-1 3x3 convs is **opt-in**: `FFHQ_WINO=1`
   (weight transform `G g G^T` cached in `WeightCache`, the input transform `B^T d B`
   fused into the GEMM's A-tile load so V is never written, one `wino_gemm_fused` launch

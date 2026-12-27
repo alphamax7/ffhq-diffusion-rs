@@ -700,6 +700,27 @@ fn time_embedding_cache_ts(m: &Unet, ts: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<f32
 }
 
 /// Winograd F(2x2, 3x3) forward is opt-in: set FFHQ_WINO=1 (it changes the numerics).
+/// f16 tensor-core convs (m16n8k16, f32 accumulate) for the stride-1 3x3 convs.
+/// Unset falls back to the `FFHQ_F16` env var. Takes precedence over the Winograd mode.
+static F16_MODE: AtomicU8 = AtomicU8::new(255);
+
+pub fn set_f16_mode(on: bool) {
+    F16_MODE.store(if on { 1 } else { 0 }, Ordering::Relaxed);
+}
+
+pub fn f16_enabled() -> bool {
+    let m = F16_MODE.load(Ordering::Relaxed);
+    if m != 255 {
+        return m != 0;
+    }
+    let v = match std::env::var("FFHQ_F16").unwrap_or_default().as_str() {
+        "" | "0" => 0,
+        _ => 1,
+    };
+    F16_MODE.store(v, Ordering::Relaxed);
+    v != 0
+}
+
 static WINO_MODE: AtomicU8 = AtomicU8::new(255);
 
 /// Winograd F(2x2, 3x3) forward mode for the stride-1 3x3 convs (only with tc):
@@ -754,6 +775,9 @@ fn conv3_fwd_dispatch(
     tc: bool,
     wc: &mut WeightCache,
 ) -> Result<(), String> {
+    if tc && f16_enabled() {
+        return kernels::conv3_nhwc_fwd_f16_raw(gpu, x, wt, b, y, n, h, wd, cin, cout);
+    }
     if tc && cin % 4 == 0 && cout % 4 == 0 {
         let mode = wino_mode();
         if mode != 0 {
@@ -791,7 +815,9 @@ fn conv3_bwd_dispatch(
     cout: usize,
     tc: bool,
 ) -> Result<(), String> {
-    if tc {
+    if tc && f16_enabled() {
+        kernels::conv3_nhwc_bwd_f16_raw(gpu, x, wdx, dy, dx, dw, db, n, h, wd, cin, cout)
+    } else if tc {
         kernels::conv3_nhwc_bwd_tc_raw(gpu, x, wdx, dy, dx, dw, db, n, h, wd, cin, cout)
     } else {
         kernels::conv3_nhwc_bwd_raw(gpu, x, w, dy, dx, dw, db, n, h, wd, cin, cout)

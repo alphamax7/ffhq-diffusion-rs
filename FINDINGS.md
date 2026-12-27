@@ -182,7 +182,8 @@ tc-vs-fp32 parity tests were dropped once the layout settled; `tests/bench.rs`
 
 - Winograd F(2×2, 3×3) backward (the forward is in, opt-in via `FFHQ_WINO=1`; the backward
   needs the adjoint input transform, whose overlapping tiles accumulate into dX).
-- fp16 storage with fp32 accumulate.
+- fp16 conv kernels are in (`--f16`): m16n8k16 on f16 shared tiles, f32 accumulate;
+  activations still f32 in global memory (converted on load).
 - CUDA graph capture: launch overhead is ~2-3 ms of a 1.9 s step (~0.2 %), not worth the
   driver plumbing.
 - Occupancy at 16×16 / 8×8 in the n=1 bench (only 8 and 2 pixel-tiles per level; at

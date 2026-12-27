@@ -25,6 +25,7 @@ struct Args {
     warmup: usize,
     tc: bool,
     wino: u8,
+    f16: u8,
     wd: f32,
     ema: f32,
     log_every: usize,
@@ -46,6 +47,7 @@ fn default_args() -> Args {
         warmup: 500,
         tc: true,
         wino: 255,
+        f16: 255,
         wd: 0.0,
         ema: 0.9999,
         log_every: 10,
@@ -92,6 +94,8 @@ fn parse_args() -> Result<Args, String> {
             "--warmup" => a.warmup = num(&val, "--warmup")?,
             "--tc" => a.tc = true,
             "--no-tc" => a.tc = false,
+            "--f16" => a.f16 = 1,
+            "--no-f16" => a.f16 = 0,
             "--wino" => a.wino = 1,
             "--wino2" => a.wino = 2,
             "--no-wino" => a.wino = 0,
@@ -103,8 +107,8 @@ fn parse_args() -> Result<Args, String> {
                     "train --data <file.bin> --out <dir> [--steps N] [--batch N] [--lr F] [--wd F]\n\
                      \x20     [--ema F] [--log-every N] [--save-every N] [--sample-every N]\n\
                      \x20     [--sample-steps N] [--sample-count N] [--seed N] [--resume]\n\
-                     \x20     [--warmup N] [--no-tc] [--wino|--wino2|--no-wino]\n\
-                     \x20     (tensor cores are on by default; wino: fused / two-pass Winograd)"
+                     \x20     [--warmup N] [--no-tc] [--f16|--no-f16] [--wino|--wino2|--no-wino]\n\
+                     \x20     (tensor cores on by default; f16: m16n8k16 convs; wino: Winograd)"
                 );
                 std::process::exit(0);
             }
@@ -188,6 +192,9 @@ fn run() -> Result<(), String> {
     if a.wino != 255 {
         unet::set_wino_mode(a.wino);
     }
+    if a.f16 != 255 {
+        unet::set_f16_mode(a.f16 == 1);
+    }
     let gpu = Gpu::new()?;
     println!("device: {}", gpu.name);
 
@@ -220,10 +227,11 @@ fn run() -> Result<(), String> {
         println!("resumed from {ckpt} at step {s}");
     }
     println!(
-        "params: {n_params} in {n_tensors} tensors; steps {start_step}..{}; tc={} wino={}",
+        "params: {n_params} in {n_tensors} tensors; steps {start_step}..{}; tc={} wino={} f16={}",
         a.steps,
         a.tc,
-        if a.tc { unet::wino_name() } else { "off" }
+        if a.tc { unet::wino_name() } else { "off" },
+        a.tc && unet::f16_enabled()
     );
 
     // device-resident optimiser state: weights, AdamW moments, EMA shadow, grad staging

@@ -37,8 +37,8 @@ The benches are `#[ignore]`d:
 cargo test --release --test bench -- --ignored --nocapture --test-threads=1
 ```
 
-`bench_sweep` times every combination of the switches (tensor cores on/off x Winograd
-off/fused/two-pass) on the real UNet shape and prints a ranking:
+`bench_sweep` times every combination of the switches (fp32, tc, tc+f16, tc+wino,
+tc+wino2) on the real UNet shape and prints a ranking:
 
 ```bash
 cargo test --release --test bench -- --ignored --nocapture --test-threads=1 bench_sweep
@@ -67,6 +67,8 @@ AdamW, EMA shadow update.
 | `--wd F` | 0.0 | AdamW weight decay |
 | `--ema F` | 0.9999 | EMA decay of the shadow weights |
 | `--no-tc` | off | use the fp32 conv kernels instead of tf32 tensor cores |
+| `--f16` | off | f16 tensor-core convs (`mma.m16n8k16`, f32 accumulate) for the stride-1 3x3 convs |
+| `--no-f16` | | force f16 off (overrides `FFHQ_F16`) |
 | `--wino` | off | Winograd F(2x2, 3x3) forward, input transform fused into the GEMM |
 | `--wino2` | off | Winograd forward, two-pass (wino_in + wino_gemm) |
 | `--no-wino` | | force Winograd off (overrides `FFHQ_WINO`) |
