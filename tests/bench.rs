@@ -114,12 +114,28 @@ fn bench_ops() {
     });
     println!("bench  conv3x3 nhwc dW  TC 64ch 64x64 {ms:8.2} ms");
 
-    // Winograd F(2x2, 3x3) forward on tf32 tensor cores (opt-in in the UNet: FFHQ_WINO=1)
+    // The lines above call the host wrappers (upload + launch + download). The ones below
+    // time the kernels alone on device buffers, so they are the fair comparison.
     let u_wino = kernels::wino_weight_host(&w, c, oc);
     let bx_nhwc = Buffer::from_slice(&gpu, &x_nhwc).unwrap();
+    let bwt = Buffer::from_slice(&gpu, &wt).unwrap();
     let bu_wino = Buffer::from_slice(&gpu, &u_wino).unwrap();
     let bb_wino = Buffer::from_slice(&gpu, &b).unwrap();
     let by_wino = Buffer::zeros(&gpu, n * h * wd * oc).unwrap();
+    let bdy_nhwc = Buffer::from_slice(&gpu, &dy_nhwc).unwrap();
+    let bw = Buffer::from_slice(&gpu, &w).unwrap();
+    let ms = bench(3, || {
+        kernels::conv3_nhwc_fwd_tc_raw(
+            &gpu, bx_nhwc.ptr(), bwt.ptr(), bb_wino.ptr(), by_wino.ptr(), n, h, wd, c, oc,
+        )
+        .unwrap();
+    });
+    println!("bench  conv3x3 nhwc fwd TCraw 64ch 64x64   {ms:8.2} ms");
+    let ms = bench(3, || {
+        kernels::conv3_nhwc_dx_tc_raw(&gpu, bdy_nhwc.ptr(), bw.ptr(), by_wino.ptr(), n, h, wd, c, oc)
+            .unwrap();
+    });
+    println!("bench  conv3x3 nhwc dX TCraw 64ch 64x64   {ms:8.2} ms");
     let ms = bench(3, || {
         kernels::conv3_nhwc_fwd_wino_raw(
             &gpu, bx_nhwc.ptr(), bu_wino.ptr(), bb_wino.ptr(), by_wino.ptr(), n, h, wd, c, oc,
@@ -140,7 +156,7 @@ fn bench_ops() {
         )
         .unwrap();
     });
-    println!("bench  conv3x3 nhwc fwd F16 64ch 64x64   {ms:8.2} ms");
+    println!("bench  conv3x3 nhwc fwd F16raw 64ch 64x64 {ms:8.2} ms");
 
     let gamma = vec![1.0f32; c];
     let beta = vec![0.0f32; c];

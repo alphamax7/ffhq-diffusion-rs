@@ -66,7 +66,19 @@ fn parse_args() -> Result<Args, String> {
     let mut i = 0usize;
     while i < argv.len() {
         let key = argv[i].clone();
-        let flag = matches!(key.as_str(), "--resume" | "--help" | "-h");
+        let flag = matches!(
+            key.as_str(),
+            "--resume"
+                | "--help"
+                | "-h"
+                | "--tc"
+                | "--no-tc"
+                | "--f16"
+                | "--no-f16"
+                | "--wino"
+                | "--wino2"
+                | "--no-wino"
+        );
         let val: String = if flag {
             String::new()
         } else {
