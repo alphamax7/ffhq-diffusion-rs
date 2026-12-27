@@ -747,6 +747,45 @@ fn m11_ddim_sampler() {
     assert!(d_loop < 1e-5, "ddim loop max diff {d_loop}");
 }
 
+// ---------------------------------------------------------------- NHWC conv parity
+
+#[test]
+fn conv_nhwc_matches_nchw() {
+    announce();
+    let Some(gpu) = gpu_or_skip("conv_nhwc") else { return };
+
+    // ragged shapes on purpose: n > 1, wd not a multiple of 32, cin != cout
+    let (n, c, h, wd, oc) = (2usize, 5usize, 9usize, 11usize, 7usize);
+    let x: Vec<f32> = (0..n * c * h * wd).map(|i| ((i % 19) as f32 - 9.0) * 0.05).collect();
+    let w: Vec<f32> = (0..oc * c * 9).map(|i| ((i % 11) as f32 - 5.0) * 0.03).collect();
+    let b: Vec<f32> = (0..oc).map(|i| i as f32 * 0.01).collect();
+    let dy: Vec<f32> = (0..n * oc * h * wd).map(|i| ((i % 7) as f32 - 3.0) * 0.04).collect();
+
+    let x_nhwc = kernels::nchw_to_nhwc(&x, n, c, h, wd);
+    let wt = kernels::transpose_conv_weight(&w, c, oc);
+
+    let y_ref = kernels::conv2d_fwd(&gpu, &x, &w, &b, n, c, h, wd, oc).expect("nchw fwd");
+    let y = kernels::conv3_nhwc_fwd(&gpu, &x_nhwc, &wt, &b, n, h, wd, c, oc).expect("nhwc fwd");
+    let y = kernels::nhwc_to_nchw(&y, n, oc, h, wd);
+    let d_fwd = max_diff(&y, &y_ref);
+    println!("nhwc conv fwd (n{n} c{c} {h}x{wd} -> oc{oc}): max diff {d_fwd:.2e}");
+    assert!(d_fwd < 1e-4, "nhwc fwd max diff {d_fwd}");
+
+    let dy_nhwc = kernels::nchw_to_nhwc(&dy, n, oc, h, wd);
+    let (dx_ref, dw_ref, db_ref) =
+        kernels::conv2d_bwd(&gpu, &x, &w, &dy, n, c, h, wd, oc).expect("nchw bwd");
+    let dx = kernels::conv3_nhwc_dx(&gpu, &dy_nhwc, &w, n, h, wd, c, oc).expect("nhwc dx");
+    let dx = kernels::nhwc_to_nchw(&dx, n, c, h, wd);
+    let dw = kernels::conv3_nhwc_dw(&gpu, &x_nhwc, &dy_nhwc, n, h, wd, c, oc).expect("nhwc dw");
+    let db = kernels::conv3_nhwc_db(&gpu, &dy_nhwc, n, h, wd, oc).expect("nhwc db");
+    let (d_dx, d_dw, d_db) =
+        (max_diff(&dx, &dx_ref), max_diff(&dw, &dw_ref), max_diff(&db, &db_ref));
+    println!("nhwc conv bwd: dX {d_dx:.2e}  dW {d_dw:.2e}  dB {d_db:.2e}");
+    assert!(d_dx < 1e-4, "nhwc dX max diff {d_dx}");
+    assert!(d_dw < 1e-4, "nhwc dW max diff {d_dw}");
+    assert!(d_db < 1e-4, "nhwc dB max diff {d_db}");
+}
+
 // ---------------------------------------------------------------- m9: UNet parity
 
 #[test]

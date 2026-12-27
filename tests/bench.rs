@@ -79,6 +79,27 @@ fn bench_ops() {
     });
     println!("bench  conv3x3 bwd TC 64ch 64x64     {ms:8.2} ms");
 
+    // NHWC implicit-GEMM conv at the same shape
+    let x_nhwc = kernels::nchw_to_nhwc(&x, n, c, h, wd);
+    let wt = kernels::transpose_conv_weight(&w, c, oc);
+    let ms = bench(3, || {
+        kernels::conv3_nhwc_fwd(&gpu, &x_nhwc, &wt, &b, n, h, wd, c, oc).unwrap();
+    });
+    println!("bench  conv3x3 nhwc fwd 64ch 64x64   {ms:8.2} ms");
+    let dy_nhwc = kernels::nchw_to_nhwc(&dy, n, oc, h, wd);
+    let ms = bench(3, || {
+        kernels::conv3_nhwc_dx(&gpu, &dy_nhwc, &w, n, h, wd, c, oc).unwrap();
+    });
+    println!("bench  conv3x3 nhwc dX  64ch 64x64   {ms:8.2} ms");
+    let ms = bench(3, || {
+        kernels::conv3_nhwc_dw(&gpu, &x_nhwc, &dy_nhwc, n, h, wd, c, oc).unwrap();
+    });
+    println!("bench  conv3x3 nhwc dW  64ch 64x64   {ms:8.2} ms");
+    let ms = bench(3, || {
+        kernels::conv3_nhwc_db(&gpu, &dy_nhwc, n, h, wd, oc).unwrap();
+    });
+    println!("bench  conv3x3 nhwc dB  64ch 64x64   {ms:8.2} ms");
+
     let gamma = vec![1.0f32; c];
     let beta = vec![0.0f32; c];
     let ms = bench(3, || {
