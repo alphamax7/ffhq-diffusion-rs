@@ -11288,7 +11288,7 @@ pub fn conv3_nhwc_db_raw(
         &mut p_pixels as *mut u32 as *mut c_void,
         &mut p_cout as *mut u32 as *mut c_void,
     ];
-    func.launch((((cout + 127) / 128) as u32, 1, 1), (256, 1, 1), 0, &mut params)
+    func.launch((((cout + 127) / 128) as u32, 1, 1), (128, 1, 1), 0, &mut params)
 }
 
 #[allow(clippy::too_many_arguments)]
