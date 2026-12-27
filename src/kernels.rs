@@ -1730,6 +1730,7 @@ af_mx_skip:
     bra af_mx;
 af_mx_done:
     ld.shared.f32 %f10, [%rd6];
+    bar.sync 0;
 
     mov.f32 %f9, 0f00000000;
     mov.u32 %r12, %r5;
@@ -1773,6 +1774,7 @@ af_sm_skip:
     bra af_sm;
 af_sm_done:
     ld.shared.f32 %f9, [%rd6];
+    bar.sync 0;
 
     mov.u32 %r12, %r5;
 af_nj:
@@ -1937,6 +1939,7 @@ ab_mx_skip:
     bra ab_mx;
 ab_mx_done:
     ld.shared.f32 %f10, [%rd6];
+    bar.sync 0;
 
     mov.f32 %f9, 0f00000000;
     mov.u32 %r12, %r5;
@@ -1980,6 +1983,7 @@ ab_sm_skip:
     bra ab_sm;
 ab_sm_done:
     ld.shared.f32 %f9, [%rd6];
+    bar.sync 0;
 
     mov.u32 %r12, %r5;
 ab_nj:
@@ -2067,6 +2071,7 @@ ab_rsm_skip:
     bra ab_rsm;
 ab_rsm_done:
     ld.shared.f32 %f9, [%rd6];
+    bar.sync 0;
 
     // dS[j] = p[j] * (dP[j] - rowsum)
     mov.u32 %r12, %r5;
