@@ -809,6 +809,20 @@ fn attn_fwd_cache(
 }
 
 /// Forward, keeping everything the backward pass needs.
+
+/// Debug-only finiteness check, enabled with the FFHQ_DEBUG environment variable.
+fn dbg_check(tag: &str, b: &Buffer) {
+    if std::env::var_os("FFHQ_DEBUG").is_none() {
+        return;
+    }
+    if let Ok(v) = b.to_vec() {
+        let bad = v.iter().filter(|x| !x.is_finite()).count();
+        if bad > 0 {
+            println!("  [debug] {tag}: {bad}/{} non-finite", v.len());
+        }
+    }
+}
+
 pub fn forward_with_cache(
     gpu: &Gpu,
     m: &Unet,
@@ -829,6 +843,7 @@ pub fn forward_with_cache(
     let ib = wc.ptr(gpu, &m.init_b)?;
     let mut h = gpu.alloc(n * cfg.base_channels * h0 * h0)?;
     kernels::conv3_fwd_raw(gpu, bx.ptr(), iw, ib, h.ptr(), n, cfg.in_ch, h0, h0, cfg.base_channels, tc)?;
+    dbg_check("init conv", &h);
 
     let mut skips: Vec<Buffer> = Vec::new();
     let mut down_cache: Vec<Vec<BlockCache>> = Vec::new();
@@ -840,11 +855,13 @@ pub fn forward_with_cache(
                 Block::Res(rb) => {
                     let (out, c) = resblock_fwd_cache(gpu, rb, h, &temb, n, res, res, tc, wc)?;
                     h = out;
+                    dbg_check("down resblock", &h);
                     bc.push(BlockCache::Res(c));
                 }
                 Block::Attn(aw) => {
                     let (out, c) = attn_fwd_cache(gpu, aw, h, n, res, res, cfg.heads, wc)?;
                     h = out;
+                    dbg_check("down attn", &h);
                     bc.push(BlockCache::Attn(c));
                 }
             }
@@ -860,14 +877,18 @@ pub fn forward_with_cache(
             let bq = wc.ptr(gpu, b)?;
             let y = gpu.alloc(n * c * (res / 2) * (res / 2))?;
             kernels::conv3x3_s2_fwd_raw(gpu, h.ptr(), wq, bq, y.ptr(), n, c, res, res, c)?;
+            dbg_check("down conv", &y);
             h = y;
             res /= 2;
         }
     }
 
     let (h_m1, c_m1) = resblock_fwd_cache(gpu, &m.mid1, h, &temb, n, res, res, tc, wc)?;
+    dbg_check("mid1", &h_m1);
     let (h_ma, c_ma) = attn_fwd_cache(gpu, &m.mid_attn, h_m1, n, res, res, cfg.heads, wc)?;
+    dbg_check("mid attn", &h_ma);
     let (h_m2, c_m2) = resblock_fwd_cache(gpu, &m.mid2, h_ma, &temb, n, res, res, tc, wc)?;
+    dbg_check("mid2", &h_m2);
     h = h_m2;
 
     let mut up_cache: Vec<Vec<BlockCache>> = Vec::new();
@@ -880,6 +901,7 @@ pub fn forward_with_cache(
         let skip_ch = cfg.level_ch(level);
         let cat = gpu.alloc(n * (cur_ch + skip_ch) * res * res)?;
         kernels::concat_ch_raw(gpu, h.ptr(), cur_ch, skips[skip_i].ptr(), skip_ch, cat.ptr(), n, res * res)?;
+        dbg_check("concat", &cat);
         h = cat;
         cur_ch += skip_ch;
         let mut bc = Vec::new();
@@ -889,11 +911,13 @@ pub fn forward_with_cache(
                     cur_ch = rb.out_ch;
                     let (out, c) = resblock_fwd_cache(gpu, rb, h, &temb, n, res, res, tc, wc)?;
                     h = out;
+                    dbg_check("up resblock", &h);
                     bc.push(BlockCache::Res(c));
                 }
                 Block::Attn(aw) => {
                     let (out, c) = attn_fwd_cache(gpu, aw, h, n, res, res, cfg.heads, wc)?;
                     h = out;
+                    dbg_check("up attn", &h);
                     bc.push(BlockCache::Attn(c));
                 }
             }
@@ -902,11 +926,13 @@ pub fn forward_with_cache(
         if let Some((w, b)) = &m.up_conv[idx] {
             let up = gpu.alloc(n * cur_ch * (res * 2) * (res * 2))?;
             kernels::upsample2x_fwd_raw(gpu, h.ptr(), up.ptr(), n, cur_ch, res, res)?;
+            dbg_check("upsample", &up);
             res *= 2;
             let wq = wc.ptr(gpu, w)?;
             let bq = wc.ptr(gpu, b)?;
             let y = gpu.alloc(n * cur_ch * res * res)?;
             kernels::conv3_fwd_raw(gpu, up.ptr(), wq, bq, y.ptr(), n, cur_ch, res, res, cur_ch, tc)?;
+            dbg_check("up conv", &y);
             up_conv_in.push(Some(up));
             h = y;
         } else {
@@ -925,6 +951,7 @@ pub fn forward_with_cache(
         gpu, final_in.ptr(), fnw, fnb, h_silu.ptr(), meanf.ptr(), rstd.ptr(),
         n, cur_ch, res, res, g_fin, 1e-5,
     )?;
+    dbg_check("final gn_silu", &h_silu);
     let fw = wc.ptr(gpu, &m.final_w)?;
     let fb = wc.ptr(gpu, &m.final_b)?;
     let out_buf = gpu.alloc(n * cfg.out_ch * res * res)?;
@@ -1185,6 +1212,7 @@ pub fn backward(
     // the tc conv backward accumulates dW with add_f32, so it starts at zero
     let g_fw = Buffer::zeros(gpu, m.final_w.len())?;
     let g_fb = gpu.alloc(cfg.out_ch)?;
+    dbg_check("final gn_silu", &h_silu);
     let fw = wc.ptr(gpu, &m.final_w)?;
     kernels::conv3_bwd_raw(
         gpu, h_silu.ptr(), fw, bdout.ptr(), d_fgn.ptr(), g_fw.ptr(), g_fb.ptr(),
