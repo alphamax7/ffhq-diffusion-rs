@@ -6746,8 +6746,8 @@ sl_end:
 .maxntid 256
 {
     .reg .pred %p<2>;
-    .reg .b32 %r<8>;
-    .reg .b64 %rd<6>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<8>;
     .reg .f32 %f<2>;
 
     ld.param.u32 %r1, [n];
@@ -8316,7 +8316,7 @@ pub const SLICE_CH_NHWC_PTX: &str = r#".version 8.0
 {
     .reg .pred %p<2>;
     .reg .b32 %r<16>;
-    .reg .b64 %rd<6>;
+    .reg .b64 %rd<8>;
     .reg .f32 %f<2>;
 
     ld.param.u64 %rd1, [src];
@@ -8363,7 +8363,7 @@ pub const UPSAMPLE2X_NHWC_PTX: &str = r#".version 8.0
 {
     .reg .pred %p<2>;
     .reg .b32 %r<20>;
-    .reg .b64 %rd<6>;
+    .reg .b64 %rd<8>;
     .reg .f32 %f<2>;
 
     ld.param.u64 %rd1, [x];
@@ -8497,7 +8497,7 @@ pub const NHWC_TO_BHND_PTX: &str = r#".version 8.0
 {
     .reg .pred %p<2>;
     .reg .b32 %r<18>;
-    .reg .b64 %rd<6>;
+    .reg .b64 %rd<8>;
     .reg .f32 %f<2>;
 
     ld.param.u64 %rd1, [x];
@@ -8552,7 +8552,7 @@ pub const BHND_TO_NHWC_PTX: &str = r#".version 8.0
 {
     .reg .pred %p<2>;
     .reg .b32 %r<18>;
-    .reg .b64 %rd<6>;
+    .reg .b64 %rd<8>;
     .reg .f32 %f<2>;
 
     ld.param.u64 %rd1, [x];
