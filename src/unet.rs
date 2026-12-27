@@ -700,7 +700,7 @@ fn time_embedding_cache_ts(m: &Unet, ts: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<f32
 }
 
 /// Winograd F(2x2, 3x3) forward is opt-in: set FFHQ_WINO=1 (it changes the numerics).
-fn wino_enabled() -> bool {
+pub fn wino_enabled() -> bool {
     static W: OnceLock<bool> = OnceLock::new();
     *W.get_or_init(|| std::env::var("FFHQ_WINO").map(|v| v != "0").unwrap_or(false))
 }

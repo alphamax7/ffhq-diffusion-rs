@@ -7,7 +7,6 @@
 //! Checkpoints (`<out>/last.bin`) hold weights + AdamW moments + EMA shadow.
 
 use std::fs;
-use std::io::Read;
 use std::path::Path;
 use std::time::Instant;
 
@@ -212,8 +211,10 @@ fn run() -> Result<(), String> {
         println!("resumed from {ckpt} at step {s}");
     }
     println!(
-        "params: {n_params} in {n_tensors} tensors; steps {start_step}..{}; tc={}",
-        a.steps, a.tc
+        "params: {n_params} in {n_tensors} tensors; steps {start_step}..{}; tc={} wino={}",
+        a.steps,
+        a.tc,
+        a.tc && unet::wino_enabled()
     );
 
     // device-resident optimiser state: weights, AdamW moments, EMA shadow, grad staging
