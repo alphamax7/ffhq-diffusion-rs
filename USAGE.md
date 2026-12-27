@@ -34,7 +34,14 @@ cargo run --release --bin sample -- --ckpt runs/ffhq64/last.bin --out runs/ffhq6
 The benches are `#[ignore]`d:
 
 ```bash
-cargo test --release --test bench -- --ignored --nocapture
+cargo test --release --test bench -- --ignored --nocapture --test-threads=1
+```
+
+`bench_sweep` times every combination of the switches (tensor cores on/off x Winograd
+off/fused/two-pass) on the real UNet shape and prints a ranking:
+
+```bash
+cargo test --release --test bench -- --ignored --nocapture --test-threads=1 bench_sweep
 ```
 
 ---
@@ -60,6 +67,9 @@ AdamW, EMA shadow update.
 | `--wd F` | 0.0 | AdamW weight decay |
 | `--ema F` | 0.9999 | EMA decay of the shadow weights |
 | `--no-tc` | off | use the fp32 conv kernels instead of tf32 tensor cores |
+| `--wino` | off | Winograd F(2x2, 3x3) forward, input transform fused into the GEMM |
+| `--wino2` | off | Winograd forward, two-pass (wino_in + wino_gemm) |
+| `--no-wino` | | force Winograd off (overrides `FFHQ_WINO`) |
 | `--log-every N` | 10 | log period |
 | `--save-every N` | 500 | checkpoint period (0 = only at the end) |
 | `--sample-every N` | 0 | write a DDIM sample grid every N steps |
@@ -377,9 +387,9 @@ cargo test --release -- --nocapture        # 11 tests
   channels-last tensors, 32-pixel flattened tiles, 32-channel k-chunks (4 `mma` per
   `bar.sync`), shared tiles padded to 33 columns to avoid bank conflicts.
 - Winograd F(2x2, 3x3) forward is available for the stride-1 3x3 convs and is **opt-in**:
-  set `FFHQ_WINO=1` in the environment (PowerShell: `$env:FFHQ_WINO = "1"` before the
-  command; bash: `FFHQ_WINO=1 cargo run ...`). The trainer's startup line prints
-  `tc=... wino=true` when it is on. The weights are transformed once (G g G^T, cached in
+  `--wino` (fused input transform) or `--wino2` (two-pass) on the trainer, or the
+  `FFHQ_WINO` env var (`"1"` fused, `"2"` two-pass) as a fallback. The startup line prints
+  `tc=... wino=fused|two-pass|off`. The weights are transformed once (G g G^T, cached in
   `WeightCache`), the input transform (B^T d B) is **fused into the GEMM's A-tile load**
   (each transform point is a 4-term combination of the 4x4 patch, so V is never
   materialised), all 16 point-wise products run in one `wino_gemm_fused` launch

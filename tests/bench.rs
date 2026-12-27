@@ -293,3 +293,55 @@ fn diag_shapes() {
         println!("diag fwd fp32 n={n}: non-finite {bad}/{}", out.len());
     }
 }
+
+/// Every combination of the optimisation switches, timed on the real UNet shape.
+///
+///     cargo test --release --test bench -- --ignored --nocapture --test-threads=1 bench_sweep
+///
+/// Switches: tensor cores on/off and the Winograd forward mode (off / fused / two-pass).
+/// The trainer's `--tc`, `--no-tc`, `--wino`, `--wino2`, `--no-wino` flags map to the same
+/// settings.
+#[test]
+#[ignore]
+fn bench_sweep() {
+    ffhq_diffusion_rs::print_version();
+    let gpu = Gpu::new().expect("CUDA driver required for the bench");
+    let m = unet::random_unet(unet::ffhq64_config(), 0x1234_5678_9abc_def0);
+    let x: Vec<f32> = (0..3 * 64 * 64).map(|i| ((i % 19) as f32 - 9.0) * 0.01).collect();
+
+    let combos: [(&str, bool, u8); 4] = [
+        ("fp32", false, 0),
+        ("tc", true, 0),
+        ("tc+wino", true, 1),
+        ("tc+wino2", true, 2),
+    ];
+
+    let mut rows: Vec<(String, f64, f64)> = Vec::new();
+    for (name, tc, wino) in combos {
+        unet::set_wino_mode(wino);
+        let mut wc = unet::WeightCache::new();
+        // warm the pool and the weight cache once before timing
+        unet::forward_with_cache(&gpu, &m, &x, 500.0, tc, &mut wc).expect("forward");
+
+        let (fms, (out, cache)) = best3(|| {
+            unet::forward_with_cache(&gpu, &m, &x, 500.0, tc, &mut wc).expect("forward")
+        });
+        let d_out: Vec<f32> = out.iter().map(|v| *v * 0.01).collect();
+        let (bms, _g) = best3(|| {
+            unet::backward(&gpu, &m, &cache, &d_out, tc, &mut wc).expect("backward")
+        });
+        println!(
+            "sweep  {name:<10} fwd+cache {fms:8.2} ms   bwd {bms:8.2} ms   total {:8.2} ms",
+            fms + bms
+        );
+        rows.push((name.to_string(), fms, bms));
+    }
+
+    rows.sort_by(|a, b| (a.1 + a.2).partial_cmp(&(b.1 + b.2)).unwrap());
+    println!("sweep  ranking (fwd+cache + bwd):");
+    for (name, f, b) in &rows {
+        println!("sweep    {name:<10} {:8.2} ms", f + b);
+    }
+    println!("sweep  fastest: {} ({:.2} ms)", rows[0].0, rows[0].1 + rows[0].2);
+    unet::set_wino_mode(0);
+}

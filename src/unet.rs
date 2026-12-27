@@ -4,7 +4,7 @@
 //! written by the Python model with a fixed seed (see the README for the layout).
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::gpu::{Buffer, CUdeviceptr, Gpu};
 use crate::kernels;
@@ -700,9 +700,41 @@ fn time_embedding_cache_ts(m: &Unet, ts: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<f32
 }
 
 /// Winograd F(2x2, 3x3) forward is opt-in: set FFHQ_WINO=1 (it changes the numerics).
+static WINO_MODE: AtomicU8 = AtomicU8::new(255);
+
+/// Winograd F(2x2, 3x3) forward mode for the stride-1 3x3 convs (only with tc):
+/// 0 = off (direct tc conv), 1 = fused input transform (`wino_gemm_fused`),
+/// 2 = two-pass (`wino_in` + `wino_gemm`). Unset falls back to the `FFHQ_WINO` env var
+/// ("" or "0" = off, "2" = two-pass, anything else = fused).
+pub fn set_wino_mode(mode: u8) {
+    WINO_MODE.store(mode, Ordering::Relaxed);
+}
+
+pub fn wino_mode() -> u8 {
+    let m = WINO_MODE.load(Ordering::Relaxed);
+    if m != 255 {
+        return m;
+    }
+    let v = match std::env::var("FFHQ_WINO").unwrap_or_default().as_str() {
+        "" | "0" => 0,
+        "2" => 2,
+        _ => 1,
+    };
+    WINO_MODE.store(v, Ordering::Relaxed);
+    v
+}
+
 pub fn wino_enabled() -> bool {
-    static W: OnceLock<bool> = OnceLock::new();
-    *W.get_or_init(|| std::env::var("FFHQ_WINO").map(|v| v != "0").unwrap_or(false))
+    wino_mode() != 0
+}
+
+/// Human-readable name of the current Winograd mode (for logs).
+pub fn wino_name() -> &'static str {
+    match wino_mode() {
+        0 => "off",
+        2 => "two-pass",
+        _ => "fused",
+    }
 }
 
 /// 3x3 conv forward: fp32 implicit GEMM, tf32 tensor cores, or Winograd on tensor cores.
@@ -722,9 +754,16 @@ fn conv3_fwd_dispatch(
     tc: bool,
     wc: &mut WeightCache,
 ) -> Result<(), String> {
-    if tc && wino_enabled() && cin % 4 == 0 && cout % 4 == 0 {
-        let u = wc.wt_wino(gpu, w, cin, cout)?;
-        return kernels::conv3_nhwc_fwd_wino_fused_raw(gpu, x, u, b, y, n, h, wd, cin, cout);
+    if tc && cin % 4 == 0 && cout % 4 == 0 {
+        let mode = wino_mode();
+        if mode != 0 {
+            let u = wc.wt_wino(gpu, w, cin, cout)?;
+            return if mode == 2 {
+                kernels::conv3_nhwc_fwd_wino_raw(gpu, x, u, b, y, n, h, wd, cin, cout)
+            } else {
+                kernels::conv3_nhwc_fwd_wino_fused_raw(gpu, x, u, b, y, n, h, wd, cin, cout)
+            };
+        }
     }
     if tc {
         kernels::conv3_nhwc_fwd_tc_raw(gpu, x, wt, b, y, n, h, wd, cin, cout)

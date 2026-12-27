@@ -24,6 +24,7 @@ struct Args {
     lr: f32,
     warmup: usize,
     tc: bool,
+    wino: u8,
     wd: f32,
     ema: f32,
     log_every: usize,
@@ -44,6 +45,7 @@ fn default_args() -> Args {
         lr: 2e-4,
         warmup: 500,
         tc: true,
+        wino: 255,
         wd: 0.0,
         ema: 0.9999,
         log_every: 10,
@@ -90,6 +92,9 @@ fn parse_args() -> Result<Args, String> {
             "--warmup" => a.warmup = num(&val, "--warmup")?,
             "--tc" => a.tc = true,
             "--no-tc" => a.tc = false,
+            "--wino" => a.wino = 1,
+            "--wino2" => a.wino = 2,
+            "--no-wino" => a.wino = 0,
             "--wd" => a.wd = val.parse::<f32>().map_err(|_| "bad --wd".to_string())?,
             "--ema" => a.ema = val.parse::<f32>().map_err(|_| "bad --ema".to_string())?,
             "--resume" => a.resume = true,
@@ -98,7 +103,8 @@ fn parse_args() -> Result<Args, String> {
                     "train --data <file.bin> --out <dir> [--steps N] [--batch N] [--lr F] [--wd F]\n\
                      \x20     [--ema F] [--log-every N] [--save-every N] [--sample-every N]\n\
                      \x20     [--sample-steps N] [--sample-count N] [--seed N] [--resume]\n\
-                     \x20     [--warmup N] [--no-tc]  (tensor cores are on by default)"
+                     \x20     [--warmup N] [--no-tc] [--wino|--wino2|--no-wino]\n\
+                     \x20     (tensor cores are on by default; wino: fused / two-pass Winograd)"
                 );
                 std::process::exit(0);
             }
@@ -179,6 +185,9 @@ fn sample_grid(
 fn run() -> Result<(), String> {
     ffhq_diffusion_rs::print_version();
     let a = parse_args()?;
+    if a.wino != 255 {
+        unet::set_wino_mode(a.wino);
+    }
     let gpu = Gpu::new()?;
     println!("device: {}", gpu.name);
 
@@ -214,7 +223,7 @@ fn run() -> Result<(), String> {
         "params: {n_params} in {n_tensors} tensors; steps {start_step}..{}; tc={} wino={}",
         a.steps,
         a.tc,
-        a.tc && unet::wino_enabled()
+        if a.tc { unet::wino_name() } else { "off" }
     );
 
     // device-resident optimiser state: weights, AdamW moments, EMA shadow, grad staging
