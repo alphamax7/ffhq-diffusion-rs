@@ -30,6 +30,7 @@ safe to run anywhere. On the RTX 3050 machine they print
 | `tests/milestones.rs` | one test per milestone, plus the layout / tc parity tests |
 | `tests/bench.rs` | timings (`#[ignore]`): ops, full 64x64 UNet, `diag_shapes` |
 | `tools/export_bin.py` | packs an image folder into the flat binary the trainer reads |
+| `FINDINGS.md` | the confirmed findings: parity anchors, layout/weight conventions, PTX rules, bugs and their causes, bench numbers |
 
 ## Milestones
 
