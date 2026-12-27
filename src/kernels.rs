@@ -19876,7 +19876,7 @@ sa_skip_0:
     mad.lo.u32 %r25, %r25, 34, %r9;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA pixel 1: p = warp + 4*1
     add.s32 %r22, %r31, %r20;
@@ -19904,7 +19904,7 @@ sa_skip_1:
     mad.lo.u32 %r25, %r25, 34, %r9;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA pixel 2: p = warp + 4*2
     add.s32 %r22, %r32, %r20;
@@ -19932,7 +19932,7 @@ sa_skip_2:
     mad.lo.u32 %r25, %r25, 34, %r9;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA pixel 3: p = warp + 4*3
     add.s32 %r22, %r33, %r20;
@@ -19960,7 +19960,7 @@ sa_skip_3:
     mad.lo.u32 %r25, %r25, 34, %r9;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA pixel 4: p = warp + 4*4
     add.s32 %r22, %r34, %r20;
@@ -19988,7 +19988,7 @@ sa_skip_4:
     mad.lo.u32 %r25, %r25, 34, %r9;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA pixel 5: p = warp + 4*5
     add.s32 %r22, %r35, %r20;
@@ -20016,7 +20016,7 @@ sa_skip_5:
     mad.lo.u32 %r25, %r25, 34, %r9;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA pixel 6: p = warp + 4*6
     add.s32 %r22, %r36, %r20;
@@ -20044,7 +20044,7 @@ sa_skip_6:
     mad.lo.u32 %r25, %r25, 34, %r9;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA pixel 7: p = warp + 4*7
     add.s32 %r22, %r37, %r20;
@@ -20072,7 +20072,7 @@ sa_skip_7:
     mad.lo.u32 %r25, %r25, 34, %r9;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB row k = warp + 4*0, col = lane
     add.u32 %r25, %r10, 0;
@@ -20092,7 +20092,7 @@ sb_skip_0:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB row k = warp + 4*1, col = lane
     add.u32 %r25, %r10, 4;
@@ -20112,7 +20112,7 @@ sb_skip_1:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB row k = warp + 4*2, col = lane
     add.u32 %r25, %r10, 8;
@@ -20132,7 +20132,7 @@ sb_skip_2:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB row k = warp + 4*3, col = lane
     add.u32 %r25, %r10, 12;
@@ -20152,7 +20152,7 @@ sb_skip_3:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB row k = warp + 4*4, col = lane
     add.u32 %r25, %r10, 16;
@@ -20172,7 +20172,7 @@ sb_skip_4:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB row k = warp + 4*5, col = lane
     add.u32 %r25, %r10, 20;
@@ -20192,7 +20192,7 @@ sb_skip_5:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB row k = warp + 4*6, col = lane
     add.u32 %r25, %r10, 24;
@@ -20212,7 +20212,7 @@ sb_skip_6:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB row k = warp + 4*7, col = lane
     add.u32 %r25, %r10, 28;
@@ -20232,7 +20232,7 @@ sb_skip_7:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
 
     bar.sync 0;
@@ -20656,7 +20656,7 @@ dxa_skip_0:
     mad.lo.u32 %r25, %r25, 34, %r9;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA pixel 1 of dy (taps flipped)
     sub.s32 %r22, %r31, %r20;
@@ -20684,7 +20684,7 @@ dxa_skip_1:
     mad.lo.u32 %r25, %r25, 34, %r9;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA pixel 2 of dy (taps flipped)
     sub.s32 %r22, %r32, %r20;
@@ -20712,7 +20712,7 @@ dxa_skip_2:
     mad.lo.u32 %r25, %r25, 34, %r9;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA pixel 3 of dy (taps flipped)
     sub.s32 %r22, %r33, %r20;
@@ -20740,7 +20740,7 @@ dxa_skip_3:
     mad.lo.u32 %r25, %r25, 34, %r9;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA pixel 4 of dy (taps flipped)
     sub.s32 %r22, %r34, %r20;
@@ -20768,7 +20768,7 @@ dxa_skip_4:
     mad.lo.u32 %r25, %r25, 34, %r9;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA pixel 5 of dy (taps flipped)
     sub.s32 %r22, %r35, %r20;
@@ -20796,7 +20796,7 @@ dxa_skip_5:
     mad.lo.u32 %r25, %r25, 34, %r9;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA pixel 6 of dy (taps flipped)
     sub.s32 %r22, %r36, %r20;
@@ -20824,7 +20824,7 @@ dxa_skip_6:
     mad.lo.u32 %r25, %r25, 34, %r9;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA pixel 7 of dy (taps flipped)
     sub.s32 %r22, %r37, %r20;
@@ -20852,7 +20852,7 @@ dxa_skip_7:
     mad.lo.u32 %r25, %r25, 34, %r9;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB: wdx[(tap*cout + co)*cin + ci], co = kt + k, ci = ci0 + lane
     add.u32 %r25, %r10, 0;
@@ -20872,7 +20872,7 @@ dxb_skip_0:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB: wdx[(tap*cout + co)*cin + ci], co = kt + k, ci = ci0 + lane
     add.u32 %r25, %r10, 4;
@@ -20892,7 +20892,7 @@ dxb_skip_1:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB: wdx[(tap*cout + co)*cin + ci], co = kt + k, ci = ci0 + lane
     add.u32 %r25, %r10, 8;
@@ -20912,7 +20912,7 @@ dxb_skip_2:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB: wdx[(tap*cout + co)*cin + ci], co = kt + k, ci = ci0 + lane
     add.u32 %r25, %r10, 12;
@@ -20932,7 +20932,7 @@ dxb_skip_3:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB: wdx[(tap*cout + co)*cin + ci], co = kt + k, ci = ci0 + lane
     add.u32 %r25, %r10, 16;
@@ -20952,7 +20952,7 @@ dxb_skip_4:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB: wdx[(tap*cout + co)*cin + ci], co = kt + k, ci = ci0 + lane
     add.u32 %r25, %r10, 20;
@@ -20972,7 +20972,7 @@ dxb_skip_5:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB: wdx[(tap*cout + co)*cin + ci], co = kt + k, ci = ci0 + lane
     add.u32 %r25, %r10, 24;
@@ -20992,7 +20992,7 @@ dxb_skip_6:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB: wdx[(tap*cout + co)*cin + ci], co = kt + k, ci = ci0 + lane
     add.u32 %r25, %r10, 28;
@@ -21012,7 +21012,7 @@ dxb_skip_7:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
 
     bar.sync 0;
@@ -21286,7 +21286,7 @@ dwa_skip_0:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA[pixel k][co] = dy[(p0 + k)*cout + co0 + lane], k = warp + 4*1
     add.u32 %r25, %r10, 4;
@@ -21305,7 +21305,7 @@ dwa_skip_1:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA[pixel k][co] = dy[(p0 + k)*cout + co0 + lane], k = warp + 4*2
     add.u32 %r25, %r10, 8;
@@ -21324,7 +21324,7 @@ dwa_skip_2:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA[pixel k][co] = dy[(p0 + k)*cout + co0 + lane], k = warp + 4*3
     add.u32 %r25, %r10, 12;
@@ -21343,7 +21343,7 @@ dwa_skip_3:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA[pixel k][co] = dy[(p0 + k)*cout + co0 + lane], k = warp + 4*4
     add.u32 %r25, %r10, 16;
@@ -21362,7 +21362,7 @@ dwa_skip_4:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA[pixel k][co] = dy[(p0 + k)*cout + co0 + lane], k = warp + 4*5
     add.u32 %r25, %r10, 20;
@@ -21381,7 +21381,7 @@ dwa_skip_5:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA[pixel k][co] = dy[(p0 + k)*cout + co0 + lane], k = warp + 4*6
     add.u32 %r25, %r10, 24;
@@ -21400,7 +21400,7 @@ dwa_skip_6:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sA[pixel k][co] = dy[(p0 + k)*cout + co0 + lane], k = warp + 4*7
     add.u32 %r25, %r10, 28;
@@ -21419,7 +21419,7 @@ dwa_skip_7:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd5, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB[pixel k][ci] = x[pixel k shifted by the tap, ci0 + lane]
     add.u32 %r25, %r10, 0;
@@ -21453,7 +21453,7 @@ dwb_skip_0:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB[pixel k][ci] = x[pixel k shifted by the tap, ci0 + lane]
     add.u32 %r25, %r10, 4;
@@ -21487,7 +21487,7 @@ dwb_skip_1:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB[pixel k][ci] = x[pixel k shifted by the tap, ci0 + lane]
     add.u32 %r25, %r10, 8;
@@ -21521,7 +21521,7 @@ dwb_skip_2:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB[pixel k][ci] = x[pixel k shifted by the tap, ci0 + lane]
     add.u32 %r25, %r10, 12;
@@ -21555,7 +21555,7 @@ dwb_skip_3:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB[pixel k][ci] = x[pixel k shifted by the tap, ci0 + lane]
     add.u32 %r25, %r10, 16;
@@ -21589,7 +21589,7 @@ dwb_skip_4:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB[pixel k][ci] = x[pixel k shifted by the tap, ci0 + lane]
     add.u32 %r25, %r10, 20;
@@ -21623,7 +21623,7 @@ dwb_skip_5:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB[pixel k][ci] = x[pixel k shifted by the tap, ci0 + lane]
     add.u32 %r25, %r10, 24;
@@ -21657,7 +21657,7 @@ dwb_skip_6:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
     // sB[pixel k][ci] = x[pixel k shifted by the tap, ci0 + lane]
     add.u32 %r25, %r10, 28;
@@ -21691,7 +21691,7 @@ dwb_skip_7:
     mad.lo.u32 %r25, %r9, 34, %r25;
     mul.wide.u32 %rd7, %r25, 2;
     add.u64 %rd8, %rd6, %rd7;
-    cvt.rn.f16.f32 %h0, %f0;
+    cvt.rn.satfinite.f16.f32 %h0, %f0;
     st.shared.b16 [%rd8], %h0;
 
     bar.sync 0;
