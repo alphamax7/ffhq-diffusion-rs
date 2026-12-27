@@ -1057,8 +1057,15 @@ fn dbg_check(tag: &str, b: &Buffer) {
     }
     if let Ok(v) = b.to_vec() {
         let bad = v.iter().filter(|x| !x.is_finite()).count();
+        let mx = v.iter().filter(|x| x.is_finite()).fold(0f32, |a, x| a.max(x.abs()));
         if bad > 0 {
-            println!("  [debug] {tag}: {bad}/{} non-finite", v.len());
+            println!("  [debug] {tag}: {bad}/{} non-finite (max |v| {mx:.3e})", v.len());
+        } else if mx > 65504.0 {
+            let over = v.iter().filter(|x| x.abs() > 65504.0).count();
+            println!(
+                "  [debug] {tag}: {over}/{} values exceed the f16 range (max |v| {mx:.3e})",
+                v.len()
+            );
         }
     }
 }
