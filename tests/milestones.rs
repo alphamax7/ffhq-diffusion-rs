@@ -807,7 +807,7 @@ fn nhwc_ops_match_nchw() {
         kernels::group_norm_silu_fwd(&gpu, &x, &gamma, &beta, n, c, h, wd, groups, 1e-5)
             .expect("gn fwd");
     let (y, mean, rstd) =
-        kernels::gn_silu_nhwc_fwd(&gpu, &x_n, &gamma, &beta, n, c, hw, groups, 1e-5)
+        kernels::gn_silu_nhwc_fwd(&gpu, &x_n, &gamma, &beta, n, c, hw, groups, 1e-5, true)
             .expect("gn nhwc fwd");
     let y = kernels::nhwc_to_nchw(&y, n, c, h, wd);
     let (d_y, d_m, d_r) = (max_diff(&y, &y_ref), max_diff(&mean, &mean_ref), max_diff(&rstd, &rstd_ref));
@@ -818,7 +818,7 @@ fn nhwc_ops_match_nchw() {
         kernels::group_norm_silu_bwd(&gpu, &dy, &x, &gamma, &beta, &mean_ref, &rstd_ref, n, c, h, wd, groups)
             .expect("gn bwd");
     let (dx, dg, db) =
-        kernels::gn_silu_nhwc_bwd(&gpu, &dy_n, &x_n, &gamma, &beta, &mean, &rstd, n, c, hw, groups)
+        kernels::gn_silu_nhwc_bwd(&gpu, &dy_n, &x_n, &gamma, &beta, &mean, &rstd, n, c, hw, groups, true)
         .expect("gn nhwc bwd");
     let dx = kernels::nhwc_to_nchw(&dx, n, c, h, wd);
     let (d_dx, d_dg, d_db) = (max_diff(&dx, &dx_ref), max_diff(&dg, &dg_ref), max_diff(&db, &db_ref));
@@ -904,6 +904,43 @@ fn nhwc_ops_match_nchw() {
     let back = kernels::bhnd_to_nhwc(&gpu, &t, bn, bhw, bc, bheads).expect("from bhnd");
     assert_eq!(max_diff(&back, &bx), 0.0);
     println!("nhwc concat/slice/upsample/permute: exact");
+}
+
+// ---------------------------------------------------------------- NHWC stride-2 conv
+
+#[test]
+fn nhwc_s2_matches_nchw() {
+    announce();
+    let Some(gpu) = gpu_or_skip("nhwc_s2") else { return };
+
+    let (n, c, h, wd, oc) = (2usize, 5usize, 10usize, 12usize, 7usize);
+    let x: Vec<f32> = (0..n * c * h * wd).map(|i| ((i % 19) as f32 - 9.0) * 0.05).collect();
+    let w: Vec<f32> = (0..oc * c * 9).map(|i| ((i % 11) as f32 - 5.0) * 0.03).collect();
+    let b: Vec<f32> = (0..oc).map(|i| i as f32 * 0.01).collect();
+    let ho = h / 2;
+    let wo = wd / 2;
+    let dy: Vec<f32> = (0..n * oc * ho * wo).map(|i| ((i % 7) as f32 - 3.0) * 0.04).collect();
+
+    let x_n = kernels::nchw_to_nhwc(&x, n, c, h, wd);
+    let wt = kernels::transpose_conv_weight(&w, c, oc);
+
+    let y_ref = kernels::conv3x3_s2(&gpu, &x, &w, &b, n, c, h, wd, oc).expect("s2 fwd");
+    let y = kernels::conv3x3_s2_nhwc_fwd(&gpu, &x_n, &wt, &b, n, h, wd, c, oc).expect("s2 nhwc fwd");
+    let y = kernels::nhwc_to_nchw(&y, n, oc, ho, wo);
+    let d_fwd = max_diff(&y, &y_ref);
+    println!("nhwc s2 fwd (n{n} c{c} {h}x{wd} -> oc{oc}): max diff {d_fwd:.2e}");
+    assert!(d_fwd < 1e-4, "s2 nhwc fwd {d_fwd}");
+
+    let dy_n = kernels::nchw_to_nhwc(&dy, n, oc, ho, wo);
+    let (dx_ref, dw_ref, db_ref) =
+        kernels::conv3x3_s2_bwd(&gpu, &x, &w, &dy, n, c, h, wd, oc).expect("s2 bwd");
+    let dx = kernels::conv3x3_s2_nhwc_dx(&gpu, &dy_n, &w, n, h, wd, c, oc).expect("s2 nhwc dx");
+    let dx = kernels::nhwc_to_nchw(&dx, n, c, h, wd);
+    let dw = kernels::conv3x3_s2_nhwc_dw(&gpu, &x_n, &dy_n, n, h, wd, c, oc).expect("s2 nhwc dw");
+    let db = kernels::conv3_nhwc_db(&gpu, &dy_n, n, ho, wo, oc).expect("s2 nhwc db");
+    let (d_dx, d_dw, d_db) = (max_diff(&dx, &dx_ref), max_diff(&dw, &dw_ref), max_diff(&db, &db_ref));
+    println!("nhwc s2 bwd: dX {d_dx:.2e}  dW {d_dw:.2e}  dB {d_db:.2e}");
+    assert!(d_dx < 1e-4 && d_dw < 1e-4 && d_db < 1e-5, "s2 nhwc bwd {d_dx} {d_dw} {d_db}");
 }
 
 // ---------------------------------------------------------------- m9: UNet parity
