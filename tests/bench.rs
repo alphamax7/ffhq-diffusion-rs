@@ -164,3 +164,64 @@ fn bench_unet_64() {
     let n_grads_tc: usize = grads_tc.flatten().iter().map(|t| t.len()).sum();
     println!("bench  unet bwd TC n=1 64x64         {ms:8.2} ms  ({n_grads_tc} grad values)");
 }
+
+/// Bisect helper for the NaN: attention at the real UNet shapes against a CPU
+/// reference, then the real-config forward at batch 1 and 2.
+///     cargo test --release --test bench -- --ignored --nocapture diag_shapes
+#[test]
+#[ignore]
+fn diag_shapes() {
+    ffhq_diffusion_rs::print_version();
+    let gpu = Gpu::new().expect("CUDA driver required");
+
+    for (bh, n, d) in [(32usize, 256usize, 32usize), (32, 64, 64), (2, 8, 4)] {
+        let q: Vec<f32> = (0..bh * n * d).map(|i| ((i % 13) as f32 - 6.0) * 0.05).collect();
+        let k: Vec<f32> = (0..bh * n * d).map(|i| ((i % 11) as f32 - 5.0) * 0.05).collect();
+        let v: Vec<f32> = (0..bh * n * d).map(|i| ((i % 7) as f32 - 3.0) * 0.05).collect();
+        let out = kernels::attention_fwd(&gpu, &q, &k, &v, bh, n, d).expect("attn");
+        let bad = out.iter().filter(|x| !x.is_finite()).count();
+        // cpu reference for head 0
+        let scale = 1.0f32 / (d as f32).sqrt();
+        let mut ref0 = vec![0f32; n * d];
+        for i in 0..n {
+            let mut s = vec![0f32; n];
+            for j in 0..n {
+                let mut dot = 0f32;
+                for e in 0..d {
+                    dot += q[i * d + e] * k[j * d + e];
+                }
+                s[j] = dot * scale;
+            }
+            let mx = s.iter().cloned().fold(f32::MIN, f32::max);
+            let mut sum = 0f32;
+            for sj in s.iter_mut() {
+                *sj = (*sj - mx).exp();
+                sum += *sj;
+            }
+            for sj in s.iter_mut() {
+                *sj /= sum;
+            }
+            for e in 0..d {
+                let mut acc = 0f32;
+                for j in 0..n {
+                    acc += s[j] * v[j * d + e];
+                }
+                ref0[i * d + e] = acc;
+            }
+        }
+        let mut worst = 0f32;
+        for i in 0..n * d {
+            worst = worst.max((out[i] - ref0[i]).abs());
+        }
+        println!("diag attn bh={bh} n={n} d={d}: non-finite {bad}, head0 max diff {worst:.2e}");
+    }
+
+    let m = unet::random_unet(unet::ffhq64_config(), 0x1234_5678_9abc_def0);
+    let mut wc = unet::WeightCache::new();
+    for n in [1usize, 2] {
+        let x: Vec<f32> = (0..n * 3 * 64 * 64).map(|i| ((i % 19) as f32 - 9.0) * 0.01).collect();
+        let (out, _c) = unet::forward_with_cache(&gpu, &m, &x, 500.0, false, &mut wc).expect("fwd");
+        let bad = out.iter().filter(|v| !v.is_finite()).count();
+        println!("diag fwd fp32 n={n}: non-finite {bad}/{}", out.len());
+    }
+}
