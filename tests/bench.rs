@@ -12,14 +12,38 @@ use ffhq_diffusion_rs::gpu::Gpu;
 use ffhq_diffusion_rs::kernels;
 use ffhq_diffusion_rs::unet;
 
-/// ms per call, after one warm-up call (the first call also JIT-compiles the module).
+/// ms per call: one warm-up (the first call also JIT-compiles the module), then
+/// three timed rounds of `reps` calls each, reporting the fastest round. The
+/// GPU clocks wander by 30-50% between runs, so the minimum is the stable number.
 fn bench<F: FnMut()>(reps: usize, mut f: F) -> f64 {
     f();
-    let t0 = Instant::now();
-    for _ in 0..reps {
-        f();
+    let mut best = f64::INFINITY;
+    for _ in 0..3 {
+        let t0 = Instant::now();
+        for _ in 0..reps {
+            f();
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0 / reps as f64;
+        if ms < best {
+            best = ms;
+        }
     }
-    t0.elapsed().as_secs_f64() * 1000.0 / reps as f64
+    best
+}
+
+/// ms of the fastest of three runs, plus the last value produced.
+fn best3<T, F: FnMut() -> T>(mut f: F) -> (f64, T) {
+    let mut last = f();
+    let mut best = f64::INFINITY;
+    for _ in 0..3 {
+        let t0 = Instant::now();
+        last = f();
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if ms < best {
+            best = ms;
+        }
+    }
+    (best, last)
 }
 
 #[test]
@@ -108,42 +132,35 @@ fn bench_unet_64() {
 
     let x: Vec<f32> = (0..3 * 64 * 64).map(|i| ((i % 19) as f32 - 9.0) * 0.01).collect();
 
-    let t0 = Instant::now();
-    let out = unet::forward(&gpu, &m, &x, 500.0, false).expect("forward failed");
-    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let (ms, out) = best3(|| unet::forward(&gpu, &m, &x, 500.0, false).expect("forward failed"));
     println!("bench  unet fwd  n=1 64x64           {ms:8.2} ms  ({} out values)", out.len());
 
-    let t0 = Instant::now();
     let mut wc = unet::WeightCache::new();
-    let (out, cache) =
-        unet::forward_with_cache(&gpu, &m, &x, 500.0, false, &mut wc).expect("forward failed");
-    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let (ms, (out, cache)) = best3(|| {
+        unet::forward_with_cache(&gpu, &m, &x, 500.0, false, &mut wc).expect("forward failed")
+    });
     println!("bench  unet fwd+cache n=1 64x64      {ms:8.2} ms");
 
     let d_out: Vec<f32> = out.iter().map(|v| *v * 0.01).collect();
-    let t0 = Instant::now();
-    let grads = unet::backward(&gpu, &m, &cache, &d_out, false, &mut wc).expect("backward failed");
-    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let (ms, grads) = best3(|| {
+        unet::backward(&gpu, &m, &cache, &d_out, false, &mut wc).expect("backward failed")
+    });
     let n_grads: usize = grads.flatten().iter().map(|t| t.len()).sum();
     println!("bench  unet bwd  n=1 64x64           {ms:8.2} ms  ({n_grads} grad values)");
 
     // ---- the tensor-core path (3x3 convs on tf32 mma) ----
-    let t0 = Instant::now();
-    let out_tc = unet::forward(&gpu, &m, &x, 500.0, true).expect("forward tc failed");
-    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let (ms, out_tc) = best3(|| unet::forward(&gpu, &m, &x, 500.0, true).expect("forward tc failed"));
     println!("bench  unet fwd TC n=1 64x64         {ms:8.2} ms  ({} out values)", out_tc.len());
 
-    let t0 = Instant::now();
-    let (out_tc, cache_tc) =
-        unet::forward_with_cache(&gpu, &m, &x, 500.0, true, &mut wc).expect("forward tc failed");
-    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let (ms, (out_tc, cache_tc)) = best3(|| {
+        unet::forward_with_cache(&gpu, &m, &x, 500.0, true, &mut wc).expect("forward tc failed")
+    });
     println!("bench  unet fwd+cache TC n=1 64x64   {ms:8.2} ms");
 
     let d_out_tc: Vec<f32> = out_tc.iter().map(|v| *v * 0.01).collect();
-    let t0 = Instant::now();
-    let grads_tc =
-        unet::backward(&gpu, &m, &cache_tc, &d_out_tc, true, &mut wc).expect("backward tc failed");
-    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let (ms, grads_tc) = best3(|| {
+        unet::backward(&gpu, &m, &cache_tc, &d_out_tc, true, &mut wc).expect("backward tc failed")
+    });
     let n_grads_tc: usize = grads_tc.flatten().iter().map(|t| t.len()).sum();
     println!("bench  unet bwd TC n=1 64x64         {ms:8.2} ms  ({n_grads_tc} grad values)");
 }
