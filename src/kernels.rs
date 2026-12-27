@@ -8200,3 +8200,1995 @@ pub fn nhwc_to_nchw(x: &[f32], n: usize, c: usize, h: usize, wd: usize) -> Vec<f
     }
     out
 }
+
+
+// ---------------------------------------------------------------- NHWC helper ops
+
+pub const BIAS_ADD_NHWC_PTX: &str = r#".version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry bias_add_nhwc(
+    .param .u64 y,
+    .param .u64 bias,
+    .param .u32 total,
+    .param .u32 c
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<12>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<4>;
+
+    ld.param.u64 %rd1, [y];
+    ld.param.u64 %rd2, [bias];
+    ld.param.u32 %r1, [total];
+    ld.param.u32 %r2, [c];
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.u32 %r5, %r3, 256, %r4;
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra ba_end;
+    rem.u32 %r6, %r5, %r2;
+    mul.wide.u32 %rd3, %r5, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f1, [%rd4];
+    mul.wide.u32 %rd5, %r6, 4;
+    add.u64 %rd6, %rd2, %rd5;
+    ld.global.f32 %f2, [%rd6];
+    add.f32 %f1, %f1, %f2;
+    st.global.f32 [%rd4], %f1;
+ba_end:
+    ret;
+}
+"#;
+
+pub const CONCAT_CH_NHWC_PTX: &str = r#".version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry concat_ch_nhwc(
+    .param .u64 a,
+    .param .u64 b,
+    .param .u64 out,
+    .param .u32 total,
+    .param .u32 ca,
+    .param .u32 ctot
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<2>;
+
+    ld.param.u64 %rd1, [a];
+    ld.param.u64 %rd2, [b];
+    ld.param.u64 %rd3, [out];
+    ld.param.u32 %r1, [total];
+    ld.param.u32 %r2, [ca];
+    ld.param.u32 %r3, [ctot];
+
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %tid.x;
+    mad.lo.u32 %r6, %r4, 256, %r5;
+    setp.ge.u32 %p1, %r6, %r1;
+    @%p1 bra cc_end;
+
+    rem.u32 %r7, %r6, %r3;
+    div.u32 %r8, %r6, %r3;
+    setp.lt.u32 %p1, %r7, %r2;
+    @%p1 bra cc_a;
+    sub.u32 %r9, %r7, %r2;
+    sub.u32 %r10, %r3, %r2;
+    mad.lo.u32 %r11, %r8, %r10, %r9;
+    mul.wide.u32 %rd4, %r11, 4;
+    add.u64 %rd5, %rd2, %rd4;
+    bra cc_ld;
+cc_a:
+    mad.lo.u32 %r11, %r8, %r2, %r7;
+    mul.wide.u32 %rd4, %r11, 4;
+    add.u64 %rd5, %rd1, %rd4;
+cc_ld:
+    ld.global.f32 %f1, [%rd5];
+    mul.wide.u32 %rd6, %r6, 4;
+    add.u64 %rd7, %rd3, %rd6;
+    st.global.f32 [%rd7], %f1;
+cc_end:
+    ret;
+}
+"#;
+
+pub const SLICE_CH_NHWC_PTX: &str = r#".version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry slice_ch_nhwc(
+    .param .u64 src,
+    .param .u64 dst,
+    .param .u32 total,
+    .param .u32 c_total,
+    .param .u32 c_off,
+    .param .u32 c_sel
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<6>;
+    .reg .f32 %f<2>;
+
+    ld.param.u64 %rd1, [src];
+    ld.param.u64 %rd2, [dst];
+    ld.param.u32 %r1, [total];
+    ld.param.u32 %r2, [c_total];
+    ld.param.u32 %r3, [c_off];
+    ld.param.u32 %r4, [c_sel];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %tid.x;
+    mad.lo.u32 %r7, %r5, 256, %r6;
+    setp.ge.u32 %p1, %r7, %r1;
+    @%p1 bra sl_end;
+
+    rem.u32 %r8, %r7, %r4;
+    div.u32 %r9, %r7, %r4;
+    add.u32 %r10, %r8, %r3;
+    mad.lo.u32 %r11, %r9, %r2, %r10;
+    mul.wide.u32 %rd3, %r11, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f1, [%rd4];
+    mul.wide.u32 %rd5, %r7, 4;
+    add.u64 %rd6, %rd2, %rd5;
+    st.global.f32 [%rd6], %f1;
+sl_end:
+    ret;
+}
+"#;
+
+pub const UPSAMPLE2X_NHWC_PTX: &str = r#".version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry upsample2x_nhwc(
+    .param .u64 x,
+    .param .u64 y,
+    .param .u32 total,
+    .param .u32 c,
+    .param .u32 h,
+    .param .u32 wd
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<20>;
+    .reg .b64 %rd<6>;
+    .reg .f32 %f<2>;
+
+    ld.param.u64 %rd1, [x];
+    ld.param.u64 %rd2, [y];
+    ld.param.u32 %r1, [total];
+    ld.param.u32 %r2, [c];
+    ld.param.u32 %r3, [h];
+    ld.param.u32 %r4, [wd];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %tid.x;
+    mad.lo.u32 %r7, %r5, 256, %r6;
+    setp.ge.u32 %p1, %r7, %r1;
+    @%p1 bra up_end;
+
+    rem.u32 %r8, %r7, %r2;
+    div.u32 %r9, %r7, %r2;
+    shl.b32 %r10, %r4, 1;
+    rem.u32 %r11, %r9, %r10;
+    div.u32 %r12, %r9, %r10;
+    shl.b32 %r13, %r3, 1;
+    rem.u32 %r14, %r12, %r13;
+    div.u32 %r15, %r12, %r13;
+
+    shr.u32 %r16, %r14, 1;
+    shr.u32 %r17, %r11, 1;
+    mad.lo.u32 %r18, %r15, %r3, %r16;
+    mad.lo.u32 %r18, %r18, %r4, %r17;
+    mad.lo.u32 %r18, %r18, %r2, %r8;
+    mul.wide.u32 %rd3, %r18, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f1, [%rd4];
+    mul.wide.u32 %rd5, %r7, 4;
+    add.u64 %rd6, %rd2, %rd5;
+    st.global.f32 [%rd6], %f1;
+up_end:
+    ret;
+}
+"#;
+
+pub const UPSAMPLE2X_BWD_NHWC_PTX: &str = r#".version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry upsample2x_bwd_nhwc(
+    .param .u64 dy,
+    .param .u64 dx,
+    .param .u32 total,
+    .param .u32 c,
+    .param .u32 h,
+    .param .u32 wd
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<24>;
+    .reg .b64 %rd<10>;
+    .reg .f32 %f<4>;
+
+    ld.param.u64 %rd1, [dy];
+    ld.param.u64 %rd2, [dx];
+    ld.param.u32 %r1, [total];
+    ld.param.u32 %r2, [c];
+    ld.param.u32 %r3, [h];
+    ld.param.u32 %r4, [wd];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %tid.x;
+    mad.lo.u32 %r7, %r5, 256, %r6;
+    setp.ge.u32 %p1, %r7, %r1;
+    @%p1 bra ub_end;
+
+    rem.u32 %r8, %r7, %r2;
+    div.u32 %r9, %r7, %r2;
+    rem.u32 %r10, %r9, %r4;
+    div.u32 %r11, %r9, %r4;
+    rem.u32 %r12, %r11, %r3;
+    div.u32 %r13, %r11, %r3;
+
+    shl.b32 %r14, %r4, 1;
+    shl.b32 %r15, %r3, 1;
+    shl.b32 %r16, %r12, 1;
+    shl.b32 %r17, %r10, 1;
+
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r18, 0;
+ub_row:
+    setp.ge.u32 %p1, %r18, 2;
+    @%p1 bra ub_done;
+    mov.u32 %r19, 0;
+ub_col:
+    setp.ge.u32 %p1, %r19, 2;
+    @%p1 bra ub_row_next;
+    add.u32 %r20, %r16, %r18;
+    add.u32 %r21, %r17, %r19;
+    mad.lo.u32 %r22, %r13, %r15, %r20;
+    mad.lo.u32 %r22, %r22, %r14, %r21;
+    mad.lo.u32 %r22, %r22, %r2, %r8;
+    mul.wide.u32 %rd3, %r22, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    add.f32 %f1, %f1, %f2;
+    add.u32 %r19, %r19, 1;
+    bra ub_col;
+ub_row_next:
+    add.u32 %r18, %r18, 1;
+    bra ub_row;
+ub_done:
+    mul.wide.u32 %rd5, %r7, 4;
+    add.u64 %rd6, %rd2, %rd5;
+    st.global.f32 [%rd6], %f1;
+ub_end:
+    ret;
+}
+"#;
+
+pub const NHWC_TO_BHND_PTX: &str = r#".version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry nhwc_to_bhnd(
+    .param .u64 x,
+    .param .u64 y,
+    .param .u32 total,
+    .param .u32 c,
+    .param .u32 hw,
+    .param .u32 heads,
+    .param .u32 d
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<18>;
+    .reg .b64 %rd<6>;
+    .reg .f32 %f<2>;
+
+    ld.param.u64 %rd1, [x];
+    ld.param.u64 %rd2, [y];
+    ld.param.u32 %r1, [total];
+    ld.param.u32 %r2, [c];
+    ld.param.u32 %r3, [hw];
+    ld.param.u32 %r4, [heads];
+    ld.param.u32 %r5, [d];
+
+    mov.u32 %r6, %ctaid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.u32 %r8, %r6, 256, %r7;
+    setp.ge.u32 %p1, %r8, %r1;
+    @%p1 bra tb_end;
+
+    rem.u32 %r9, %r8, %r2;
+    div.u32 %r10, %r8, %r2;
+    rem.u32 %r11, %r10, %r3;
+    div.u32 %r12, %r10, %r3;
+    div.u32 %r13, %r9, %r5;
+    rem.u32 %r14, %r9, %r5;
+
+    mad.lo.u32 %r15, %r12, %r4, %r13;
+    mad.lo.u32 %r15, %r15, %r3, %r11;
+    mad.lo.u32 %r15, %r15, %r5, %r14;
+    mul.wide.u32 %rd3, %r8, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f1, [%rd4];
+    mul.wide.u32 %rd5, %r15, 4;
+    add.u64 %rd6, %rd2, %rd5;
+    st.global.f32 [%rd6], %f1;
+tb_end:
+    ret;
+}
+"#;
+
+pub const BHND_TO_NHWC_PTX: &str = r#".version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry bhnd_to_nhwc(
+    .param .u64 x,
+    .param .u64 y,
+    .param .u32 total,
+    .param .u32 c,
+    .param .u32 hw,
+    .param .u32 heads,
+    .param .u32 d
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<18>;
+    .reg .b64 %rd<6>;
+    .reg .f32 %f<2>;
+
+    ld.param.u64 %rd1, [x];
+    ld.param.u64 %rd2, [y];
+    ld.param.u32 %r1, [total];
+    ld.param.u32 %r2, [c];
+    ld.param.u32 %r3, [hw];
+    ld.param.u32 %r4, [heads];
+    ld.param.u32 %r5, [d];
+
+    mov.u32 %r6, %ctaid.x;
+    mov.u32 %r7, %tid.x;
+    mad.lo.u32 %r8, %r6, 256, %r7;
+    setp.ge.u32 %p1, %r8, %r1;
+    @%p1 bra fb_end;
+
+    rem.u32 %r9, %r8, %r2;
+    div.u32 %r10, %r8, %r2;
+    rem.u32 %r11, %r10, %r3;
+    div.u32 %r12, %r10, %r3;
+    div.u32 %r13, %r9, %r5;
+    rem.u32 %r14, %r9, %r5;
+
+    mad.lo.u32 %r15, %r12, %r4, %r13;
+    mad.lo.u32 %r15, %r15, %r3, %r11;
+    mad.lo.u32 %r15, %r15, %r5, %r14;
+    mul.wide.u32 %rd3, %r15, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f1, [%rd4];
+    mul.wide.u32 %rd5, %r8, 4;
+    add.u64 %rd6, %rd2, %rd5;
+    st.global.f32 [%rd6], %f1;
+fb_end:
+    ret;
+}
+"#;
+
+
+fn grid_for(total: usize) -> u32 {
+    ((total + 255) / 256) as u32
+}
+
+/// y[i] += bias[i % c] on a channels-last tensor.
+pub fn bias_add_nhwc(gpu: &Gpu, y: &mut [f32], bias: &[f32], c: usize) -> Result<(), String> {
+    if y.len() % c != 0 || bias.len() != c {
+        return Err("bias_add_nhwc: bad shapes".to_string());
+    }
+    let by = Buffer::from_slice(gpu, y)?;
+    let bb = Buffer::from_slice(gpu, bias)?;
+    let module = gpu.module(BIAS_ADD_NHWC_PTX)?;
+    let func = module.function("bias_add_nhwc")?;
+    let mut py = by.ptr();
+    let mut pb = bb.ptr();
+    let mut pt: u32 = y.len() as u32;
+    let mut pc: u32 = c as u32;
+    let mut params: [*mut c_void; 4] = [
+        &mut py as *mut CUdeviceptr as *mut c_void,
+        &mut pb as *mut CUdeviceptr as *mut c_void,
+        &mut pt as *mut u32 as *mut c_void,
+        &mut pc as *mut u32 as *mut c_void,
+    ];
+    func.launch((grid_for(y.len()), 1, 1), (256, 1, 1), 0, &mut params)?;
+    let v = by.to_vec()?;
+    y.copy_from_slice(&v);
+    Ok(())
+}
+
+/// Channel concat on channels-last tensors: (n, hw, ca) + (n, hw, cb) -> (n, hw, ca+cb).
+pub fn concat_ch_nhwc(
+    gpu: &Gpu,
+    a: &[f32],
+    ca: usize,
+    b: &[f32],
+    cb: usize,
+    n: usize,
+    hw: usize,
+) -> Result<Vec<f32>, String> {
+    let total = n * hw * (ca + cb);
+    if a.len() != n * hw * ca || b.len() != n * hw * cb {
+        return Err("concat_ch_nhwc: bad shapes".to_string());
+    }
+    let ba = Buffer::from_slice(gpu, a)?;
+    let bb = Buffer::from_slice(gpu, b)?;
+    let bo = gpu.alloc(total)?;
+    let module = gpu.module(CONCAT_CH_NHWC_PTX)?;
+    let func = module.function("concat_ch_nhwc")?;
+    let mut pa = ba.ptr();
+    let mut pb = bb.ptr();
+    let mut po = bo.ptr();
+    let mut pt: u32 = total as u32;
+    let mut pca: u32 = ca as u32;
+    let mut pct: u32 = (ca + cb) as u32;
+    let mut params: [*mut c_void; 6] = [
+        &mut pa as *mut CUdeviceptr as *mut c_void,
+        &mut pb as *mut CUdeviceptr as *mut c_void,
+        &mut po as *mut CUdeviceptr as *mut c_void,
+        &mut pt as *mut u32 as *mut c_void,
+        &mut pca as *mut u32 as *mut c_void,
+        &mut pct as *mut u32 as *mut c_void,
+    ];
+    func.launch((grid_for(total), 1, 1), (256, 1, 1), 0, &mut params)?;
+    bo.to_vec()
+}
+
+/// Channel slice on channels-last tensors: dst = src[:, :, c_off .. c_off + c_sel].
+pub fn slice_ch_nhwc(
+    gpu: &Gpu,
+    src: &[f32],
+    n: usize,
+    hw: usize,
+    c_total: usize,
+    c_off: usize,
+    c_sel: usize,
+) -> Result<Vec<f32>, String> {
+    let total = n * hw * c_sel;
+    if src.len() != n * hw * c_total {
+        return Err("slice_ch_nhwc: bad shapes".to_string());
+    }
+    let bs = Buffer::from_slice(gpu, src)?;
+    let bd = gpu.alloc(total)?;
+    let module = gpu.module(SLICE_CH_NHWC_PTX)?;
+    let func = module.function("slice_ch_nhwc")?;
+    let mut ps = bs.ptr();
+    let mut pd = bd.ptr();
+    let mut pt: u32 = total as u32;
+    let mut pct: u32 = c_total as u32;
+    let mut pco: u32 = c_off as u32;
+    let mut pcs: u32 = c_sel as u32;
+    let mut params: [*mut c_void; 6] = [
+        &mut ps as *mut CUdeviceptr as *mut c_void,
+        &mut pd as *mut CUdeviceptr as *mut c_void,
+        &mut pt as *mut u32 as *mut c_void,
+        &mut pct as *mut u32 as *mut c_void,
+        &mut pco as *mut u32 as *mut c_void,
+        &mut pcs as *mut u32 as *mut c_void,
+    ];
+    func.launch((grid_for(total), 1, 1), (256, 1, 1), 0, &mut params)?;
+    bd.to_vec()
+}
+
+/// Nearest-neighbour 2x upsample on channels-last tensors.
+pub fn upsample2x_nhwc(gpu: &Gpu, x: &[f32], n: usize, c: usize, h: usize, wd: usize) -> Result<Vec<f32>, String> {
+    let total = n * 4 * h * wd * c;
+    if x.len() != n * h * wd * c {
+        return Err("upsample2x_nhwc: bad shapes".to_string());
+    }
+    let bx = Buffer::from_slice(gpu, x)?;
+    let by = gpu.alloc(total)?;
+    let module = gpu.module(UPSAMPLE2X_NHWC_PTX)?;
+    let func = module.function("upsample2x_nhwc")?;
+    let mut px = bx.ptr();
+    let mut py = by.ptr();
+    let mut pt: u32 = total as u32;
+    let mut pc: u32 = c as u32;
+    let mut ph: u32 = h as u32;
+    let mut pwd: u32 = wd as u32;
+    let mut params: [*mut c_void; 6] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut py as *mut CUdeviceptr as *mut c_void,
+        &mut pt as *mut u32 as *mut c_void,
+        &mut pc as *mut u32 as *mut c_void,
+        &mut ph as *mut u32 as *mut c_void,
+        &mut pwd as *mut u32 as *mut c_void,
+    ];
+    func.launch((grid_for(total), 1, 1), (256, 1, 1), 0, &mut params)?;
+    by.to_vec()
+}
+
+/// Upsample backward (2x2 block sum) on channels-last tensors.
+pub fn upsample2x_bwd_nhwc(gpu: &Gpu, dy: &[f32], n: usize, c: usize, h: usize, wd: usize) -> Result<Vec<f32>, String> {
+    let total = n * h * wd * c;
+    if dy.len() != 4 * total {
+        return Err("upsample2x_bwd_nhwc: bad shapes".to_string());
+    }
+    let bx = Buffer::from_slice(gpu, dy)?;
+    let by = gpu.alloc(total)?;
+    let module = gpu.module(UPSAMPLE2X_BWD_NHWC_PTX)?;
+    let func = module.function("upsample2x_bwd_nhwc")?;
+    let mut px = bx.ptr();
+    let mut py = by.ptr();
+    let mut pt: u32 = total as u32;
+    let mut pc: u32 = c as u32;
+    let mut ph: u32 = h as u32;
+    let mut pwd: u32 = wd as u32;
+    let mut params: [*mut c_void; 6] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut py as *mut CUdeviceptr as *mut c_void,
+        &mut pt as *mut u32 as *mut c_void,
+        &mut pc as *mut u32 as *mut c_void,
+        &mut ph as *mut u32 as *mut c_void,
+        &mut pwd as *mut u32 as *mut c_void,
+    ];
+    func.launch((grid_for(total), 1, 1), (256, 1, 1), 0, &mut params)?;
+    by.to_vec()
+}
+
+/// (n, hw, c) -> (n*heads, hw, d) with c = heads*d.
+pub fn nhwc_to_bhnd(
+    gpu: &Gpu,
+    x: &[f32],
+    n: usize,
+    hw: usize,
+    c: usize,
+    heads: usize,
+) -> Result<Vec<f32>, String> {
+    let total = x.len();
+    if total != n * hw * c || c % heads != 0 {
+        return Err("nhwc_to_bhnd: bad shapes".to_string());
+    }
+    let bx = Buffer::from_slice(gpu, x)?;
+    let by = gpu.alloc(total)?;
+    let module = gpu.module(NHWC_TO_BHND_PTX)?;
+    let func = module.function("nhwc_to_bhnd")?;
+    let mut px = bx.ptr();
+    let mut py = by.ptr();
+    let mut pt: u32 = total as u32;
+    let mut pc: u32 = c as u32;
+    let mut phw: u32 = hw as u32;
+    let mut pheads: u32 = heads as u32;
+    let mut pd: u32 = (c / heads) as u32;
+    let mut params: [*mut c_void; 7] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut py as *mut CUdeviceptr as *mut c_void,
+        &mut pt as *mut u32 as *mut c_void,
+        &mut pc as *mut u32 as *mut c_void,
+        &mut phw as *mut u32 as *mut c_void,
+        &mut pheads as *mut u32 as *mut c_void,
+        &mut pd as *mut u32 as *mut c_void,
+    ];
+    func.launch((grid_for(total), 1, 1), (256, 1, 1), 0, &mut params)?;
+    by.to_vec()
+}
+
+/// (n*heads, hw, d) -> (n, hw, c) with c = heads*d.
+pub fn bhnd_to_nhwc(
+    gpu: &Gpu,
+    x: &[f32],
+    n: usize,
+    hw: usize,
+    c: usize,
+    heads: usize,
+) -> Result<Vec<f32>, String> {
+    let total = x.len();
+    if total != n * hw * c || c % heads != 0 {
+        return Err("bhnd_to_nhwc: bad shapes".to_string());
+    }
+    let bx = Buffer::from_slice(gpu, x)?;
+    let by = gpu.alloc(total)?;
+    let module = gpu.module(BHND_TO_NHWC_PTX)?;
+    let func = module.function("bhnd_to_nhwc")?;
+    let mut px = bx.ptr();
+    let mut py = by.ptr();
+    let mut pt: u32 = total as u32;
+    let mut pc: u32 = c as u32;
+    let mut phw: u32 = hw as u32;
+    let mut pheads: u32 = heads as u32;
+    let mut pd: u32 = (c / heads) as u32;
+    let mut params: [*mut c_void; 7] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut py as *mut CUdeviceptr as *mut c_void,
+        &mut pt as *mut u32 as *mut c_void,
+        &mut pc as *mut u32 as *mut c_void,
+        &mut phw as *mut u32 as *mut c_void,
+        &mut pheads as *mut u32 as *mut c_void,
+        &mut pd as *mut u32 as *mut c_void,
+    ];
+    func.launch((grid_for(total), 1, 1), (256, 1, 1), 0, &mut params)?;
+    by.to_vec()
+}
+
+
+// ---------------------------------------------------------------- NHWC conv1x1 / groupnorm
+
+pub const CONV1X1_NHWC_FWD_PTX: &str = r#".version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry conv1x1_nhwc_fwd(
+    .param .u64 x,
+    .param .u64 w,
+    .param .u64 b,
+    .param .u64 y,
+    .param .u32 p,
+    .param .u32 cin,
+    .param .u32 cout
+)
+.maxntid 128
+{
+    .shared .align 4 .f32 sA[256];
+    .shared .align 4 .f32 sB[256];
+
+    .reg .pred %p<6>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<14>;
+    .reg .f32 %f<22>;
+
+    ld.param.u64 %rd1, [x];
+    ld.param.u64 %rd2, [w];
+    ld.param.u64 %rd3, [b];
+    ld.param.u64 %rd4, [y];
+    ld.param.u32 %r1, [p];
+    ld.param.u32 %r4, [cin];
+    ld.param.u32 %r5, [cout];
+
+    mov.u32 %r6, %ctaid.x;
+    mov.u32 %r7, %ctaid.y;
+    mov.u32 %r8, %tid.x;
+    shl.b32 %r14, %r6, 5;
+    shl.b32 %r15, %r7, 5;
+    and.b32 %r16, %r8, 31;
+    shr.u32 %r17, %r8, 5;
+
+    mov.f32 %f10, 0f00000000;
+    mov.f32 %f11, 0f00000000;
+    mov.f32 %f12, 0f00000000;
+    mov.f32 %f13, 0f00000000;
+    mov.f32 %f14, 0f00000000;
+    mov.f32 %f15, 0f00000000;
+    mov.f32 %f16, 0f00000000;
+    mov.f32 %f17, 0f00000000;
+
+    mov.u64 %rd5, sA;
+    mov.u64 %rd6, sB;
+
+    mov.u32 %r25, 0;
+kt_loop:
+    setp.ge.u32 %p1, %r25, %r4;
+    @%p1 bra kt_done;
+
+    mov.u32 %r26, 0;
+sa_load:
+    setp.ge.u32 %p1, %r26, 2;
+    @%p1 bra sa_done;
+    mad.lo.u32 %r27, %r26, 128, %r8;
+    shr.u32 %r28, %r27, 3;
+    and.b32 %r29, %r27, 7;
+    add.u32 %r30, %r14, %r28;
+    add.u32 %r31, %r25, %r29;
+    setp.lt.u32 %p2, %r30, %r1;
+    setp.lt.u32 %p3, %r31, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra sa_store;
+    mad.lo.u32 %r32, %r30, %r4, %r31;
+    mul.wide.u32 %rd7, %r32, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+sa_store:
+    mad.lo.u32 %r33, %r28, 8, %r29;
+    mul.wide.u32 %rd9, %r33, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    st.shared.f32 [%rd10], %f0;
+    add.u32 %r26, %r26, 1;
+    bra sa_load;
+sa_done:
+
+    mov.u32 %r26, 0;
+sb_load:
+    setp.ge.u32 %p1, %r26, 2;
+    @%p1 bra sb_done;
+    mad.lo.u32 %r27, %r26, 128, %r8;
+    shr.u32 %r28, %r27, 5;
+    and.b32 %r29, %r27, 31;
+    add.u32 %r30, %r25, %r28;
+    add.u32 %r31, %r15, %r29;
+    setp.lt.u32 %p2, %r30, %r4;
+    setp.lt.u32 %p3, %r31, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra sb_store;
+    mad.lo.u32 %r33, %r30, %r5, %r31;
+    mul.wide.u32 %rd7, %r33, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+sb_store:
+    mad.lo.u32 %r34, %r28, 32, %r29;
+    mul.wide.u32 %rd9, %r34, 4;
+    add.u64 %rd10, %rd6, %rd9;
+    st.shared.f32 [%rd10], %f0;
+    add.u32 %r26, %r26, 1;
+    bra sb_load;
+sb_done:
+
+    bar.sync 0;
+
+    mov.u32 %r26, 0;
+acc_loop:
+    setp.ge.u32 %p1, %r26, 8;
+    @%p1 bra acc_done;
+    mad.lo.u32 %r27, %r26, 32, %r16;
+    mul.wide.u32 %rd9, %r27, 4;
+    add.u64 %rd10, %rd6, %rd9;
+    ld.shared.f32 %f0, [%rd10];
+    shl.b32 %r28, %r17, 6;
+    add.u32 %r28, %r28, %r26;
+    add.u32 %r29, %r28, 0;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f10, %f1, %f0, %f10;
+    add.u32 %r29, %r28, 8;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f11, %f1, %f0, %f11;
+    add.u32 %r29, %r28, 16;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f12, %f1, %f0, %f12;
+    add.u32 %r29, %r28, 24;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f13, %f1, %f0, %f13;
+    add.u32 %r29, %r28, 32;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f14, %f1, %f0, %f14;
+    add.u32 %r29, %r28, 40;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f15, %f1, %f0, %f15;
+    add.u32 %r29, %r28, 48;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f16, %f1, %f0, %f16;
+    add.u32 %r29, %r28, 56;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f17, %f1, %f0, %f17;
+
+    add.u32 %r26, %r26, 1;
+    bra acc_loop;
+acc_done:
+
+    bar.sync 0;
+    add.u32 %r25, %r25, 8;
+    bra kt_loop;
+kt_done:
+
+    add.u32 %r31, %r15, %r16;
+    setp.lt.u32 %p1, %r31, %r5;
+    @!%p1 bra epi_end;
+    mul.wide.u32 %rd7, %r31, 4;
+    add.u64 %rd8, %rd3, %rd7;
+    ld.global.f32 %f18, [%rd8];
+    mad.lo.u32 %r33, %r17, 8, 0;
+    add.u32 %r34, %r14, %r33;
+    setp.ge.u32 %p2, %r34, %r1;
+    @%p2 bra epi_end;
+    mad.lo.u32 %r35, %r34, %r5, %r31;
+    mul.wide.u32 %rd7, %r35, 4;
+    add.u64 %rd8, %rd4, %rd7;
+    add.f32 %f1, %f10, %f18;
+    st.global.f32 [%rd8], %f1;
+    mad.lo.u32 %r33, %r17, 8, 1;
+    add.u32 %r34, %r14, %r33;
+    setp.ge.u32 %p2, %r34, %r1;
+    @%p2 bra epi_end;
+    mad.lo.u32 %r35, %r34, %r5, %r31;
+    mul.wide.u32 %rd7, %r35, 4;
+    add.u64 %rd8, %rd4, %rd7;
+    add.f32 %f1, %f11, %f18;
+    st.global.f32 [%rd8], %f1;
+    mad.lo.u32 %r33, %r17, 8, 2;
+    add.u32 %r34, %r14, %r33;
+    setp.ge.u32 %p2, %r34, %r1;
+    @%p2 bra epi_end;
+    mad.lo.u32 %r35, %r34, %r5, %r31;
+    mul.wide.u32 %rd7, %r35, 4;
+    add.u64 %rd8, %rd4, %rd7;
+    add.f32 %f1, %f12, %f18;
+    st.global.f32 [%rd8], %f1;
+    mad.lo.u32 %r33, %r17, 8, 3;
+    add.u32 %r34, %r14, %r33;
+    setp.ge.u32 %p2, %r34, %r1;
+    @%p2 bra epi_end;
+    mad.lo.u32 %r35, %r34, %r5, %r31;
+    mul.wide.u32 %rd7, %r35, 4;
+    add.u64 %rd8, %rd4, %rd7;
+    add.f32 %f1, %f13, %f18;
+    st.global.f32 [%rd8], %f1;
+    mad.lo.u32 %r33, %r17, 8, 4;
+    add.u32 %r34, %r14, %r33;
+    setp.ge.u32 %p2, %r34, %r1;
+    @%p2 bra epi_end;
+    mad.lo.u32 %r35, %r34, %r5, %r31;
+    mul.wide.u32 %rd7, %r35, 4;
+    add.u64 %rd8, %rd4, %rd7;
+    add.f32 %f1, %f14, %f18;
+    st.global.f32 [%rd8], %f1;
+    mad.lo.u32 %r33, %r17, 8, 5;
+    add.u32 %r34, %r14, %r33;
+    setp.ge.u32 %p2, %r34, %r1;
+    @%p2 bra epi_end;
+    mad.lo.u32 %r35, %r34, %r5, %r31;
+    mul.wide.u32 %rd7, %r35, 4;
+    add.u64 %rd8, %rd4, %rd7;
+    add.f32 %f1, %f15, %f18;
+    st.global.f32 [%rd8], %f1;
+    mad.lo.u32 %r33, %r17, 8, 6;
+    add.u32 %r34, %r14, %r33;
+    setp.ge.u32 %p2, %r34, %r1;
+    @%p2 bra epi_end;
+    mad.lo.u32 %r35, %r34, %r5, %r31;
+    mul.wide.u32 %rd7, %r35, 4;
+    add.u64 %rd8, %rd4, %rd7;
+    add.f32 %f1, %f16, %f18;
+    st.global.f32 [%rd8], %f1;
+    mad.lo.u32 %r33, %r17, 8, 7;
+    add.u32 %r34, %r14, %r33;
+    setp.ge.u32 %p2, %r34, %r1;
+    @%p2 bra epi_end;
+    mad.lo.u32 %r35, %r34, %r5, %r31;
+    mul.wide.u32 %rd7, %r35, 4;
+    add.u64 %rd8, %rd4, %rd7;
+    add.f32 %f1, %f17, %f18;
+    st.global.f32 [%rd8], %f1;
+
+epi_end:
+    ret;
+}
+"#;
+
+pub const CONV1X1_NHWC_DX_PTX: &str = r#".version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry conv1x1_nhwc_dx(
+    .param .u64 dy,
+    .param .u64 w,
+    .param .u64 dx,
+    .param .u32 p,
+    .param .u32 cin,
+    .param .u32 cout
+)
+.maxntid 128
+{
+    .shared .align 4 .f32 sA[256];
+    .shared .align 4 .f32 sB[256];
+
+    .reg .pred %p<6>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<14>;
+    .reg .f32 %f<20>;
+
+    ld.param.u64 %rd1, [dy];
+    ld.param.u64 %rd2, [w];
+    ld.param.u64 %rd4, [dx];
+    ld.param.u32 %r1, [p];
+    ld.param.u32 %r4, [cin];
+    ld.param.u32 %r5, [cout];
+
+    mov.u32 %r6, %ctaid.x;
+    mov.u32 %r7, %ctaid.y;
+    mov.u32 %r8, %tid.x;
+    shl.b32 %r14, %r6, 5;
+    shl.b32 %r15, %r7, 5;
+    and.b32 %r16, %r8, 31;
+    shr.u32 %r17, %r8, 5;
+
+    mov.f32 %f10, 0f00000000;
+    mov.f32 %f11, 0f00000000;
+    mov.f32 %f12, 0f00000000;
+    mov.f32 %f13, 0f00000000;
+    mov.f32 %f14, 0f00000000;
+    mov.f32 %f15, 0f00000000;
+    mov.f32 %f16, 0f00000000;
+    mov.f32 %f17, 0f00000000;
+
+    mov.u64 %rd5, sA;
+    mov.u64 %rd6, sB;
+
+    mov.u32 %r25, 0;
+kt_loop:
+    setp.ge.u32 %p1, %r25, %r5;
+    @%p1 bra kt_done;
+
+    mov.u32 %r26, 0;
+sa_load:
+    setp.ge.u32 %p1, %r26, 2;
+    @%p1 bra sa_done;
+    mad.lo.u32 %r27, %r26, 128, %r8;
+    shr.u32 %r28, %r27, 3;
+    and.b32 %r29, %r27, 7;
+    add.u32 %r30, %r14, %r28;
+    add.u32 %r31, %r25, %r29;
+    setp.lt.u32 %p2, %r30, %r1;
+    setp.lt.u32 %p3, %r31, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra sa_store;
+    mad.lo.u32 %r32, %r30, %r5, %r31;
+    mul.wide.u32 %rd7, %r32, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+sa_store:
+    mad.lo.u32 %r33, %r28, 8, %r29;
+    mul.wide.u32 %rd9, %r33, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    st.shared.f32 [%rd10], %f0;
+    add.u32 %r26, %r26, 1;
+    bra sa_load;
+sa_done:
+
+    mov.u32 %r26, 0;
+sb_load:
+    setp.ge.u32 %p1, %r26, 2;
+    @%p1 bra sb_done;
+    mad.lo.u32 %r27, %r26, 128, %r8;
+    shr.u32 %r28, %r27, 5;
+    and.b32 %r29, %r27, 31;
+    add.u32 %r30, %r25, %r28;
+    add.u32 %r31, %r15, %r29;
+    setp.lt.u32 %p2, %r30, %r5;
+    setp.lt.u32 %p3, %r31, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra sb_store;
+    mad.lo.u32 %r33, %r30, %r4, %r31;
+    mul.wide.u32 %rd7, %r33, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+sb_store:
+    mad.lo.u32 %r34, %r28, 32, %r29;
+    mul.wide.u32 %rd9, %r34, 4;
+    add.u64 %rd10, %rd6, %rd9;
+    st.shared.f32 [%rd10], %f0;
+    add.u32 %r26, %r26, 1;
+    bra sb_load;
+sb_done:
+
+    bar.sync 0;
+
+    mov.u32 %r26, 0;
+acc_loop:
+    setp.ge.u32 %p1, %r26, 8;
+    @%p1 bra acc_done;
+    mad.lo.u32 %r27, %r26, 32, %r16;
+    mul.wide.u32 %rd9, %r27, 4;
+    add.u64 %rd10, %rd6, %rd9;
+    ld.shared.f32 %f0, [%rd10];
+    shl.b32 %r28, %r17, 6;
+    add.u32 %r28, %r28, %r26;
+    add.u32 %r29, %r28, 0;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f10, %f1, %f0, %f10;
+    add.u32 %r29, %r28, 8;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f11, %f1, %f0, %f11;
+    add.u32 %r29, %r28, 16;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f12, %f1, %f0, %f12;
+    add.u32 %r29, %r28, 24;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f13, %f1, %f0, %f13;
+    add.u32 %r29, %r28, 32;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f14, %f1, %f0, %f14;
+    add.u32 %r29, %r28, 40;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f15, %f1, %f0, %f15;
+    add.u32 %r29, %r28, 48;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f16, %f1, %f0, %f16;
+    add.u32 %r29, %r28, 56;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f17, %f1, %f0, %f17;
+
+    add.u32 %r26, %r26, 1;
+    bra acc_loop;
+acc_done:
+
+    bar.sync 0;
+    add.u32 %r25, %r25, 8;
+    bra kt_loop;
+kt_done:
+
+    add.u32 %r31, %r15, %r16;
+    setp.lt.u32 %p1, %r31, %r4;
+    @!%p1 bra epi_end;
+    mad.lo.u32 %r33, %r17, 8, 0;
+    add.u32 %r34, %r14, %r33;
+    setp.ge.u32 %p2, %r34, %r1;
+    @%p2 bra epi_end;
+    mad.lo.u32 %r35, %r34, %r4, %r31;
+    mul.wide.u32 %rd7, %r35, 4;
+    add.u64 %rd8, %rd4, %rd7;
+    st.global.f32 [%rd8], %f10;
+    mad.lo.u32 %r33, %r17, 8, 1;
+    add.u32 %r34, %r14, %r33;
+    setp.ge.u32 %p2, %r34, %r1;
+    @%p2 bra epi_end;
+    mad.lo.u32 %r35, %r34, %r4, %r31;
+    mul.wide.u32 %rd7, %r35, 4;
+    add.u64 %rd8, %rd4, %rd7;
+    st.global.f32 [%rd8], %f11;
+    mad.lo.u32 %r33, %r17, 8, 2;
+    add.u32 %r34, %r14, %r33;
+    setp.ge.u32 %p2, %r34, %r1;
+    @%p2 bra epi_end;
+    mad.lo.u32 %r35, %r34, %r4, %r31;
+    mul.wide.u32 %rd7, %r35, 4;
+    add.u64 %rd8, %rd4, %rd7;
+    st.global.f32 [%rd8], %f12;
+    mad.lo.u32 %r33, %r17, 8, 3;
+    add.u32 %r34, %r14, %r33;
+    setp.ge.u32 %p2, %r34, %r1;
+    @%p2 bra epi_end;
+    mad.lo.u32 %r35, %r34, %r4, %r31;
+    mul.wide.u32 %rd7, %r35, 4;
+    add.u64 %rd8, %rd4, %rd7;
+    st.global.f32 [%rd8], %f13;
+    mad.lo.u32 %r33, %r17, 8, 4;
+    add.u32 %r34, %r14, %r33;
+    setp.ge.u32 %p2, %r34, %r1;
+    @%p2 bra epi_end;
+    mad.lo.u32 %r35, %r34, %r4, %r31;
+    mul.wide.u32 %rd7, %r35, 4;
+    add.u64 %rd8, %rd4, %rd7;
+    st.global.f32 [%rd8], %f14;
+    mad.lo.u32 %r33, %r17, 8, 5;
+    add.u32 %r34, %r14, %r33;
+    setp.ge.u32 %p2, %r34, %r1;
+    @%p2 bra epi_end;
+    mad.lo.u32 %r35, %r34, %r4, %r31;
+    mul.wide.u32 %rd7, %r35, 4;
+    add.u64 %rd8, %rd4, %rd7;
+    st.global.f32 [%rd8], %f15;
+    mad.lo.u32 %r33, %r17, 8, 6;
+    add.u32 %r34, %r14, %r33;
+    setp.ge.u32 %p2, %r34, %r1;
+    @%p2 bra epi_end;
+    mad.lo.u32 %r35, %r34, %r4, %r31;
+    mul.wide.u32 %rd7, %r35, 4;
+    add.u64 %rd8, %rd4, %rd7;
+    st.global.f32 [%rd8], %f16;
+    mad.lo.u32 %r33, %r17, 8, 7;
+    add.u32 %r34, %r14, %r33;
+    setp.ge.u32 %p2, %r34, %r1;
+    @%p2 bra epi_end;
+    mad.lo.u32 %r35, %r34, %r4, %r31;
+    mul.wide.u32 %rd7, %r35, 4;
+    add.u64 %rd8, %rd4, %rd7;
+    st.global.f32 [%rd8], %f17;
+
+epi_end:
+    ret;
+}
+"#;
+
+pub const CONV1X1_NHWC_DW_PTX: &str = r#".version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry conv1x1_nhwc_dw(
+    .param .u64 x,
+    .param .u64 dy,
+    .param .u64 dw,
+    .param .u32 p,
+    .param .u32 cin,
+    .param .u32 cout
+)
+.maxntid 128
+{
+    .shared .align 4 .f32 sA[256];
+    .shared .align 4 .f32 sB[256];
+
+    .reg .pred %p<6>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<14>;
+    .reg .f32 %f<20>;
+
+    ld.param.u64 %rd1, [x];
+    ld.param.u64 %rd2, [dy];
+    ld.param.u64 %rd3, [dw];
+    ld.param.u32 %r1, [p];
+    ld.param.u32 %r4, [cin];
+    ld.param.u32 %r5, [cout];
+
+    mov.u32 %r6, %ctaid.x;
+    mov.u32 %r7, %ctaid.y;
+    mov.u32 %r8, %tid.x;
+    shl.b32 %r14, %r6, 5;
+    shl.b32 %r15, %r7, 5;
+    and.b32 %r16, %r8, 31;
+    shr.u32 %r17, %r8, 5;
+
+    mov.f32 %f10, 0f00000000;
+    mov.f32 %f11, 0f00000000;
+    mov.f32 %f12, 0f00000000;
+    mov.f32 %f13, 0f00000000;
+    mov.f32 %f14, 0f00000000;
+    mov.f32 %f15, 0f00000000;
+    mov.f32 %f16, 0f00000000;
+    mov.f32 %f17, 0f00000000;
+
+    mov.u64 %rd5, sA;
+    mov.u64 %rd6, sB;
+
+    mov.u32 %r25, 0;
+p_loop:
+    setp.ge.u32 %p1, %r25, %r1;
+    @%p1 bra p_done;
+
+    mov.u32 %r26, 0;
+sa_load:
+    setp.ge.u32 %p1, %r26, 2;
+    @%p1 bra sa_done;
+    mad.lo.u32 %r27, %r26, 128, %r8;
+    shr.u32 %r28, %r27, 5;
+    and.b32 %r29, %r27, 31;
+    add.u32 %r30, %r25, %r28;
+    add.u32 %r31, %r14, %r29;
+    setp.lt.u32 %p2, %r30, %r1;
+    setp.lt.u32 %p3, %r31, %r5;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra sa_store;
+    mad.lo.u32 %r32, %r30, %r5, %r31;
+    mul.wide.u32 %rd7, %r32, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f0, [%rd8];
+sa_store:
+    mad.lo.u32 %r33, %r28, 32, %r29;
+    mul.wide.u32 %rd9, %r33, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    st.shared.f32 [%rd10], %f0;
+    add.u32 %r26, %r26, 1;
+    bra sa_load;
+sa_done:
+
+    mov.u32 %r26, 0;
+sb_load:
+    setp.ge.u32 %p1, %r26, 2;
+    @%p1 bra sb_done;
+    mad.lo.u32 %r27, %r26, 128, %r8;
+    shr.u32 %r28, %r27, 5;
+    and.b32 %r29, %r27, 31;
+    add.u32 %r30, %r25, %r28;
+    add.u32 %r31, %r15, %r29;
+    setp.lt.u32 %p2, %r30, %r1;
+    setp.lt.u32 %p3, %r31, %r4;
+    and.pred %p2, %p2, %p3;
+    mov.f32 %f0, 0f00000000;
+    @!%p2 bra sb_store;
+    mad.lo.u32 %r32, %r30, %r4, %r31;
+    mul.wide.u32 %rd7, %r32, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f0, [%rd8];
+sb_store:
+    mad.lo.u32 %r34, %r28, 32, %r29;
+    mul.wide.u32 %rd9, %r34, 4;
+    add.u64 %rd10, %rd6, %rd9;
+    st.shared.f32 [%rd10], %f0;
+    add.u32 %r26, %r26, 1;
+    bra sb_load;
+sb_done:
+
+    bar.sync 0;
+
+    mov.u32 %r26, 0;
+acc_loop:
+    setp.ge.u32 %p1, %r26, 8;
+    @%p1 bra acc_done;
+    mad.lo.u32 %r27, %r26, 32, %r16;
+    mul.wide.u32 %rd9, %r27, 4;
+    add.u64 %rd10, %rd6, %rd9;
+    ld.shared.f32 %f0, [%rd10];
+    shl.b32 %r28, %r17, 3;
+    mad.lo.u32 %r28, %r26, 32, %r28;
+    add.u32 %r29, %r28, 0;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f10, %f1, %f0, %f10;
+    add.u32 %r29, %r28, 1;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f11, %f1, %f0, %f11;
+    add.u32 %r29, %r28, 2;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f12, %f1, %f0, %f12;
+    add.u32 %r29, %r28, 3;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f13, %f1, %f0, %f13;
+    add.u32 %r29, %r28, 4;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f14, %f1, %f0, %f14;
+    add.u32 %r29, %r28, 5;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f15, %f1, %f0, %f15;
+    add.u32 %r29, %r28, 6;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f16, %f1, %f0, %f16;
+    add.u32 %r29, %r28, 7;
+    mul.wide.u32 %rd9, %r29, 4;
+    add.u64 %rd10, %rd5, %rd9;
+    ld.shared.f32 %f1, [%rd10];
+    fma.rn.f32 %f17, %f1, %f0, %f17;
+
+    add.u32 %r26, %r26, 1;
+    bra acc_loop;
+acc_done:
+
+    bar.sync 0;
+    add.u32 %r25, %r25, 8;
+    bra p_loop;
+p_done:
+
+    mad.lo.u32 %r33, %r17, 8, 0;
+    add.u32 %r34, %r14, %r33;
+    setp.lt.u32 %p2, %r34, %r5;
+    @!%p2 bra epi_end;
+    add.u32 %r35, %r15, %r16;
+    setp.lt.u32 %p3, %r35, %r4;
+    @!%p3 bra epi_end;
+    mad.lo.u32 %r36, %r34, %r4, %r35;
+    mul.wide.u32 %rd7, %r36, 4;
+    add.u64 %rd8, %rd3, %rd7;
+    st.global.f32 [%rd8], %f10;
+    mad.lo.u32 %r33, %r17, 8, 1;
+    add.u32 %r34, %r14, %r33;
+    setp.lt.u32 %p2, %r34, %r5;
+    @!%p2 bra epi_end;
+    add.u32 %r35, %r15, %r16;
+    setp.lt.u32 %p3, %r35, %r4;
+    @!%p3 bra epi_end;
+    mad.lo.u32 %r36, %r34, %r4, %r35;
+    mul.wide.u32 %rd7, %r36, 4;
+    add.u64 %rd8, %rd3, %rd7;
+    st.global.f32 [%rd8], %f11;
+    mad.lo.u32 %r33, %r17, 8, 2;
+    add.u32 %r34, %r14, %r33;
+    setp.lt.u32 %p2, %r34, %r5;
+    @!%p2 bra epi_end;
+    add.u32 %r35, %r15, %r16;
+    setp.lt.u32 %p3, %r35, %r4;
+    @!%p3 bra epi_end;
+    mad.lo.u32 %r36, %r34, %r4, %r35;
+    mul.wide.u32 %rd7, %r36, 4;
+    add.u64 %rd8, %rd3, %rd7;
+    st.global.f32 [%rd8], %f12;
+    mad.lo.u32 %r33, %r17, 8, 3;
+    add.u32 %r34, %r14, %r33;
+    setp.lt.u32 %p2, %r34, %r5;
+    @!%p2 bra epi_end;
+    add.u32 %r35, %r15, %r16;
+    setp.lt.u32 %p3, %r35, %r4;
+    @!%p3 bra epi_end;
+    mad.lo.u32 %r36, %r34, %r4, %r35;
+    mul.wide.u32 %rd7, %r36, 4;
+    add.u64 %rd8, %rd3, %rd7;
+    st.global.f32 [%rd8], %f13;
+    mad.lo.u32 %r33, %r17, 8, 4;
+    add.u32 %r34, %r14, %r33;
+    setp.lt.u32 %p2, %r34, %r5;
+    @!%p2 bra epi_end;
+    add.u32 %r35, %r15, %r16;
+    setp.lt.u32 %p3, %r35, %r4;
+    @!%p3 bra epi_end;
+    mad.lo.u32 %r36, %r34, %r4, %r35;
+    mul.wide.u32 %rd7, %r36, 4;
+    add.u64 %rd8, %rd3, %rd7;
+    st.global.f32 [%rd8], %f14;
+    mad.lo.u32 %r33, %r17, 8, 5;
+    add.u32 %r34, %r14, %r33;
+    setp.lt.u32 %p2, %r34, %r5;
+    @!%p2 bra epi_end;
+    add.u32 %r35, %r15, %r16;
+    setp.lt.u32 %p3, %r35, %r4;
+    @!%p3 bra epi_end;
+    mad.lo.u32 %r36, %r34, %r4, %r35;
+    mul.wide.u32 %rd7, %r36, 4;
+    add.u64 %rd8, %rd3, %rd7;
+    st.global.f32 [%rd8], %f15;
+    mad.lo.u32 %r33, %r17, 8, 6;
+    add.u32 %r34, %r14, %r33;
+    setp.lt.u32 %p2, %r34, %r5;
+    @!%p2 bra epi_end;
+    add.u32 %r35, %r15, %r16;
+    setp.lt.u32 %p3, %r35, %r4;
+    @!%p3 bra epi_end;
+    mad.lo.u32 %r36, %r34, %r4, %r35;
+    mul.wide.u32 %rd7, %r36, 4;
+    add.u64 %rd8, %rd3, %rd7;
+    st.global.f32 [%rd8], %f16;
+    mad.lo.u32 %r33, %r17, 8, 7;
+    add.u32 %r34, %r14, %r33;
+    setp.lt.u32 %p2, %r34, %r5;
+    @!%p2 bra epi_end;
+    add.u32 %r35, %r15, %r16;
+    setp.lt.u32 %p3, %r35, %r4;
+    @!%p3 bra epi_end;
+    mad.lo.u32 %r36, %r34, %r4, %r35;
+    mul.wide.u32 %rd7, %r36, 4;
+    add.u64 %rd8, %rd3, %rd7;
+    st.global.f32 [%rd8], %f17;
+
+epi_end:
+    ret;
+}
+"#;
+
+pub const GN_SILU_NHWC_FWD_PTX: &str = r#".version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry gn_silu_nhwc_fwd(
+    .param .u64 x,
+    .param .u64 gamma,
+    .param .u64 beta,
+    .param .u64 y,
+    .param .u64 mean,
+    .param .u64 rstd,
+    .param .u32 c,
+    .param .u32 hw,
+    .param .u32 groups,
+    .param .f32 eps
+)
+.maxntid 256
+{
+    .shared .align 4 .f32 s1[256];
+    .shared .align 4 .f32 s2[256];
+
+    .reg .pred %p<3>;
+    .reg .b32 %r<26>;
+    .reg .b64 %rd<12>;
+    .reg .f32 %f<16>;
+
+    ld.param.u64 %rd1, [x];
+    ld.param.u64 %rd2, [gamma];
+    ld.param.u64 %rd3, [beta];
+    ld.param.u64 %rd4, [y];
+    ld.param.u64 %rd5, [mean];
+    ld.param.u64 %rd6, [rstd];
+    ld.param.u32 %r2, [c];
+    ld.param.u32 %r3, [hw];
+    ld.param.u32 %r4, [groups];
+    ld.param.f32 %f15, [eps];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %tid.x;
+    div.u32 %r7, %r5, %r4;
+    rem.u32 %r8, %r5, %r4;
+    div.u32 %r9, %r2, %r4;
+    mul.lo.u32 %r10, %r3, %r9;
+    mul.lo.u32 %r11, %r7, %r3;
+    mul.lo.u32 %r11, %r11, %r2;
+    mad.lo.u32 %r11, %r8, %r9, %r11;
+
+    mov.f32 %f1, 0f00000000;
+    mov.f32 %f2, 0f00000000;
+    mov.u32 %r12, %r6;
+gf_p1:
+    setp.ge.u32 %p1, %r12, %r10;
+    @%p1 bra gf_p1_done;
+    div.u32 %r13, %r12, %r9;
+    rem.u32 %r14, %r12, %r9;
+    mad.lo.u32 %r15, %r13, %r2, %r14;
+    add.u32 %r15, %r15, %r11;
+    mul.wide.u32 %rd7, %r15, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f3, [%rd8];
+    add.f32 %f1, %f1, %f3;
+    fma.rn.f32 %f2, %f3, %f3, %f2;
+    add.u32 %r12, %r12, 256;
+    bra gf_p1;
+gf_p1_done:
+
+    mov.u64 %rd9, s1;
+    mov.u64 %rd10, s2;
+    mul.wide.u32 %rd7, %r6, 4;
+    add.u64 %rd8, %rd9, %rd7;
+    st.shared.f32 [%rd8], %f1;
+    add.u64 %rd8, %rd10, %rd7;
+    st.shared.f32 [%rd8], %f2;
+    bar.sync 0;
+
+    mov.u32 %r16, 128;
+gf_red:
+    setp.eq.u32 %p1, %r16, 0;
+    @%p1 bra gf_red_done;
+    setp.lt.u32 %p2, %r6, %r16;
+    @!%p2 bra gf_red_skip;
+    mul.wide.u32 %rd7, %r6, 4;
+    add.u64 %rd8, %rd9, %rd7;
+    ld.shared.f32 %f3, [%rd8];
+    add.u32 %r17, %r6, %r16;
+    mul.wide.u32 %rd11, %r17, 4;
+    add.u64 %rd8, %rd9, %rd11;
+    ld.shared.f32 %f4, [%rd8];
+    add.f32 %f3, %f3, %f4;
+    mul.wide.u32 %rd7, %r6, 4;
+    add.u64 %rd8, %rd9, %rd7;
+    st.shared.f32 [%rd8], %f3;
+    add.u64 %rd8, %rd10, %rd7;
+    ld.shared.f32 %f3, [%rd8];
+    add.u64 %rd8, %rd10, %rd11;
+    ld.shared.f32 %f4, [%rd8];
+    add.f32 %f3, %f3, %f4;
+    add.u64 %rd8, %rd10, %rd7;
+    st.shared.f32 [%rd8], %f3;
+gf_red_skip:
+    bar.sync 0;
+    shr.u32 %r16, %r16, 1;
+    bra gf_red;
+gf_red_done:
+
+    ld.shared.f32 %f1, [%rd9];
+    ld.shared.f32 %f2, [%rd10];
+    cvt.rn.f32.u32 %f3, %r10;
+    div.rn.f32 %f4, %f1, %f3;
+    div.rn.f32 %f5, %f2, %f3;
+    mul.f32 %f6, %f4, %f4;
+    sub.f32 %f5, %f5, %f6;
+    add.f32 %f5, %f5, %f15;
+    rsqrt.approx.f32 %f5, %f5;
+
+    setp.eq.u32 %p1, %r6, 0;
+    @!%p1 bra gf_store_skip;
+    mul.wide.u32 %rd7, %r5, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.global.f32 [%rd8], %f4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.global.f32 [%rd8], %f5;
+gf_store_skip:
+
+    mov.u32 %r12, %r6;
+gf_p2:
+    setp.ge.u32 %p1, %r12, %r10;
+    @%p1 bra gf_end;
+    div.u32 %r13, %r12, %r9;
+    rem.u32 %r14, %r12, %r9;
+    mad.lo.u32 %r15, %r13, %r2, %r14;
+    add.u32 %r15, %r15, %r11;
+    mul.wide.u32 %rd7, %r15, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f3, [%rd8];
+    sub.f32 %f3, %f3, %f4;
+    mul.f32 %f3, %f3, %f5;
+    mul.f32 %f7, %f3, 0fBFB8AA3B;
+    ex2.approx.f32 %f7, %f7;
+    add.f32 %f7, %f7, 0f3F800000;
+    div.rn.f32 %f7, %f3, %f7;
+    mad.lo.u32 %r17, %r8, %r9, %r14;
+    mul.wide.u32 %rd11, %r17, 4;
+    add.u64 %rd8, %rd2, %rd11;
+    ld.global.f32 %f8, [%rd8];
+    add.u64 %rd8, %rd3, %rd11;
+    ld.global.f32 %f9, [%rd8];
+    fma.rn.f32 %f7, %f8, %f7, %f9;
+    add.u64 %rd8, %rd4, %rd7;
+    st.global.f32 [%rd8], %f7;
+    add.u32 %r12, %r12, 256;
+    bra gf_p2;
+gf_end:
+    ret;
+}
+"#;
+
+pub const GN_SILU_NHWC_BWD_PTX: &str = r#".version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry gn_silu_nhwc_bwd(
+    .param .u64 dy,
+    .param .u64 x,
+    .param .u64 gamma,
+    .param .u64 mean,
+    .param .u64 rstd,
+    .param .u64 dx,
+    .param .u64 dgamma,
+    .param .u64 dbeta,
+    .param .u32 c,
+    .param .u32 hw,
+    .param .u32 groups
+)
+.maxntid 256
+{
+    .shared .align 4 .f32 s1[256];
+    .shared .align 4 .f32 s2[256];
+    .shared .align 4 .f32 sdg[256];
+    .shared .align 4 .f32 sdb[256];
+
+    .reg .pred %p<3>;
+    .reg .b32 %r<30>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<20>;
+
+    ld.param.u64 %rd1, [dy];
+    ld.param.u64 %rd2, [x];
+    ld.param.u64 %rd3, [gamma];
+    ld.param.u64 %rd4, [mean];
+    ld.param.u64 %rd5, [rstd];
+    ld.param.u64 %rd6, [dx];
+    ld.param.u64 %rd7, [dgamma];
+    ld.param.u64 %rd8, [dbeta];
+    ld.param.u32 %r2, [c];
+    ld.param.u32 %r3, [hw];
+    ld.param.u32 %r4, [groups];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %tid.x;
+    div.u32 %r7, %r5, %r4;
+    rem.u32 %r8, %r5, %r4;
+    div.u32 %r9, %r2, %r4;
+    mul.lo.u32 %r10, %r3, %r9;
+    mul.lo.u32 %r11, %r7, %r3;
+    mul.lo.u32 %r11, %r11, %r2;
+    mad.lo.u32 %r11, %r8, %r9, %r11;
+
+    mul.wide.u32 %rd9, %r5, 4;
+    add.u64 %rd10, %rd4, %rd9;
+    ld.global.f32 %f14, [%rd10];
+    add.u64 %rd10, %rd5, %rd9;
+    ld.global.f32 %f15, [%rd10];
+
+    mov.u64 %rd11, sdg;
+    mov.u64 %rd12, sdb;
+    setp.lt.u32 %p1, %r6, %r9;
+    @!%p1 bra gb_zero_skip;
+    mul.wide.u32 %rd9, %r6, 4;
+    add.u64 %rd10, %rd11, %rd9;
+    st.shared.f32 [%rd10], 0f00000000;
+    add.u64 %rd10, %rd12, %rd9;
+    st.shared.f32 [%rd10], 0f00000000;
+gb_zero_skip:
+    bar.sync 0;
+
+    mov.f32 %f1, 0f00000000;
+    mov.f32 %f2, 0f00000000;
+    mov.u32 %r12, %r6;
+gb_p1:
+    setp.ge.u32 %p1, %r12, %r10;
+    @%p1 bra gb_p1_done;
+    div.u32 %r13, %r12, %r9;
+    rem.u32 %r14, %r12, %r9;
+    mad.lo.u32 %r15, %r13, %r2, %r14;
+    add.u32 %r15, %r15, %r11;
+    mul.wide.u32 %rd13, %r15, 4;
+    add.u64 %rd10, %rd2, %rd13;
+    ld.global.f32 %f3, [%rd10];
+    sub.f32 %f3, %f3, %f14;
+    mul.f32 %f3, %f3, %f15;
+    mov.f32 %f4, %f3;
+    mul.f32 %f5, %f3, 0fBFB8AA3B;
+    ex2.approx.f32 %f5, %f5;
+    add.f32 %f5, %f5, 0f3F800000;
+    div.rn.f32 %f5, 0f3F800000, %f5;
+    sub.f32 %f6, 0f3F800000, %f5;
+    fma.rn.f32 %f6, %f4, %f6, 0f3F800000;
+    mul.f32 %f6, %f5, %f6;
+    add.u64 %rd10, %rd1, %rd13;
+    ld.global.f32 %f7, [%rd10];
+    mad.lo.u32 %r16, %r8, %r9, %r14;
+    mul.wide.u32 %rd14, %r16, 4;
+    add.u64 %rd10, %rd3, %rd14;
+    ld.global.f32 %f8, [%rd10];
+    mul.f32 %f7, %f7, %f6;
+    mul.f32 %f7, %f7, %f8;
+    add.f32 %f1, %f1, %f7;
+    fma.rn.f32 %f2, %f7, %f4, %f2;
+    add.u32 %r12, %r12, 256;
+    bra gb_p1;
+gb_p1_done:
+
+    mov.u64 %rd9, s1;
+    mov.u64 %rd10, s2;
+    mul.wide.u32 %rd13, %r6, 4;
+    add.u64 %rd14, %rd9, %rd13;
+    st.shared.f32 [%rd14], %f1;
+    add.u64 %rd14, %rd10, %rd13;
+    st.shared.f32 [%rd14], %f2;
+    bar.sync 0;
+
+    mov.u32 %r16, 128;
+gb_red:
+    setp.eq.u32 %p1, %r16, 0;
+    @%p1 bra gb_red_done;
+    setp.lt.u32 %p2, %r6, %r16;
+    @!%p2 bra gb_red_skip;
+    mul.wide.u32 %rd13, %r6, 4;
+    add.u64 %rd14, %rd9, %rd13;
+    ld.shared.f32 %f3, [%rd14];
+    add.u32 %r17, %r6, %r16;
+    mul.wide.u32 %rd15, %r17, 4;
+    add.u64 %rd14, %rd9, %rd15;
+    ld.shared.f32 %f4, [%rd14];
+    add.f32 %f3, %f3, %f4;
+    add.u64 %rd14, %rd9, %rd13;
+    st.shared.f32 [%rd14], %f3;
+    add.u64 %rd14, %rd10, %rd13;
+    ld.shared.f32 %f3, [%rd14];
+    add.u64 %rd14, %rd10, %rd15;
+    ld.shared.f32 %f4, [%rd14];
+    add.f32 %f3, %f3, %f4;
+    add.u64 %rd14, %rd10, %rd13;
+    st.shared.f32 [%rd14], %f3;
+gb_red_skip:
+    bar.sync 0;
+    shr.u32 %r16, %r16, 1;
+    bra gb_red;
+gb_red_done:
+
+    ld.shared.f32 %f1, [%rd9];
+    ld.shared.f32 %f2, [%rd10];
+    cvt.rn.f32.u32 %f3, %r10;
+    div.rn.f32 %f1, %f1, %f3;
+    div.rn.f32 %f2, %f2, %f3;
+
+    mov.u32 %r12, %r6;
+gb_p2:
+    setp.ge.u32 %p1, %r12, %r10;
+    @%p1 bra gb_p2_done;
+    div.u32 %r13, %r12, %r9;
+    rem.u32 %r14, %r12, %r9;
+    mad.lo.u32 %r15, %r13, %r2, %r14;
+    add.u32 %r15, %r15, %r11;
+    mul.wide.u32 %rd13, %r15, 4;
+    add.u64 %rd10, %rd2, %rd13;
+    ld.global.f32 %f3, [%rd10];
+    sub.f32 %f3, %f3, %f14;
+    mul.f32 %f3, %f3, %f15;
+    mov.f32 %f4, %f3;
+    mul.f32 %f5, %f3, 0fBFB8AA3B;
+    ex2.approx.f32 %f5, %f5;
+    add.f32 %f5, %f5, 0f3F800000;
+    div.rn.f32 %f5, 0f3F800000, %f5;
+    sub.f32 %f6, 0f3F800000, %f5;
+    fma.rn.f32 %f6, %f4, %f6, 0f3F800000;
+    mul.f32 %f6, %f5, %f6;
+    add.u64 %rd10, %rd1, %rd13;
+    ld.global.f32 %f7, [%rd10];
+    mad.lo.u32 %r16, %r8, %r9, %r14;
+    mul.wide.u32 %rd14, %r16, 4;
+    add.u64 %rd10, %rd3, %rd14;
+    ld.global.f32 %f8, [%rd10];
+    mul.f32 %f9, %f7, %f6;
+    mul.f32 %f9, %f9, %f8;
+    fma.rn.f32 %f10, %f4, %f2, %f1;
+    sub.f32 %f10, %f9, %f10;
+    mul.f32 %f10, %f10, %f15;
+    add.u64 %rd10, %rd6, %rd13;
+    st.global.f32 [%rd10], %f10;
+    mul.f32 %f11, %f4, %f5;
+    mul.f32 %f11, %f11, %f7;
+    mul.wide.u32 %rd14, %r14, 4;
+    add.u64 %rd10, %rd11, %rd14;
+    atom.shared.add.f32 %f12, [%rd10], %f11;
+    add.u64 %rd10, %rd12, %rd14;
+    atom.shared.add.f32 %f12, [%rd10], %f7;
+    add.u32 %r12, %r12, 256;
+    bra gb_p2;
+gb_p2_done:
+    bar.sync 0;
+
+    setp.lt.u32 %p1, %r6, %r9;
+    @!%p1 bra gb_end;
+    mul.wide.u32 %rd13, %r6, 4;
+    add.u64 %rd14, %rd11, %rd13;
+    ld.shared.f32 %f12, [%rd14];
+    add.u64 %rd14, %rd12, %rd13;
+    ld.shared.f32 %f13, [%rd14];
+    mad.lo.u32 %r18, %r8, %r9, %r6;
+    mul.wide.u32 %rd15, %r18, 4;
+    add.u64 %rd10, %rd7, %rd15;
+    atom.global.add.f32 %f12, [%rd10], %f12;
+    add.u64 %rd10, %rd8, %rd15;
+    atom.global.add.f32 %f13, [%rd10], %f13;
+gb_end:
+    ret;
+}
+"#;
+
+
+/// 1x1 conv forward on channels-last tensors: (P, cin) x wt(cin, cout) + b.
+pub fn conv1x1_nhwc_fwd(
+    gpu: &Gpu,
+    x: &[f32],
+    wt: &[f32],
+    b: &[f32],
+    p: usize,
+    cin: usize,
+    cout: usize,
+) -> Result<Vec<f32>, String> {
+    if x.len() != p * cin || wt.len() != cin * cout || b.len() != cout {
+        return Err("conv1x1_nhwc_fwd: bad shapes".to_string());
+    }
+    let bx = Buffer::from_slice(gpu, x)?;
+    let bw = Buffer::from_slice(gpu, wt)?;
+    let bb = Buffer::from_slice(gpu, b)?;
+    let by = gpu.alloc(p * cout)?;
+    let module = gpu.module(CONV1X1_NHWC_FWD_PTX)?;
+    let func = module.function("conv1x1_nhwc_fwd")?;
+    let mut px = bx.ptr();
+    let mut pw = bw.ptr();
+    let mut pb = bb.ptr();
+    let mut py = by.ptr();
+    let mut pp: u32 = p as u32;
+    let mut pcin: u32 = cin as u32;
+    let mut pcout: u32 = cout as u32;
+    let mut params: [*mut c_void; 7] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut pw as *mut CUdeviceptr as *mut c_void,
+        &mut pb as *mut CUdeviceptr as *mut c_void,
+        &mut py as *mut CUdeviceptr as *mut c_void,
+        &mut pp as *mut u32 as *mut c_void,
+        &mut pcin as *mut u32 as *mut c_void,
+        &mut pcout as *mut u32 as *mut c_void,
+    ];
+    func.launch((((p + 31) / 32) as u32, ((cout + 31) / 32) as u32, 1), (128, 1, 1), 0, &mut params)?;
+    by.to_vec()
+}
+
+/// 1x1 conv input gradient: dx = dy (P, cout) x w (cout, cin).
+#[allow(clippy::too_many_arguments)]
+pub fn conv1x1_nhwc_dx(
+    gpu: &Gpu,
+    dy: &[f32],
+    w: &[f32],
+    p: usize,
+    cin: usize,
+    cout: usize,
+) -> Result<Vec<f32>, String> {
+    if dy.len() != p * cout || w.len() != cout * cin {
+        return Err("conv1x1_nhwc_dx: bad shapes".to_string());
+    }
+    let bdy = Buffer::from_slice(gpu, dy)?;
+    let bw = Buffer::from_slice(gpu, w)?;
+    let bdx = gpu.alloc(p * cin)?;
+    let module = gpu.module(CONV1X1_NHWC_DX_PTX)?;
+    let func = module.function("conv1x1_nhwc_dx")?;
+    let mut pdy = bdy.ptr();
+    let mut pw = bw.ptr();
+    let mut pdx = bdx.ptr();
+    let mut pp: u32 = p as u32;
+    let mut pcin: u32 = cin as u32;
+    let mut pcout: u32 = cout as u32;
+    let mut params: [*mut c_void; 6] = [
+        &mut pdy as *mut CUdeviceptr as *mut c_void,
+        &mut pw as *mut CUdeviceptr as *mut c_void,
+        &mut pdx as *mut CUdeviceptr as *mut c_void,
+        &mut pp as *mut u32 as *mut c_void,
+        &mut pcin as *mut u32 as *mut c_void,
+        &mut pcout as *mut u32 as *mut c_void,
+    ];
+    func.launch((((p + 31) / 32) as u32, ((cin + 31) / 32) as u32, 1), (128, 1, 1), 0, &mut params)?;
+    bdx.to_vec()
+}
+
+/// 1x1 conv weight gradient: dw (cout, cin) = dy^T x.
+#[allow(clippy::too_many_arguments)]
+pub fn conv1x1_nhwc_dw(
+    gpu: &Gpu,
+    x: &[f32],
+    dy: &[f32],
+    p: usize,
+    cin: usize,
+    cout: usize,
+) -> Result<Vec<f32>, String> {
+    if x.len() != p * cin || dy.len() != p * cout {
+        return Err("conv1x1_nhwc_dw: bad shapes".to_string());
+    }
+    let bx = Buffer::from_slice(gpu, x)?;
+    let bdy = Buffer::from_slice(gpu, dy)?;
+    let bdw = gpu.alloc(cout * cin)?;
+    let module = gpu.module(CONV1X1_NHWC_DW_PTX)?;
+    let func = module.function("conv1x1_nhwc_dw")?;
+    let mut px = bx.ptr();
+    let mut pdy = bdy.ptr();
+    let mut pdw = bdw.ptr();
+    let mut pp: u32 = p as u32;
+    let mut pcin: u32 = cin as u32;
+    let mut pcout: u32 = cout as u32;
+    let mut params: [*mut c_void; 6] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut pdy as *mut CUdeviceptr as *mut c_void,
+        &mut pdw as *mut CUdeviceptr as *mut c_void,
+        &mut pp as *mut u32 as *mut c_void,
+        &mut pcin as *mut u32 as *mut c_void,
+        &mut pcout as *mut u32 as *mut c_void,
+    ];
+    func.launch(
+        (((cout + 31) / 32) as u32, ((cin + 31) / 32) as u32, 1),
+        (128, 1, 1),
+        0,
+        &mut params,
+    )?;
+    bdw.to_vec()
+}
+
+/// Transpose a 1x1 weight (cout, cin) -> (cin, cout) for the forward kernel.
+pub fn transpose_conv1x1_weight(w: &[f32], cin: usize, cout: usize) -> Vec<f32> {
+    let mut out = vec![0f32; cin * cout];
+    for co in 0..cout {
+        for ci in 0..cin {
+            out[ci * cout + co] = w[co * cin + ci];
+        }
+    }
+    out
+}
+
+/// Fused GroupNorm + SiLU forward on channels-last tensors.
+#[allow(clippy::too_many_arguments)]
+pub fn gn_silu_nhwc_fwd(
+    gpu: &Gpu,
+    x: &[f32],
+    gamma: &[f32],
+    beta: &[f32],
+    n: usize,
+    c: usize,
+    hw: usize,
+    groups: usize,
+    eps: f32,
+) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>), String> {
+    if x.len() != n * hw * c || gamma.len() != c || beta.len() != c || c % groups != 0 {
+        return Err("gn_silu_nhwc_fwd: bad shapes".to_string());
+    }
+    let bx = Buffer::from_slice(gpu, x)?;
+    let bg = Buffer::from_slice(gpu, gamma)?;
+    let bb = Buffer::from_slice(gpu, beta)?;
+    let by = gpu.alloc(x.len())?;
+    let bm = gpu.alloc(n * groups)?;
+    let br = gpu.alloc(n * groups)?;
+    let module = gpu.module(GN_SILU_NHWC_FWD_PTX)?;
+    let func = module.function("gn_silu_nhwc_fwd")?;
+    let mut px = bx.ptr();
+    let mut pg = bg.ptr();
+    let mut pb = bb.ptr();
+    let mut py = by.ptr();
+    let mut pm = bm.ptr();
+    let mut pr = br.ptr();
+    let mut pc: u32 = c as u32;
+    let mut phw: u32 = hw as u32;
+    let mut pgroups: u32 = groups as u32;
+    let mut peps: f32 = eps;
+    let mut params: [*mut c_void; 10] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut pg as *mut CUdeviceptr as *mut c_void,
+        &mut pb as *mut CUdeviceptr as *mut c_void,
+        &mut py as *mut CUdeviceptr as *mut c_void,
+        &mut pm as *mut CUdeviceptr as *mut c_void,
+        &mut pr as *mut CUdeviceptr as *mut c_void,
+        &mut pc as *mut u32 as *mut c_void,
+        &mut phw as *mut u32 as *mut c_void,
+        &mut pgroups as *mut u32 as *mut c_void,
+        &mut peps as *mut f32 as *mut c_void,
+    ];
+    func.launch(((n * groups) as u32, 1, 1), (256, 1, 1), 0, &mut params)?;
+    Ok((by.to_vec()?, bm.to_vec()?, br.to_vec()?))
+}
+
+/// Fused GroupNorm + SiLU backward on channels-last tensors. dgamma/dbeta accumulate.
+#[allow(clippy::too_many_arguments)]
+pub fn gn_silu_nhwc_bwd(
+    gpu: &Gpu,
+    dy: &[f32],
+    x: &[f32],
+    gamma: &[f32],
+    mean: &[f32],
+    rstd: &[f32],
+    n: usize,
+    c: usize,
+    hw: usize,
+    groups: usize,
+) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>), String> {
+    if dy.len() != n * hw * c || x.len() != dy.len() || gamma.len() != c {
+        return Err("gn_silu_nhwc_bwd: bad shapes".to_string());
+    }
+    let bdy = Buffer::from_slice(gpu, dy)?;
+    let bx = Buffer::from_slice(gpu, x)?;
+    let bg = Buffer::from_slice(gpu, gamma)?;
+    let bm = Buffer::from_slice(gpu, mean)?;
+    let br = Buffer::from_slice(gpu, rstd)?;
+    let bdx = gpu.alloc(x.len())?;
+    let bdg = Buffer::zeros(gpu, c)?;
+    let bdb = Buffer::zeros(gpu, c)?;
+    let module = gpu.module(GN_SILU_NHWC_BWD_PTX)?;
+    let func = module.function("gn_silu_nhwc_bwd")?;
+    let mut pdy = bdy.ptr();
+    let mut px = bx.ptr();
+    let mut pg = bg.ptr();
+    let mut pm = bm.ptr();
+    let mut pr = br.ptr();
+    let mut pdx = bdx.ptr();
+    let mut pdg = bdg.ptr();
+    let mut pdb = bdb.ptr();
+    let mut pc: u32 = c as u32;
+    let mut phw: u32 = hw as u32;
+    let mut pgroups: u32 = groups as u32;
+    let mut params: [*mut c_void; 11] = [
+        &mut pdy as *mut CUdeviceptr as *mut c_void,
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut pg as *mut CUdeviceptr as *mut c_void,
+        &mut pm as *mut CUdeviceptr as *mut c_void,
+        &mut pr as *mut CUdeviceptr as *mut c_void,
+        &mut pdx as *mut CUdeviceptr as *mut c_void,
+        &mut pdg as *mut CUdeviceptr as *mut c_void,
+        &mut pdb as *mut CUdeviceptr as *mut c_void,
+        &mut pc as *mut u32 as *mut c_void,
+        &mut phw as *mut u32 as *mut c_void,
+        &mut pgroups as *mut u32 as *mut c_void,
+    ];
+    func.launch(((n * groups) as u32, 1, 1), (256, 1, 1), 0, &mut params)?;
+    Ok((bdx.to_vec()?, bdg.to_vec()?, bdb.to_vec()?))
+}

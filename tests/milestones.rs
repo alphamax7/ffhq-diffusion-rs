@@ -786,6 +786,125 @@ fn conv_nhwc_matches_nchw() {
     assert!(d_db < 1e-4, "nhwc dB max diff {d_db}");
 }
 
+// ---------------------------------------------------------------- NHWC op parity
+
+#[test]
+fn nhwc_ops_match_nchw() {
+    announce();
+    let Some(gpu) = gpu_or_skip("nhwc_ops") else { return };
+
+    // ---- fused groupnorm + silu ----
+    let (n, c, h, wd, groups) = (2usize, 8usize, 4usize, 5usize, 4usize);
+    let hw = h * wd;
+    let x: Vec<f32> = (0..n * c * hw).map(|i| ((i % 23) as f32 - 11.0) * 0.05).collect();
+    let dy: Vec<f32> = (0..n * c * hw).map(|i| ((i % 17) as f32 - 8.0) * 0.04).collect();
+    let gamma: Vec<f32> = (0..c).map(|i| 0.8 + 0.05 * i as f32).collect();
+    let beta: Vec<f32> = (0..c).map(|i| -0.3 + 0.07 * i as f32).collect();
+    let x_n = kernels::nchw_to_nhwc(&x, n, c, h, wd);
+    let dy_n = kernels::nchw_to_nhwc(&dy, n, c, h, wd);
+
+    let (y_ref, mean_ref, rstd_ref) =
+        kernels::group_norm_silu_fwd(&gpu, &x, &gamma, &beta, n, c, h, wd, groups, 1e-5)
+            .expect("gn fwd");
+    let (y, mean, rstd) =
+        kernels::gn_silu_nhwc_fwd(&gpu, &x_n, &gamma, &beta, n, c, hw, groups, 1e-5)
+            .expect("gn nhwc fwd");
+    let y = kernels::nhwc_to_nchw(&y, n, c, h, wd);
+    let (d_y, d_m, d_r) = (max_diff(&y, &y_ref), max_diff(&mean, &mean_ref), max_diff(&rstd, &rstd_ref));
+    println!("nhwc gn+silu fwd: y {d_y:.2e}  mean {d_m:.2e}  rstd {d_r:.2e}");
+    assert!(d_y < 1e-5 && d_m < 1e-6 && d_r < 1e-5, "gn nhwc fwd {d_y} {d_m} {d_r}");
+
+    let (dx_ref, dg_ref, db_ref) =
+        kernels::group_norm_silu_bwd(&gpu, &dy, &x, &gamma, &beta, &mean_ref, &rstd_ref, n, c, h, wd, groups)
+            .expect("gn bwd");
+    let (dx, dg, db) = kernels::gn_silu_nhwc_bwd(&gpu, &dy_n, &x_n, &gamma, &mean, &rstd, n, c, hw, groups)
+        .expect("gn nhwc bwd");
+    let dx = kernels::nhwc_to_nchw(&dx, n, c, h, wd);
+    let (d_dx, d_dg, d_db) = (max_diff(&dx, &dx_ref), max_diff(&dg, &dg_ref), max_diff(&db, &db_ref));
+    println!("nhwc gn+silu bwd: dx {d_dx:.2e}  dgamma {d_dg:.2e}  dbeta {d_db:.2e}");
+    assert!(d_dx < 1e-5 && d_dg < 1e-5 && d_db < 1e-6, "gn nhwc bwd {d_dx} {d_dg} {d_db}");
+
+    // ---- 1x1 conv ----
+    let (cin, cout, p) = (6usize, 5usize, 30usize);
+    let x1: Vec<f32> = (0..p * cin).map(|i| ((i % 13) as f32 - 6.0) * 0.05).collect();
+    let w1: Vec<f32> = (0..cout * cin).map(|i| ((i % 7) as f32 - 3.0) * 0.03).collect();
+    let b1: Vec<f32> = (0..cout).map(|i| i as f32 * 0.02).collect();
+    let dy1: Vec<f32> = (0..p * cout).map(|i| ((i % 5) as f32 - 2.0) * 0.04).collect();
+
+    // x1/dy1 are channels-last (p, c); the NCHW kernels want (1, c, p)
+    let x1_nchw = kernels::nhwc_to_nchw(&x1, 1, cin, 1, p);
+    let dy1_nchw = kernels::nhwc_to_nchw(&dy1, 1, cout, 1, p);
+    let y1_ref = kernels::conv1x1(&gpu, &x1_nchw, &w1, &b1, 1, cin, p, cout).expect("conv1x1");
+    let wt = kernels::transpose_conv1x1_weight(&w1, cin, cout);
+    let y1 = kernels::conv1x1_nhwc_fwd(&gpu, &x1, &wt, &b1, p, cin, cout).expect("conv1x1 nhwc");
+    let y1 = kernels::nhwc_to_nchw(&y1, 1, cout, 1, p);
+    let d_y1 = max_diff(&y1, &y1_ref);
+    println!("nhwc conv1x1 fwd: max diff {d_y1:.2e}");
+    assert!(d_y1 < 1e-5, "conv1x1 nhwc fwd {d_y1}");
+
+    let (dx1_ref, dw1_ref, db1_ref) =
+        kernels::conv1x1_bwd(&gpu, &x1_nchw, &w1, &dy1_nchw, 1, cin, p, cout).expect("conv1x1 bwd");
+    let dx1 = kernels::conv1x1_nhwc_dx(&gpu, &dy1, &w1, p, cin, cout).expect("conv1x1 nhwc dx");
+    let dx1 = kernels::nhwc_to_nchw(&dx1, 1, cin, 1, p);
+    let dw1 = kernels::conv1x1_nhwc_dw(&gpu, &x1, &dy1, p, cin, cout).expect("conv1x1 nhwc dw");
+    let (d_dx1, d_dw1) = (max_diff(&dx1, &dx1_ref), max_diff(&dw1, &dw1_ref));
+    println!("nhwc conv1x1 bwd: dX {d_dx1:.2e}  dW {d_dw1:.2e}");
+    assert!(d_dx1 < 1e-5 && d_dw1 < 1e-5, "conv1x1 nhwc bwd {d_dx1} {d_dw1}");
+    let _ = db1_ref;
+
+    // ---- concat / slice / upsample / permutes ----
+    let (ca, cb, nn, hwn) = (3usize, 5usize, 2usize, 6usize);
+    let a: Vec<f32> = (0..nn * hwn * ca).map(|i| i as f32 * 0.01).collect();
+    let b: Vec<f32> = (0..nn * hwn * cb).map(|i| i as f32 * 0.02).collect();
+    let cat = kernels::concat_ch_nhwc(&gpu, &a, ca, &b, cb, nn, hwn).expect("concat");
+    let mut cat_ref = vec![0f32; nn * hwn * (ca + cb)];
+    for px in 0..nn * hwn {
+        for ch in 0..ca + cb {
+            cat_ref[px * (ca + cb) + ch] = if ch < ca {
+                a[px * ca + ch]
+            } else {
+                b[px * cb + ch - ca]
+            };
+        }
+    }
+    assert_eq!(max_diff(&cat, &cat_ref), 0.0);
+    let sl = kernels::slice_ch_nhwc(&gpu, &cat, nn, hwn, ca + cb, ca, cb).expect("slice");
+    let mut sl_ref = vec![0f32; nn * hwn * cb];
+    for px in 0..nn * hwn {
+        for ch in 0..cb {
+            sl_ref[px * cb + ch] = cat[px * (ca + cb) + ca + ch];
+        }
+    }
+    assert_eq!(max_diff(&sl, &sl_ref), 0.0);
+    let _ = b;
+
+    let (un, uc, uh, uw) = (1usize, 2usize, 3usize, 4usize);
+    let ux: Vec<f32> = (0..un * uh * uw * uc).map(|i| i as f32 * 0.1).collect();
+    let uy = kernels::upsample2x_nhwc(&gpu, &ux, un, uc, uh, uw).expect("upsample");
+    let mut uy_ref = vec![0f32; un * 4 * uh * uw * uc];
+    for b_ in 0..un {
+        for y in 0..uh * 2 {
+            for xx in 0..uw * 2 {
+                for ch in 0..uc {
+                    let src = ((b_ * uh + y / 2) * uw + xx / 2) * uc + ch;
+                    let dst = ((b_ * uh * 2 + y) * uw * 2 + xx) * uc + ch;
+                    uy_ref[dst] = ux[src];
+                }
+            }
+        }
+    }
+    assert_eq!(max_diff(&uy, &uy_ref), 0.0);
+    let udx = kernels::upsample2x_bwd_nhwc(&gpu, &uy, un, uc, uh, uw).expect("upsample bwd");
+    assert_eq!(max_diff(&udx, &ux), 0.0);
+
+    let (bn, bhw, bc, bheads) = (2usize, 6usize, 8usize, 2usize);
+    let bx: Vec<f32> = (0..bn * bhw * bc).map(|i| i as f32 * 0.01).collect();
+    let t = kernels::nhwc_to_bhnd(&gpu, &bx, bn, bhw, bc, bheads).expect("to bhnd");
+    let back = kernels::bhnd_to_nhwc(&gpu, &t, bn, bhw, bc, bheads).expect("from bhnd");
+    assert_eq!(max_diff(&back, &bx), 0.0);
+    println!("nhwc concat/slice/upsample/permute: exact");
+}
+
 // ---------------------------------------------------------------- m9: UNet parity
 
 #[test]
