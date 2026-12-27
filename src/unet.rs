@@ -895,10 +895,11 @@ pub fn forward_with_cache(
     let mut cur_ch = cfg.level_ch(nl - 1);
     for idx in 0..nl {
         let level = nl - 1 - idx;
-        let skip = skips.pop().ok_or("unet: skip stack underflow")?;
+        // borrow the skip by index: the same buffers stay in the cache for the backward
+        let skip_i = nl - 1 - idx;
         let skip_ch = cfg.level_ch(level);
         let cat = gpu.alloc(n * (cur_ch + skip_ch) * res * res)?;
-        kernels::concat_ch_raw(gpu, h.ptr(), cur_ch, skip.ptr(), skip_ch, cat.ptr(), n, res * res)?;
+        kernels::concat_ch_raw(gpu, h.ptr(), cur_ch, skips[skip_i].ptr(), skip_ch, cat.ptr(), n, res * res)?;
         h = cat;
         cur_ch += skip_ch;
         let mut bc = Vec::new();
