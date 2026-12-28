@@ -27,6 +27,7 @@ struct Args {
     tc: bool,
     wino: u8,
     f16: u8,
+    db: u8,
     wd: f32,
     ema: f32,
     log_every: usize,
@@ -49,6 +50,7 @@ fn default_args() -> Args {
         tc: true,
         wino: 255,
         f16: 255,
+        db: 255,
         wd: 0.0,
         ema: 0.9999,
         log_every: 10,
@@ -107,6 +109,8 @@ fn parse_args() -> Result<Args, String> {
             "--warmup" => a.warmup = num(&val, "--warmup")?,
             "--tc" => a.tc = true,
             "--no-tc" => a.tc = false,
+            "--db" => a.db = 1,
+            "--no-db" => a.db = 0,
             "--f16" => a.f16 = 1,
             "--no-f16" => a.f16 = 0,
             "--wino" => a.wino = 1,
@@ -208,6 +212,9 @@ fn run() -> Result<(), String> {
     if a.f16 != 255 {
         unet::set_f16_mode(a.f16 == 1);
     }
+    if a.db != 255 {
+        unet::set_db_mode(a.db == 1);
+    }
     let gpu = Gpu::new()?;
     println!("device: {}", gpu.name);
 
@@ -240,11 +247,12 @@ fn run() -> Result<(), String> {
         println!("resumed from {ckpt} at step {s}");
     }
     println!(
-        "params: {n_params} in {n_tensors} tensors; steps {start_step}..{}; tc={} wino={} f16={}",
+        "params: {n_params} in {n_tensors} tensors; steps {start_step}..{}; tc={} wino={} f16={} db={}",
         a.steps,
         a.tc,
         if a.tc { unet::wino_name() } else { "off" },
-        a.tc && unet::f16_enabled()
+        a.tc && unet::f16_enabled(),
+        a.tc && unet::db_enabled()
     );
 
     // device-resident optimiser state: weights, AdamW moments, EMA shadow, grad staging
