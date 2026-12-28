@@ -388,7 +388,12 @@ cargo test --release -- --nocapture        # 11 tests
 - The trainer keeps the weights on the device: the `WeightCache` binds each model tensor
   to its device buffer (`unet::weight_addrs` + `WeightCache::bind_addr`) and builds the
   transposed layouts there with `wt_conv3_dev` / `wt_dx3_dev` / `wt_1x1_dev`, so there is
-  no per-step host<->device weight copy (it was ~112 MB per step). The host copy is only
+  no per-step host<->device weight copy (it was ~112 MB per step). Sub-slices (the
+  attention q/k/v projections are slices of one `qkv_w`) resolve to the bound buffer plus
+  an offset.
+- The time embedding MLP and the per-resblock time projection are still computed on the
+  host, so those 40 tensors (`unet::host_read_flags`) are refreshed each step (~4 MB
+  instead of 56 MB) with `unet::refresh_host_tensors`. Everything else host-side is only
   refreshed when a checkpoint or a sample is written. Winograd still needs host weights
   and keeps the old sync path (`--wino`).
 

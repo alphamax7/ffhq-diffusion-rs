@@ -1830,6 +1830,144 @@ pub fn weight_addrs(m: &Unet) -> Vec<usize> {
     out
 }
 
+/// Which tensors (in [`flatten_weights`] order) the cached forward/backward reads on the
+/// host: the time embedding MLP and the per-resblock time projection. Everything else is
+/// read from the device (or through `WeightCache`), so with device-bound weights only
+/// these host copies need refreshing.
+pub fn host_read_flags(m: &Unet) -> Vec<bool> {
+    let mut f: Vec<bool> = Vec::new();
+    f.extend_from_slice(&[true, true, true, true]); // time_w1, time_b1, time_w2, time_b2
+    f.extend_from_slice(&[false, false]); // init_w, init_b
+    let res = [false, false, false, false, true, true, false, false, false, false, false, false];
+    let attn = [false; 6];
+    for (li, level) in m.down.iter().enumerate() {
+        for b in level {
+            match b {
+                Block::Res(_) => f.extend_from_slice(&res),
+                Block::Attn(_) => f.extend_from_slice(&attn),
+            }
+        }
+        if m.down_conv[li].is_some() {
+            f.extend_from_slice(&[false, false]);
+        }
+    }
+    f.extend_from_slice(&res); // mid1
+    f.extend_from_slice(&attn); // mid_attn
+    f.extend_from_slice(&res); // mid2
+    for idx in 0..m.up.len() {
+        for b in &m.up[idx] {
+            match b {
+                Block::Res(_) => f.extend_from_slice(&res),
+                Block::Attn(_) => f.extend_from_slice(&attn),
+            }
+        }
+        if m.up_conv[idx].is_some() {
+            f.extend_from_slice(&[false, false]);
+        }
+    }
+    f.extend_from_slice(&[false, false, false, false]); // final norm + final conv
+    f
+}
+
+/// Copy only the host-read tensors (see [`host_read_flags`]) into the model.
+pub fn refresh_host_tensors(m: &mut Unet, tensors: &[Vec<f32>]) -> Result<(), String> {
+    let flags = host_read_flags(m);
+    let mut i = 0usize;
+    fn put(dst: &mut Vec<f32>, t: &[Vec<f32>], i: &mut usize, flag: bool) -> Result<(), String> {
+        if *i >= t.len() {
+            return Err("refresh_host_tensors: not enough tensors".to_string());
+        }
+        if flag {
+            if dst.len() != t[*i].len() {
+                return Err("refresh_host_tensors: length mismatch".to_string());
+            }
+            dst.copy_from_slice(&t[*i]);
+        }
+        *i += 1;
+        Ok(())
+    }
+    let fl = |flags: &[bool], k: usize| flags.get(k).copied().unwrap_or(false);
+    put(&mut m.time_w1, tensors, &mut i, fl(&flags, i))?;
+    put(&mut m.time_b1, tensors, &mut i, fl(&flags, i))?;
+    put(&mut m.time_w2, tensors, &mut i, fl(&flags, i))?;
+    put(&mut m.time_b2, tensors, &mut i, fl(&flags, i))?;
+    put(&mut m.init_w, tensors, &mut i, fl(&flags, i))?;
+    put(&mut m.init_b, tensors, &mut i, fl(&flags, i))?;
+    fn put_res(rb: &mut ResBlockW, t: &[Vec<f32>], i: &mut usize, flags: &[bool]) -> Result<(), String> {
+        let f0 = flags.get(*i).copied().unwrap_or(false);
+        put(&mut rb.norm1_w, t, i, f0)?;
+        let f1 = flags.get(*i).copied().unwrap_or(false);
+        put(&mut rb.norm1_b, t, i, f1)?;
+        let f2 = flags.get(*i).copied().unwrap_or(false);
+        put(&mut rb.conv1_w, t, i, f2)?;
+        let f3 = flags.get(*i).copied().unwrap_or(false);
+        put(&mut rb.conv1_b, t, i, f3)?;
+        let f4 = flags.get(*i).copied().unwrap_or(false);
+        put(&mut rb.tp_w, t, i, f4)?;
+        let f5 = flags.get(*i).copied().unwrap_or(false);
+        put(&mut rb.tp_b, t, i, f5)?;
+        let f6 = flags.get(*i).copied().unwrap_or(false);
+        put(&mut rb.norm2_w, t, i, f6)?;
+        let f7 = flags.get(*i).copied().unwrap_or(false);
+        put(&mut rb.norm2_b, t, i, f7)?;
+        let f8 = flags.get(*i).copied().unwrap_or(false);
+        put(&mut rb.conv2_w, t, i, f8)?;
+        let f9 = flags.get(*i).copied().unwrap_or(false);
+        put(&mut rb.conv2_b, t, i, f9)?;
+        let f10 = flags.get(*i).copied().unwrap_or(false);
+        put(&mut rb.skip_w, t, i, f10)?;
+        let f11 = flags.get(*i).copied().unwrap_or(false);
+        put(&mut rb.skip_b, t, i, f11)?;
+        Ok(())
+    }
+    fn put_attn(aw: &mut AttnW, t: &[Vec<f32>], i: &mut usize, flags: &[bool]) -> Result<(), String> {
+        let f0 = flags.get(*i).copied().unwrap_or(false);
+        put(&mut aw.norm_w, t, i, f0)?;
+        let f1 = flags.get(*i).copied().unwrap_or(false);
+        put(&mut aw.norm_b, t, i, f1)?;
+        let f2 = flags.get(*i).copied().unwrap_or(false);
+        put(&mut aw.qkv_w, t, i, f2)?;
+        let f3 = flags.get(*i).copied().unwrap_or(false);
+        put(&mut aw.qkv_b, t, i, f3)?;
+        let f4 = flags.get(*i).copied().unwrap_or(false);
+        put(&mut aw.proj_w, t, i, f4)?;
+        let f5 = flags.get(*i).copied().unwrap_or(false);
+        put(&mut aw.proj_b, t, i, f5)?;
+        Ok(())
+    }
+    let nl = m.down.len();
+    for li in 0..nl {
+        for b in m.down[li].iter_mut() {
+            match b {
+                Block::Res(rb) => put_res(rb, tensors, &mut i, &flags)?,
+                Block::Attn(aw) => put_attn(aw, tensors, &mut i, &flags)?,
+            }
+        }
+        if m.down_conv[li].is_some() {
+            i += 2; // down conv weights are never read on the host
+        }
+    }
+    put_res(&mut m.mid1, tensors, &mut i, &flags)?;
+    put_attn(&mut m.mid_attn, tensors, &mut i, &flags)?;
+    put_res(&mut m.mid2, tensors, &mut i, &flags)?;
+    for idx in 0..m.up.len() {
+        for b in m.up[idx].iter_mut() {
+            match b {
+                Block::Res(rb) => put_res(rb, tensors, &mut i, &flags)?,
+                Block::Attn(aw) => put_attn(aw, tensors, &mut i, &flags)?,
+            }
+        }
+        if m.up_conv[idx].is_some() {
+            i += 2; // up conv weights are never read on the host
+        }
+    }
+    put(&mut m.final_norm_w, tensors, &mut i, fl(&flags, i))?;
+    put(&mut m.final_norm_b, tensors, &mut i, fl(&flags, i))?;
+    put(&mut m.final_w, tensors, &mut i, fl(&flags, i))?;
+    put(&mut m.final_b, tensors, &mut i, fl(&flags, i))?;
+    Ok(())
+}
+
 
 // ---------------------------------------------------------------- weight plumbing + random init
 
@@ -2090,10 +2228,10 @@ pub struct WeightCache {
     map_t: HashMap<(usize, usize), CUdeviceptr>,
     map_dx: HashMap<(usize, usize), CUdeviceptr>,
     map_wino: HashMap<(usize, usize), CUdeviceptr>,
-    /// host weight address -> the device buffer that actually holds the live weight.
-    /// When set, the transposed layouts are built on the device from that buffer, so the
-    /// trainer never has to copy the weights back to the host.
-    bind: HashMap<usize, CUdeviceptr>,
+    /// host weight address -> (length in floats, device buffer) that actually holds the
+    /// live weight. When set, the transposed layouts are built on the device from that
+    /// buffer, so the trainer never has to copy the weights back to the host.
+    bind: HashMap<usize, (usize, CUdeviceptr)>,
     keep: Vec<Buffer>,
 }
 
@@ -2112,16 +2250,31 @@ impl WeightCache {
     /// Point a host weight slice at the device buffer that holds its live values.
     /// The host slice is then only used for its address (and its length).
     pub fn bind_dev(&mut self, w: &[f32], dev: CUdeviceptr) {
-        self.bind.insert(w.as_ptr() as usize, dev);
+        self.bind.insert(w.as_ptr() as usize, (w.len(), dev));
     }
 
     /// Same, keyed by the raw address (see [`weight_addrs`]).
-    pub fn bind_addr(&mut self, addr: usize, dev: CUdeviceptr) {
-        self.bind.insert(addr, dev);
+    pub fn bind_addr(&mut self, addr: usize, len: usize, dev: CUdeviceptr) {
+        self.bind.insert(addr, (len, dev));
     }
 
+    /// Device pointer for `w`: either a bound tensor itself or a sub-slice of one
+    /// (the attention q/k/v projections are slices of one `qkv_w` tensor).
     fn dev_of(&self, w: &[f32]) -> Option<CUdeviceptr> {
-        self.bind.get(&(w.as_ptr() as usize)).copied()
+        let addr = w.as_ptr() as usize;
+        let bytes = w.len() * 4;
+        if let Some(&(len, dev)) = self.bind.get(&addr) {
+            if w.len() <= len {
+                return Some(dev);
+            }
+        }
+        for (&base, &(len, dev)) in self.bind.iter() {
+            let end = base + len * 4;
+            if addr >= base && addr + bytes <= end {
+                return Some(dev + (addr - base) as u64);
+            }
+        }
+        None
     }
 
     /// Upload `s` on first sight, then return its device pointer. A bound tensor is not

@@ -273,15 +273,24 @@ fn run() -> Result<(), String> {
     // WeightCache builds the transposed layouts there instead of copying through the host.
     // Winograd still transforms weights on the host, so it keeps the old per-step sync.
     let dev_weights = !(a.tc && unet::wino_enabled());
+    // tensors the cached forward/backward still reads on the host (time embedding and the
+    // per-resblock time projection): only these host copies are refreshed each step
+    let host_flags = unet::host_read_flags(&model);
+    let host_idx: Vec<usize> = (0..n_tensors)
+        .filter(|&i| host_flags.get(i).copied().unwrap_or(false))
+        .collect();
     if dev_weights {
         let addrs = unet::weight_addrs(&model);
         for i in 0..n_tensors.min(addrs.len()) {
             if weights[i].is_empty() {
                 continue;
             }
-            wc.bind_addr(addrs[i], w_dev[i].ptr());
+            wc.bind_addr(addrs[i], weights[i].len(), w_dev[i].ptr());
         }
-        println!("weights: device-bound (no per-step host sync)");
+        println!(
+            "weights: device-bound (no per-step host sync; {} host-read tensors refreshed)",
+            host_idx.len()
+        );
     } else {
         println!("weights: per-step host sync (Winograd mode)");
     }
@@ -406,7 +415,12 @@ fn run() -> Result<(), String> {
         // (wt_conv3_dev / wt_dx3_dev / wt_1x1_dev), so the host copy is only refreshed
         // when a checkpoint or a sample is written.
         let ms_sync = if dev_weights {
-            0.0f64
+            let t_sync = Instant::now();
+            for &i in &host_idx {
+                weights[i] = w_dev[i].to_vec()?;
+            }
+            unet::refresh_host_tensors(&mut model, &weights)?;
+            t_sync.elapsed().as_secs_f64() * 1000.0
         } else {
             let t_sync = Instant::now();
             for i in 0..n_tensors {
