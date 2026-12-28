@@ -422,6 +422,28 @@ cargo test --release -- --nocapture        # 11 tests
 
 ---
 
+## 11b. LLM building blocks (`src/llm.rs`)
+
+The same zero-dependency GPU layer also carries the ops an LLM needs, each a hand-written
+PTX kernel plus a host wrapper that takes and returns `Vec<f32>`:
+
+| function | what it does |
+| --- | --- |
+| `llm::rmsnorm_fwd(gpu, x, w, rows, d, eps)` -> `(y, rstd)` | row-wise RMSNorm (Llama-style, no mean subtraction) |
+| `llm::rmsnorm_bwd(gpu, x, w, dy, rstd, rows, d)` -> `(dx, dw)` | its backward (dw accumulates with atomics) |
+| `llm::rope_fwd(gpu, x, cos, sin, rows, d)` | rotary position embedding, rotate-half layout |
+| `llm::rope_bwd(gpu, dy, cos, sin, rows, d)` | the transpose rotation |
+| `llm::rope_tables(positions, d, base)` -> `(cos, sin)` | builds the cos/sin tables for RoPE |
+| `llm::swiglu_fwd(gpu, gate, up)` -> `y` | gated MLP: `silu(gate) * up` |
+| `llm::swiglu_bwd(gpu, gate, up, dy)` -> `(dgate, dup)` | its backward |
+| `llm::softmax_rows(gpu, x, rows, d)` -> `y` | row-wise softmax (attention rows, sampling) |
+| `llm::cross_entropy(gpu, logits, targets, rows, v)` -> `(loss, dlogits)` | fused log-softmax + NLL, mean loss and `(softmax - onehot)/rows` |
+| `llm::argmax_rows(logits, rows, d)` -> `Vec<u32>` | greedy token per row (host-side) |
+
+All shapes are row-major `[rows, d]`; for RoPE `rows = tokens * heads`. Tests live in
+`tests/llm.rs` (`cargo test --release --test llm -- --nocapture`), each kernel checked
+against a CPU reference written in the test.
+
 ## 12. File map
 
 | file | what is in it |
@@ -432,6 +454,7 @@ cargo test --release -- --nocapture        # 11 tests
 | `src/diffusion.rs` | cosine schedule, `q_sample` |
 | `src/data.rs` | FFHQ64 binary dataset reader |
 | `src/ckpt.rs` | checkpoint format |
+| `src/llm.rs` | LLM ops: RMSNorm, RoPE, SwiGLU, softmax rows, fused cross-entropy |
 | `src/bin/train.rs` | the trainer |
 | `src/bin/sample.rs` | DDIM sampling from a checkpoint |
 | `tests/milestones.rs` | the 11 parity tests |

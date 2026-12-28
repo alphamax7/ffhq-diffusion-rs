@@ -5,12 +5,14 @@
 //! - [`kernels`]: hand-written PTX kernels and their launch helpers
 //! - [`diffusion`]: noise schedule and sampler maths (CPU, pure f64)
 //! - [`ckpt`]: checkpoint file format (`last.bin`)
+//! - [`llm`]: LLM building blocks (RMSNorm, RoPE, SwiGLU, softmax, cross-entropy)
 
 pub mod ckpt;
 pub mod data;
 pub mod diffusion;
 pub mod gpu;
 pub mod kernels;
+pub mod llm;
 pub mod unet;
 
 /// Crate version from Cargo.toml.

@@ -32,6 +32,7 @@ Full usage guide (binaries, flags, library API, examples): [`USAGE.md`](USAGE.md
 | `tests/milestones.rs` | one test per milestone, plus the layout / tc parity tests |
 | `tests/bench.rs` | timings (`#[ignore]`): ops, full 64x64 UNet, `diag_shapes` |
 | `tools/export_bin.py` | packs an image folder into the flat binary the trainer reads |
+| `src/llm.rs` | LLM ops on the same driver layer: RMSNorm, RoPE, SwiGLU, row softmax, fused cross-entropy (`tests/llm.rs`) |
 | `FINDINGS.md` | the confirmed findings: parity anchors, layout/weight conventions, PTX rules, bugs and their causes, bench numbers |
 | `USAGE.md` | how to use the crate: the two binaries and every flag, the data format, the library API, a training and a sampling loop, troubleshooting |
 
