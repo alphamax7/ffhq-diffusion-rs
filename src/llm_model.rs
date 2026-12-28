@@ -347,7 +347,7 @@ pub fn forward(
 
     ForwardOut {
         loss,
-        logits,
+        logits: logits.clone(),
         cache: Cache {
             tokens: tokens.to_vec(),
             x_emb,
