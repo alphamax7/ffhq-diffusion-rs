@@ -1763,6 +1763,73 @@ pub fn flatten_weights(m: &Unet) -> Vec<Vec<f32>> {
     out
 }
 
+/// Addresses of the model's own tensors, in the same order as [`flatten_weights`].
+/// Used to bind each host tensor to the device buffer that holds its live values.
+pub fn weight_addrs(m: &Unet) -> Vec<usize> {
+    let mut out: Vec<usize> = Vec::new();
+    let mut p = |v: &Vec<f32>| out.push(v.as_ptr() as usize);
+    p(&m.time_w1);
+    p(&m.time_b1);
+    p(&m.time_w2);
+    p(&m.time_b2);
+    p(&m.init_w);
+    p(&m.init_b);
+    let mut push_res = |out: &mut Vec<usize>, rb: &ResBlockW| {
+        out.push(rb.norm1_w.as_ptr() as usize);
+        out.push(rb.norm1_b.as_ptr() as usize);
+        out.push(rb.conv1_w.as_ptr() as usize);
+        out.push(rb.conv1_b.as_ptr() as usize);
+        out.push(rb.tp_w.as_ptr() as usize);
+        out.push(rb.tp_b.as_ptr() as usize);
+        out.push(rb.norm2_w.as_ptr() as usize);
+        out.push(rb.norm2_b.as_ptr() as usize);
+        out.push(rb.conv2_w.as_ptr() as usize);
+        out.push(rb.conv2_b.as_ptr() as usize);
+        out.push(rb.skip_w.as_ptr() as usize);
+        out.push(rb.skip_b.as_ptr() as usize);
+    };
+    let mut push_attn = |out: &mut Vec<usize>, aw: &AttnW| {
+        out.push(aw.norm_w.as_ptr() as usize);
+        out.push(aw.norm_b.as_ptr() as usize);
+        out.push(aw.qkv_w.as_ptr() as usize);
+        out.push(aw.qkv_b.as_ptr() as usize);
+        out.push(aw.proj_w.as_ptr() as usize);
+        out.push(aw.proj_b.as_ptr() as usize);
+    };
+    for (li, level) in m.down.iter().enumerate() {
+        for b in level {
+            match b {
+                Block::Res(rb) => push_res(&mut out, rb),
+                Block::Attn(aw) => push_attn(&mut out, aw),
+            }
+        }
+        if let Some((w, b)) = &m.down_conv[li] {
+            out.push(w.as_ptr() as usize);
+            out.push(b.as_ptr() as usize);
+        }
+    }
+    push_res(&mut out, &m.mid1);
+    push_attn(&mut out, &m.mid_attn);
+    push_res(&mut out, &m.mid2);
+    for idx in 0..m.up.len() {
+        for b in &m.up[idx] {
+            match b {
+                Block::Res(rb) => push_res(&mut out, rb),
+                Block::Attn(aw) => push_attn(&mut out, aw),
+            }
+        }
+        if let Some((w, b)) = &m.up_conv[idx] {
+            out.push(w.as_ptr() as usize);
+            out.push(b.as_ptr() as usize);
+        }
+    }
+    out.push(m.final_norm_w.as_ptr() as usize);
+    out.push(m.final_norm_b.as_ptr() as usize);
+    out.push(m.final_w.as_ptr() as usize);
+    out.push(m.final_b.as_ptr() as usize);
+    out
+}
+
 
 // ---------------------------------------------------------------- weight plumbing + random init
 
@@ -2023,6 +2090,10 @@ pub struct WeightCache {
     map_t: HashMap<(usize, usize), CUdeviceptr>,
     map_dx: HashMap<(usize, usize), CUdeviceptr>,
     map_wino: HashMap<(usize, usize), CUdeviceptr>,
+    /// host weight address -> the device buffer that actually holds the live weight.
+    /// When set, the transposed layouts are built on the device from that buffer, so the
+    /// trainer never has to copy the weights back to the host.
+    bind: HashMap<usize, CUdeviceptr>,
     keep: Vec<Buffer>,
 }
 
@@ -2033,15 +2104,36 @@ impl WeightCache {
             map_t: HashMap::new(),
             map_dx: HashMap::new(),
             map_wino: HashMap::new(),
+            bind: HashMap::new(),
             keep: Vec::new(),
         }
     }
 
-    /// Upload `s` on first sight, then return its device pointer.
+    /// Point a host weight slice at the device buffer that holds its live values.
+    /// The host slice is then only used for its address (and its length).
+    pub fn bind_dev(&mut self, w: &[f32], dev: CUdeviceptr) {
+        self.bind.insert(w.as_ptr() as usize, dev);
+    }
+
+    /// Same, keyed by the raw address (see [`weight_addrs`]).
+    pub fn bind_addr(&mut self, addr: usize, dev: CUdeviceptr) {
+        self.bind.insert(addr, dev);
+    }
+
+    fn dev_of(&self, w: &[f32]) -> Option<CUdeviceptr> {
+        self.bind.get(&(w.as_ptr() as usize)).copied()
+    }
+
+    /// Upload `s` on first sight, then return its device pointer. A bound tensor is not
+    /// uploaded at all: its device buffer already holds the live values.
     pub fn ptr(&mut self, gpu: &Gpu, s: &[f32]) -> Result<CUdeviceptr, String> {
         let key = (s.as_ptr() as usize, s.len());
         if let Some(p) = self.map.get(&key) {
             return Ok(*p);
+        }
+        if let Some(dev) = self.dev_of(s) {
+            self.map.insert(key, dev);
+            return Ok(dev);
         }
         let b = Buffer::from_slice(gpu, s)?;
         let p = b.ptr();
@@ -2056,8 +2148,14 @@ impl WeightCache {
         if let Some(p) = self.map_t.get(&key) {
             return Ok(*p);
         }
-        let t = kernels::transpose_conv_weight(w, cin, cout);
-        let b = Buffer::from_slice(gpu, &t)?;
+        let b = Buffer::zeros(gpu, 9 * cin * cout)?;
+        match self.dev_of(w) {
+            Some(src) => kernels::wt_conv3_dev_raw(gpu, src, b.ptr(), cin, cout)?,
+            None => {
+                let t = kernels::transpose_conv_weight(w, cin, cout);
+                b.copy_from(&t)?;
+            }
+        }
         let p = b.ptr();
         self.keep.push(b);
         self.map_t.insert(key, p);
@@ -2070,8 +2168,14 @@ impl WeightCache {
         if let Some(p) = self.map_dx.get(&key) {
             return Ok(*p);
         }
-        let t = kernels::transpose_conv_weight_dx(w, cin, cout);
-        let b = Buffer::from_slice(gpu, &t)?;
+        let b = Buffer::zeros(gpu, 9 * cout * cin)?;
+        match self.dev_of(w) {
+            Some(src) => kernels::wt_dx3_dev_raw(gpu, src, b.ptr(), cin, cout)?,
+            None => {
+                let t = kernels::transpose_conv_weight_dx(w, cin, cout);
+                b.copy_from(&t)?;
+            }
+        }
         let p = b.ptr();
         self.keep.push(b);
         self.map_dx.insert(key, p);
@@ -2084,8 +2188,14 @@ impl WeightCache {
         if let Some(p) = self.map_t.get(&key) {
             return Ok(*p);
         }
-        let t = kernels::transpose_conv1x1_weight(w, cin, cout);
-        let b = Buffer::from_slice(gpu, &t)?;
+        let b = Buffer::zeros(gpu, cin * cout)?;
+        match self.dev_of(w) {
+            Some(src) => kernels::wt_1x1_dev_raw(gpu, src, b.ptr(), cin, cout)?,
+            None => {
+                let t = kernels::transpose_conv1x1_weight(w, cin, cout);
+                b.copy_from(&t)?;
+            }
+        }
         let p = b.ptr();
         self.keep.push(b);
         self.map_t.insert(key, p);
@@ -2093,10 +2203,19 @@ impl WeightCache {
     }
 
     /// Upload the Winograd F(2x2, 3x3) transform of a 3x3 weight: (16, cin, cout).
+    /// The transform is done on the host, so it needs the host values: with device-bound
+    /// weights (the trainer's fast path) it is refused instead of silently reading stale
+    /// host copies.
     pub fn wt_wino(&mut self, gpu: &Gpu, w: &[f32], cin: usize, cout: usize) -> Result<CUdeviceptr, String> {
         let key = (w.as_ptr() as usize, w.len());
         if let Some(p) = self.map_wino.get(&key) {
             return Ok(*p);
+        }
+        if self.dev_of(w).is_some() {
+            return Err(
+                "WeightCache: Winograd needs host weights; run with --no-wino (or FFHQ_WINO=0)"
+                    .to_string(),
+            );
         }
         let t = kernels::wino_weight_host(w, cin, cout);
         let b = Buffer::from_slice(gpu, &t)?;

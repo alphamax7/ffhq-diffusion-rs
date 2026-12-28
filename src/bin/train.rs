@@ -269,6 +269,22 @@ fn run() -> Result<(), String> {
         g_dev.push(Buffer::zeros(&gpu, len)?);
     }
     let mut wc = unet::WeightCache::new();
+    // The weights live on the device: point each model tensor at its device buffer so the
+    // WeightCache builds the transposed layouts there instead of copying through the host.
+    // Winograd still transforms weights on the host, so it keeps the old per-step sync.
+    let dev_weights = !(a.tc && unet::wino_enabled());
+    if dev_weights {
+        let addrs = unet::weight_addrs(&model);
+        for i in 0..n_tensors.min(addrs.len()) {
+            if weights[i].is_empty() {
+                continue;
+            }
+            wc.bind_addr(addrs[i], w_dev[i].ptr());
+        }
+        println!("weights: device-bound (no per-step host sync)");
+    } else {
+        println!("weights: per-step host sync (Winograd mode)");
+    }
 
     let mut ds = Dataset::open(&a.data)?;
     if ds.h != cfg.image_size || ds.w != cfg.image_size {
@@ -341,7 +357,13 @@ fn run() -> Result<(), String> {
         if !loss.is_finite() {
             let bad_pred = pred.iter().filter(|v| !v.is_finite()).count();
             let bad_grad: usize = grads.iter().flatten().filter(|v| !v.is_finite()).count();
-            let bad_w: usize = weights.iter().flatten().filter(|v| !v.is_finite()).count();
+            let mut bad_w = 0usize;
+            for i in 0..n_tensors {
+                if weights[i].is_empty() {
+                    continue;
+                }
+                bad_w += w_dev[i].to_vec()?.iter().filter(|v| !v.is_finite()).count();
+            }
             return Err(format!(
                 "step {step}: non-finite loss {loss} at t={ts:?} (tc={}): pred {bad_pred}/{} non-finite, grads {bad_grad}, weights {bad_w}",
                 a.tc,
@@ -380,15 +402,22 @@ fn run() -> Result<(), String> {
             kernels::ema_update_raw(&gpu, ema_dev[i].ptr(), w_dev[i].ptr(), len, a.ema)?;
         }
         let ms_opt = t_opt.elapsed().as_secs_f64() * 1000.0;
-        let t_sync = Instant::now();
-        for i in 0..n_tensors {
-            if weights[i].is_empty() {
-                continue;
+        // No per-step weight sync: the WeightCache reads the device weights directly
+        // (wt_conv3_dev / wt_dx3_dev / wt_1x1_dev), so the host copy is only refreshed
+        // when a checkpoint or a sample is written.
+        let ms_sync = if dev_weights {
+            0.0f64
+        } else {
+            let t_sync = Instant::now();
+            for i in 0..n_tensors {
+                if weights[i].is_empty() {
+                    continue;
+                }
+                weights[i] = w_dev[i].to_vec()?;
             }
-            weights[i] = w_dev[i].to_vec()?;
-        }
-        unet::set_weights(&mut model, &weights)?;
-        let ms_sync = t_sync.elapsed().as_secs_f64() * 1000.0;
+            unet::set_weights(&mut model, &weights)?;
+            t_sync.elapsed().as_secs_f64() * 1000.0
+        };
 
         loss_acc += loss as f64;
         loss_n += 1;
@@ -415,6 +444,7 @@ fn run() -> Result<(), String> {
                 if weights[i].is_empty() {
                     continue;
                 }
+                weights[i] = w_dev[i].to_vec()?;
                 m[i] = m_dev[i].to_vec()?;
                 v[i] = v_dev[i].to_vec()?;
                 ema[i] = ema_dev[i].to_vec()?;
@@ -440,6 +470,7 @@ fn run() -> Result<(), String> {
         if weights[i].is_empty() {
             continue;
         }
+        weights[i] = w_dev[i].to_vec()?;
         m[i] = m_dev[i].to_vec()?;
         v[i] = v_dev[i].to_vec()?;
         ema[i] = ema_dev[i].to_vec()?;

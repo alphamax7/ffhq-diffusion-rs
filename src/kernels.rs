@@ -22033,3 +22033,199 @@ pub fn conv3_nhwc_bwd_f16_raw(
     conv3_nhwc_dw_f16_raw(gpu, x, dy, dw, n, h, wd, cin, cout)?;
     conv3_nhwc_db_raw(gpu, dy, db, n * h * wd, cout)
 }
+
+
+
+pub const WT_CONV3_DEV_PTX: &str = r#"
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry wt_conv3_dev(
+    .param .u64 src,
+    .param .u64 dst,
+    .param .u32 cin,
+    .param .u32 cout
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<2>;
+
+    ld.param.u64 %rd1, [src];
+    ld.param.u64 %rd2, [dst];
+    ld.param.u32 %r1, [cin];
+    ld.param.u32 %r2, [cout];
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    mad.lo.u32 %r6, %r3, %r4, %r5;      // idx
+    mul.lo.u32 %r7, %r1, %r2;
+    mul.lo.u32 %r7, %r7, 9;
+    setp.ge.u32 %p1, %r6, %r7;
+    @%p1 bra wtc_end;
+
+    rem.u32 %r8, %r6, %r2;              // co
+    div.u32 %r9, %r6, %r2;              // t
+    rem.u32 %r10, %r9, %r1;             // ci
+    div.u32 %r11, %r9, %r1;             // tap
+    mul.lo.u32 %r12, %r8, %r1;          // co*cin
+    add.u32 %r12, %r12, %r10;           // co*cin + ci
+    mul.lo.u32 %r12, %r12, 9;
+    add.u32 %r12, %r12, %r11;           // src index
+    mul.wide.u32 %rd3, %r12, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f1, [%rd4];
+    mul.wide.u32 %rd3, %r6, 4;
+    add.u64 %rd4, %rd2, %rd3;
+    st.global.f32 [%rd4], %f1;
+wtc_end:
+    ret;
+}
+
+.visible .entry wt_dx3_dev(
+    .param .u64 src,
+    .param .u64 dst,
+    .param .u32 cin,
+    .param .u32 cout
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<2>;
+
+    ld.param.u64 %rd1, [src];
+    ld.param.u64 %rd2, [dst];
+    ld.param.u32 %r1, [cin];
+    ld.param.u32 %r2, [cout];
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    mad.lo.u32 %r6, %r3, %r4, %r5;
+    mul.lo.u32 %r7, %r1, %r2;
+    mul.lo.u32 %r7, %r7, 9;
+    setp.ge.u32 %p1, %r6, %r7;
+    @%p1 bra wtd_end;
+
+    rem.u32 %r8, %r6, %r1;              // ci
+    div.u32 %r9, %r6, %r1;              // t
+    rem.u32 %r10, %r9, %r2;             // co
+    div.u32 %r11, %r9, %r2;             // tap
+    mul.lo.u32 %r12, %r10, %r1;         // co*cin
+    add.u32 %r12, %r12, %r8;            // co*cin + ci
+    mul.lo.u32 %r12, %r12, 9;
+    add.u32 %r12, %r12, %r11;
+    mul.wide.u32 %rd3, %r12, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f1, [%rd4];
+    mul.wide.u32 %rd3, %r6, 4;
+    add.u64 %rd4, %rd2, %rd3;
+    st.global.f32 [%rd4], %f1;
+wtd_end:
+    ret;
+}
+
+.visible .entry wt_1x1_dev(
+    .param .u64 src,
+    .param .u64 dst,
+    .param .u32 cin,
+    .param .u32 cout
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<2>;
+
+    ld.param.u64 %rd1, [src];
+    ld.param.u64 %rd2, [dst];
+    ld.param.u32 %r1, [cin];
+    ld.param.u32 %r2, [cout];
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    mad.lo.u32 %r6, %r3, %r4, %r5;
+    mul.lo.u32 %r7, %r1, %r2;
+    setp.ge.u32 %p1, %r6, %r7;
+    @%p1 bra wto_end;
+
+    rem.u32 %r8, %r6, %r2;              // co
+    div.u32 %r9, %r6, %r2;              // ci
+    mad.lo.u32 %r10, %r8, %r1, %r9;     // co*cin + ci
+    mul.wide.u32 %rd3, %r10, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f1, [%rd4];
+    mul.wide.u32 %rd3, %r6, 4;
+    add.u64 %rd4, %rd2, %rd3;
+    st.global.f32 [%rd4], %f1;
+wto_end:
+    ret;
+}
+"#;
+
+/// Device-side weight transposes for the trainer: same layouts as
+/// `transpose_conv_weight` / `transpose_conv_weight_dx` / `transpose_conv1x1_weight`
+/// but reading the weight straight from a device buffer (no host round trip).
+#[allow(clippy::too_many_arguments)]
+fn wt_dev_raw(
+    gpu: &Gpu,
+    ptx: &str,
+    entry: &str,
+    src: CUdeviceptr,
+    dst: CUdeviceptr,
+    cin: usize,
+    cout: usize,
+    total: usize,
+) -> Result<(), String> {
+    let module = gpu.module(ptx)?;
+    let func = module.function(entry)?;
+    let mut p_src = src;
+    let mut p_dst = dst;
+    let mut p_cin: u32 = cin as u32;
+    let mut p_cout: u32 = cout as u32;
+    let mut params: [*mut c_void; 4] = [
+        &mut p_src as *mut CUdeviceptr as *mut c_void,
+        &mut p_dst as *mut CUdeviceptr as *mut c_void,
+        &mut p_cin as *mut u32 as *mut c_void,
+        &mut p_cout as *mut u32 as *mut c_void,
+    ];
+    launch_1d(&func, total, &mut params)
+}
+
+/// w (cout, cin, 3, 3) -> (9*cin, cout), on device.
+pub fn wt_conv3_dev_raw(
+    gpu: &Gpu,
+    src: CUdeviceptr,
+    dst: CUdeviceptr,
+    cin: usize,
+    cout: usize,
+) -> Result<(), String> {
+    wt_dev_raw(gpu, WT_CONV3_DEV_PTX, "wt_conv3_dev", src, dst, cin, cout, 9 * cin * cout)
+}
+
+/// w (cout, cin, 3, 3) -> (9, cout, cin), on device.
+pub fn wt_dx3_dev_raw(
+    gpu: &Gpu,
+    src: CUdeviceptr,
+    dst: CUdeviceptr,
+    cin: usize,
+    cout: usize,
+) -> Result<(), String> {
+    wt_dev_raw(gpu, WT_CONV3_DEV_PTX, "wt_dx3_dev", src, dst, cin, cout, 9 * cin * cout)
+}
+
+/// w (cout, cin) -> (cin, cout), on device.
+pub fn wt_1x1_dev_raw(
+    gpu: &Gpu,
+    src: CUdeviceptr,
+    dst: CUdeviceptr,
+    cin: usize,
+    cout: usize,
+) -> Result<(), String> {
+    wt_dev_raw(gpu, WT_CONV3_DEV_PTX, "wt_1x1_dev", src, dst, cin, cout, cin * cout)
+}

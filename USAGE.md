@@ -385,6 +385,13 @@ cargo test --release -- --nocapture        # 11 tests
 
 ## 10. Performance notes
 
+- The trainer keeps the weights on the device: the `WeightCache` binds each model tensor
+  to its device buffer (`unet::weight_addrs` + `WeightCache::bind_addr`) and builds the
+  transposed layouts there with `wt_conv3_dev` / `wt_dx3_dev` / `wt_1x1_dev`, so there is
+  no per-step host<->device weight copy (it was ~112 MB per step). The host copy is only
+  refreshed when a checkpoint or a sample is written. Winograd still needs host weights
+  and keeps the old sync path (`--wino`).
+
 - Tensor cores are the default (`--no-tc` for fp32). The convs are implicit GEMM on
   channels-last tensors, 32-pixel flattened tiles, 32-channel k-chunks (4 `mma` per
   `bar.sync`), shared tiles padded to 33 columns to avoid bank conflicts.
