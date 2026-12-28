@@ -30,6 +30,7 @@ pub struct Progress {
     postfix: String,
     start: Instant,
     last_draw: Instant,
+    drawn_once: bool,
     last_len: usize,
     enabled: bool,
     finished: bool,
@@ -46,7 +47,8 @@ impl Progress {
             unit: "it",
             postfix: String::new(),
             start: Instant::now(),
-            last_draw: Instant::now() - MIN_INTERVAL,
+            last_draw: Instant::now(),
+            drawn_once: false,
             last_len: 0,
             enabled,
             finished: false,
@@ -135,7 +137,7 @@ impl Progress {
         if !self.enabled {
             return;
         }
-        if self.last_draw.elapsed() < MIN_INTERVAL && self.pos < self.total {
+        if self.drawn_once && self.last_draw.elapsed() < MIN_INTERVAL && self.pos < self.total {
             return;
         }
         self.draw_now(false);
@@ -153,6 +155,7 @@ impl Progress {
             return;
         }
         self.last_draw = Instant::now();
+        self.drawn_once = true;
         let line = self.render();
         let pad = self.last_len.saturating_sub(line.len());
         let mut err = std::io::stderr().lock();
