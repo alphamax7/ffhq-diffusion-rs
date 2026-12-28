@@ -82,6 +82,7 @@ type FnCuMemAlloc = unsafe extern "system" fn(*mut CUdeviceptr, usize) -> CUresu
 type FnCuMemFree = unsafe extern "system" fn(CUdeviceptr) -> CUresult;
 type FnCuMemcpyHtoD = unsafe extern "system" fn(CUdeviceptr, *const c_void, usize) -> CUresult;
 type FnCuMemcpyDtoH = unsafe extern "system" fn(*mut c_void, CUdeviceptr, usize) -> CUresult;
+type FnCuMemcpyDtoD = unsafe extern "system" fn(CUdeviceptr, CUdeviceptr, usize) -> CUresult;
 type FnCuModuleLoadDataEx = unsafe extern "system" fn(
     *mut CUmodule,
     *const c_void,
@@ -141,6 +142,7 @@ pub struct Cuda {
     cuMemFree: FnCuMemFree,
     cuMemcpyHtoD: FnCuMemcpyHtoD,
     cuMemcpyDtoH: FnCuMemcpyDtoH,
+    cuMemcpyDtoD: FnCuMemcpyDtoD,
     cuModuleLoadDataEx: FnCuModuleLoadDataEx,
     cuModuleUnload: FnCuModuleUnload,
     cuModuleGetFunction: FnCuModuleGetFunction,
@@ -187,6 +189,7 @@ impl Cuda {
             cuMemFree: load_fn!(lib, FnCuMemFree, ["cuMemFree_v2", "cuMemFree"]),
             cuMemcpyHtoD: load_fn!(lib, FnCuMemcpyHtoD, ["cuMemcpyHtoD_v2", "cuMemcpyHtoD"]),
             cuMemcpyDtoH: load_fn!(lib, FnCuMemcpyDtoH, ["cuMemcpyDtoH_v2", "cuMemcpyDtoH"]),
+            cuMemcpyDtoD: load_fn!(lib, FnCuMemcpyDtoD, ["cuMemcpyDtoD_v2", "cuMemcpyDtoD"]),
             cuModuleLoadDataEx: load_fn!(lib, FnCuModuleLoadDataEx, ["cuModuleLoadDataEx"]),
             cuModuleUnload: load_fn!(lib, FnCuModuleUnload, ["cuModuleUnload"]),
             cuModuleGetFunction: load_fn!(lib, FnCuModuleGetFunction, ["cuModuleGetFunction"]),
@@ -343,6 +346,23 @@ impl Buffer {
             )?;
         }
         Ok(out)
+    }
+
+    /// Device-to-device copy into another buffer of the same length (no host round trip).
+    pub fn copy_to(&self, dst: &Buffer) -> Result<(), String> {
+        if dst.len != self.len {
+            return Err(format!(
+                "copy_to: source holds {} floats, destination {}",
+                self.len, dst.len
+            ));
+        }
+        if self.len == 0 {
+            return Ok(());
+        }
+        self.cuda.check(
+            unsafe { (self.cuda.cuMemcpyDtoD)(dst.ptr, self.ptr, self.len * 4) },
+            "cuMemcpyDtoD",
+        )
     }
 
     pub fn ptr(&self) -> CUdeviceptr {

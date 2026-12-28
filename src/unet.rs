@@ -1246,6 +1246,109 @@ pub fn forward_with_cache_ts(
     Ok((out, cache))
 }
 
+
+/// Captures gradients on the device: the backward copies each finished gradient buffer
+/// into `bufs[slot]` (a device-to-device copy) instead of downloading it to the host.
+/// The slot indices follow [`flatten_weights`] order (see [`grad_layout`]).
+pub struct GradSink<'a> {
+    pub bufs: &'a [Buffer],
+}
+
+impl<'a> GradSink<'a> {
+    fn put(&self, slot: usize, b: &Buffer) -> Result<(), String> {
+        match self.bufs.get(slot) {
+            Some(dst) => b.copy_to(dst),
+            None => Err(format!("GradSink: slot {slot} is out of range")),
+        }
+    }
+}
+
+/// Slot (in [`flatten_weights`] order) of every block and conv in the model.
+pub struct GradLayout {
+    pub time: usize,
+    pub init: usize,
+    pub down: Vec<Vec<usize>>,
+    pub down_conv: Vec<Option<usize>>,
+    pub mid1: usize,
+    pub mid_attn: usize,
+    pub mid2: usize,
+    pub up: Vec<Vec<usize>>,
+    pub up_conv: Vec<Option<usize>>,
+    pub final_nw: usize,
+    pub final_nb: usize,
+    pub final_w: usize,
+    pub final_b: usize,
+}
+
+pub fn grad_layout(m: &Unet) -> GradLayout {
+    let mut i = 0usize;
+    let time = i;
+    i += 4;
+    let init = i;
+    i += 2;
+    let nl = m.down.len();
+    let mut down = Vec::new();
+    let mut down_conv = Vec::new();
+    for level in 0..nl {
+        let mut v = Vec::new();
+        for b in &m.down[level] {
+            v.push(i);
+            i += match b {
+                Block::Res(_) => 12,
+                Block::Attn(_) => 6,
+            };
+        }
+        down.push(v);
+        if m.down_conv[level].is_some() {
+            down_conv.push(Some(i));
+            i += 2;
+        } else {
+            down_conv.push(None);
+        }
+    }
+    let mid1 = i;
+    i += 12;
+    let mid_attn = i;
+    i += 6;
+    let mid2 = i;
+    i += 12;
+    let mut up = Vec::new();
+    let mut up_conv = Vec::new();
+    for idx in 0..m.up.len() {
+        let mut v = Vec::new();
+        for b in &m.up[idx] {
+            v.push(i);
+            i += match b {
+                Block::Res(_) => 12,
+                Block::Attn(_) => 6,
+            };
+        }
+        up.push(v);
+        if m.up_conv[idx].is_some() {
+            up_conv.push(Some(i));
+            i += 2;
+        } else {
+            up_conv.push(None);
+        }
+    }
+    let final_nw = i;
+    GradLayout {
+        time,
+        init,
+        down,
+        down_conv,
+        mid1,
+        mid_attn,
+        mid2,
+        up,
+        up_conv,
+        final_nw,
+        final_nb: final_nw + 1,
+        final_w: final_nw + 2,
+        final_b: final_nw + 3,
+    }
+}
+
 fn resblock_backward(
     gpu: &Gpu,
     rb: &ResBlockW,
@@ -1257,6 +1360,8 @@ fn resblock_backward(
     wd: usize,
     tc: bool,
     wc: &mut WeightCache,
+    sink: Option<&GradSink>,
+    base: usize,
 ) -> Result<(Buffer, ResGrads, Vec<f32>), String> {
     let _ = tc;
     let hw = h * wd;
@@ -1327,6 +1432,15 @@ fn resblock_backward(
         d_xn.ptr(), g_n1w.ptr(), g_n1b.ptr(), n1b, rb.in_ch, hw, g_in, true, n,
     )?;
 
+    let cap = |b: &Buffer, slot: usize| -> Result<Vec<f32>, String> {
+        match sink {
+            Some(s) => {
+                s.put(slot, b)?;
+                Ok(Vec::new())
+            }
+            None => b.to_vec(),
+        }
+    };
     let mut g_sw: Vec<f32> = Vec::new();
     let mut g_sb: Vec<f32> = Vec::new();
     if rb.skip_w.is_empty() {
@@ -1341,21 +1455,21 @@ fn resblock_backward(
             n * hw, rb.in_ch, rb.out_ch, tc,
         )?;
         kernels::add_f32_raw(gpu, d_xn.ptr(), d_xs.ptr(), d_xn.ptr(), len_in)?;
-        g_sw = gsw.to_vec()?;
-        g_sb = gsb.to_vec()?;
+        g_sw = cap(&gsw, base + 10)?;
+        g_sb = cap(&gsb, base + 11)?;
     }
 
     let g = ResGrads {
-        n1w: g_n1w.to_vec()?,
-        n1b: g_n1b.to_vec()?,
-        c1w: g_c1w.to_vec()?,
-        c1b: g_c1b.to_vec()?,
+        n1w: cap(&g_n1w, base)?,
+        n1b: cap(&g_n1b, base + 1)?,
+        c1w: cap(&g_c1w, base + 2)?,
+        c1b: cap(&g_c1b, base + 3)?,
         tpw: g_tpw,
         tpb: g_tpb,
-        n2w: g_n2w.to_vec()?,
-        n2b: g_n2b.to_vec()?,
-        c2w: g_c2w.to_vec()?,
-        c2b: g_c2b.to_vec()?,
+        n2w: cap(&g_n2w, base + 6)?,
+        n2b: cap(&g_n2b, base + 7)?,
+        c2w: cap(&g_c2w, base + 8)?,
+        c2b: cap(&g_c2b, base + 9)?,
         sw: g_sw,
         sb: g_sb,
     };
@@ -1373,6 +1487,8 @@ fn attn_backward(
     max_heads: usize,
     tc: bool,
     wc: &mut WeightCache,
+    sink: Option<&GradSink>,
+    base: usize,
 ) -> Result<(Buffer, AttnGrads), String> {
     let ch = aw.ch;
     let hw = h * wd;
@@ -1436,13 +1552,22 @@ fn attn_backward(
     )?;
     kernels::add_f32_raw(gpu, d_xn.ptr(), dout.ptr(), d_xn.ptr(), len)?;
 
+    let cap = |b: &Buffer, slot: usize| -> Result<Vec<f32>, String> {
+        match sink {
+            Some(s) => {
+                s.put(slot, b)?;
+                Ok(Vec::new())
+            }
+            None => b.to_vec(),
+        }
+    };
     let g = AttnGrads {
-        nw: g_nw.to_vec()?,
-        nb: g_nb.to_vec()?,
-        qkvw: g_qkvw.to_vec()?,
-        qkvb: g_qkvb.to_vec()?,
-        pw: g_pw.to_vec()?,
-        pb: g_pb.to_vec()?,
+        nw: cap(&g_nw, base)?,
+        nb: cap(&g_nb, base + 1)?,
+        qkvw: cap(&g_qkvw, base + 2)?,
+        qkvb: cap(&g_qkvb, base + 3)?,
+        pw: cap(&g_pw, base + 4)?,
+        pb: cap(&g_pb, base + 5)?,
     };
     Ok((d_xn, g))
 }
@@ -1454,15 +1579,26 @@ fn add_to(a: &mut [f32], b: &[f32]) {
 }
 
 /// Backward pass: given dL/d(out) returns every parameter gradient.
-pub fn backward(
+fn backward_impl(
     gpu: &Gpu,
     m: &Unet,
     cache: &UnetCache,
     d_out: &[f32],
     tc: bool,
     wc: &mut WeightCache,
+    sink: Option<&GradSink>,
 ) -> Result<UnetGrads, String> {
     let _ = tc;
+    let lay = grad_layout(m);
+    let cap = |b: &Buffer, slot: usize| -> Result<Vec<f32>, String> {
+        match sink {
+            Some(s) => {
+                s.put(slot, b)?;
+                Ok(Vec::new())
+            }
+            None => b.to_vec(),
+        }
+    };
     let cfg = &m.cfg;
     let h0 = cfg.image_size;
     let n = cache.x_in.len / (cfg.in_ch * h0 * h0);
@@ -1527,7 +1663,8 @@ pub fn backward(
                 gpu, h_up.ptr(), wq, wq_dx, d_h.ptr(), d_hup.ptr(), g_w.ptr(), g_b.ptr(),
                 n, r2, r2, skip_ch, skip_ch, tc,
             )?;
-            up_conv_grads.push(Some((g_w.to_vec()?, g_b.to_vec()?)));
+            let cbase = lay.up_conv[idx].unwrap_or(0);
+            up_conv_grads.push(Some((cap(&g_w, cbase)?, cap(&g_b, cbase + 1)?)));
             let d_ups = gpu.alloc(n * skip_ch * r * r)?;
             kernels::upsample2x_nhwc_bwd_raw(
                 gpu, d_hup.ptr(), d_ups.ptr(), n * r * r * skip_ch, skip_ch, r, r,
@@ -1542,13 +1679,16 @@ pub fn backward(
         for bi in (0..m.up[idx].len()).rev() {
             match (&m.up[idx][bi], &cache.up[idx][bi]) {
                 (Block::Res(rb), BlockCache::Res(c)) => {
-                    let (dx, g, d_st) = resblock_backward(gpu, rb, c, &d, &t_silu, n, r, r, tc, wc)?;
+                    let (dx, g, d_st) = resblock_backward(
+                        gpu, rb, c, &d, &t_silu, n, r, r, tc, wc, sink, lay.up[idx][bi],
+                    )?;
                     add_to(&mut d_silu_temb, &d_st);
                     bgrads.push(BlockGrads::Res(g));
                     d = dx;
                 }
                 (Block::Attn(aw), BlockCache::Attn(c)) => {
-                    let (dx, g) = attn_backward(gpu, aw, c, &d, n, r, r, cfg.heads, tc, wc)?;
+                    let (dx, g) =
+                        attn_backward(gpu, aw, c, &d, n, r, r, cfg.heads, tc, wc, sink, lay.up[idx][bi])?;
                     bgrads.push(BlockGrads::Attn(g));
                     d = dx;
                 }
@@ -1575,16 +1715,22 @@ pub fn backward(
     // mid
     let r_mid = cfg.level_res(nl - 1);
     let (d_m2, g_m2, d_st) = match &cache.mid2 {
-        BlockCache::Res(c) => resblock_backward(gpu, &m.mid2, c, &d_h, &t_silu, n, r_mid, r_mid, tc, wc)?,
+        BlockCache::Res(c) => {
+            resblock_backward(gpu, &m.mid2, c, &d_h, &t_silu, n, r_mid, r_mid, tc, wc, sink, lay.mid2)?
+        }
         _ => return Err("unet: mid2 cache mismatch".to_string()),
     };
     add_to(&mut d_silu_temb, &d_st);
     let (d_ma, g_ma) = match &cache.mid_attn {
-        BlockCache::Attn(c) => attn_backward(gpu, &m.mid_attn, c, &d_m2, n, r_mid, r_mid, cfg.heads, tc, wc)?,
+        BlockCache::Attn(c) => attn_backward(
+            gpu, &m.mid_attn, c, &d_m2, n, r_mid, r_mid, cfg.heads, tc, wc, sink, lay.mid_attn,
+        )?,
         _ => return Err("unet: mid_attn cache mismatch".to_string()),
     };
     let (d_m1, g_m1, d_st) = match &cache.mid1 {
-        BlockCache::Res(c) => resblock_backward(gpu, &m.mid1, c, &d_ma, &t_silu, n, r_mid, r_mid, tc, wc)?,
+        BlockCache::Res(c) => {
+            resblock_backward(gpu, &m.mid1, c, &d_ma, &t_silu, n, r_mid, r_mid, tc, wc, sink, lay.mid1)?
+        }
         _ => return Err("unet: mid1 cache mismatch".to_string()),
     };
     add_to(&mut d_silu_temb, &d_st);
@@ -1601,13 +1747,17 @@ pub fn backward(
         for bi in (0..m.down[level].len()).rev() {
             match (&m.down[level][bi], &cache.down[level][bi]) {
                 (Block::Res(rb), BlockCache::Res(c)) => {
-                    let (dx, g, d_st) = resblock_backward(gpu, rb, c, &d_cur, &t_silu, n, r, r, tc, wc)?;
+                    let (dx, g, d_st) = resblock_backward(
+                        gpu, rb, c, &d_cur, &t_silu, n, r, r, tc, wc, sink, lay.down[level][bi],
+                    )?;
                     add_to(&mut d_silu_temb, &d_st);
                     bgrads.push(BlockGrads::Res(g));
                     d_cur = dx;
                 }
                 (Block::Attn(aw), BlockCache::Attn(c)) => {
-                    let (dx, g) = attn_backward(gpu, aw, c, &d_cur, n, r, r, cfg.heads, tc, wc)?;
+                    let (dx, g) = attn_backward(
+                        gpu, aw, c, &d_cur, n, r, r, cfg.heads, tc, wc, sink, lay.down[level][bi],
+                    )?;
                     bgrads.push(BlockGrads::Attn(g));
                     d_cur = dx;
                 }
@@ -1631,7 +1781,8 @@ pub fn backward(
                 gpu, x_in.ptr(), wq, wq_dx, d_cur.ptr(), d_prev.ptr(), g_w.ptr(), g_b.ptr(),
                 n, rprev, rprev, chprev, chprev, tc,
             )?;
-            down_conv_grads[level - 1] = Some((g_w.to_vec()?, g_b.to_vec()?));
+            let cbase = lay.down_conv[level - 1].unwrap_or(0);
+            down_conv_grads[level - 1] = Some((cap(&g_w, cbase)?, cap(&g_b, cbase + 1)?));
             d_cur = d_prev;
         }
     }
@@ -1683,8 +1834,8 @@ pub fn backward(
         time_b1: g_b1,
         time_w2: g_w2,
         time_b2: g_b2,
-        init_w: g_iw.to_vec()?,
-        init_b: g_ib.to_vec()?,
+        init_w: cap(&g_iw, lay.init)?,
+        init_b: cap(&g_ib, lay.init + 1)?,
         down: down_grads,
         down_conv: down_conv_grads,
         mid1: BlockGrads::Res(g_m1),
@@ -1692,11 +1843,39 @@ pub fn backward(
         mid2: BlockGrads::Res(g_m2),
         up: up_grads,
         up_conv: up_conv_grads,
-        final_nw: g_fnw.to_vec()?,
-        final_nb: g_fnb.to_vec()?,
-        final_w: g_fw.to_vec()?,
-        final_b: g_fb.to_vec()?,
+        final_nw: cap(&g_fnw, lay.final_nw)?,
+        final_nb: cap(&g_fnb, lay.final_nb)?,
+        final_w: cap(&g_fw, lay.final_w)?,
+        final_b: cap(&g_fb, lay.final_b)?,
     })
+}
+
+/// Backward pass: given dL/d(out) returns every parameter gradient (host copies).
+pub fn backward(
+    gpu: &Gpu,
+    m: &Unet,
+    cache: &UnetCache,
+    d_out: &[f32],
+    tc: bool,
+    wc: &mut WeightCache,
+) -> Result<UnetGrads, String> {
+    backward_impl(gpu, m, cache, d_out, tc, wc, None)
+}
+
+/// Like [`backward`], but copies every device-computed gradient into `sink` (device
+/// buffers in `flatten_weights` order) instead of downloading it. The returned gradients
+/// hold only the host-computed tensors (the time embedding MLP and the per-resblock time
+/// projection); everything else comes back empty.
+pub fn backward_into(
+    gpu: &Gpu,
+    m: &Unet,
+    cache: &UnetCache,
+    d_out: &[f32],
+    tc: bool,
+    wc: &mut WeightCache,
+    sink: &GradSink,
+) -> Result<UnetGrads, String> {
+    backward_impl(gpu, m, cache, d_out, tc, wc, Some(sink))
 }
 
 pub fn flatten_weights(m: &Unet) -> Vec<Vec<f32>> {

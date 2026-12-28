@@ -360,12 +360,23 @@ fn run() -> Result<(), String> {
         let d_pred: Vec<f32> =
             pred.iter().zip(&noise).map(|(p, q)| 2.0 * (p - q) / n_el).collect();
         let t_bwd = Instant::now();
-        let grads = unet::backward(&gpu, &model, &cache, &d_pred, a.tc, &mut wc)?.flatten();
+        // gradients are captured straight into the device buffers (g_dev) with a
+        // device-to-device copy: only the host-computed tensors come back as host values
+        let grads = {
+            let sink = unet::GradSink { bufs: &g_dev };
+            unet::backward_into(&gpu, &model, &cache, &d_pred, a.tc, &mut wc, &sink)?.flatten()
+        };
         let ms_bwd = t_bwd.elapsed().as_secs_f64() * 1000.0;
 
         if !loss.is_finite() {
             let bad_pred = pred.iter().filter(|v| !v.is_finite()).count();
-            let bad_grad: usize = grads.iter().flatten().filter(|v| !v.is_finite()).count();
+            let mut bad_grad: usize = grads.iter().flatten().filter(|v| !v.is_finite()).count();
+            for i in 0..n_tensors {
+                if weights[i].is_empty() {
+                    continue;
+                }
+                bad_grad += g_dev[i].to_vec()?.iter().filter(|v| !v.is_finite()).count();
+            }
             let mut bad_w = 0usize;
             for i in 0..n_tensors {
                 if weights[i].is_empty() {
@@ -393,7 +404,10 @@ fn run() -> Result<(), String> {
             if len == 0 {
                 continue;
             }
-            g_dev[i].copy_from(&grads[i])?;
+            if host_flags.get(i).copied().unwrap_or(false) {
+                // only the host-computed gradients (time MLP + tp) still need an upload
+                g_dev[i].copy_from(&grads[i])?;
+            }
             kernels::adamw_step_raw(
                 &gpu,
                 w_dev[i].ptr(),

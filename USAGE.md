@@ -396,6 +396,12 @@ cargo test --release -- --nocapture        # 11 tests
   instead of 56 MB) with `unet::refresh_host_tensors`. Everything else host-side is only
   refreshed when a checkpoint or a sample is written. Winograd still needs host weights
   and keeps the old sync path (`--wino`).
+- Gradients are captured on the device too: `unet::backward_into(gpu, m, cache, d_out,
+  tc, wc, &GradSink { bufs: &g_dev })` copies each finished gradient buffer into its
+  device slot with `Buffer::copy_to` (`cuMemcpyDtoD`) instead of downloading it, so the
+  trainer no longer moves ~112 MB of gradients per step. Only the host-computed
+  gradients (the same 40 tensors) are uploaded. `unet::backward` keeps the old
+  host-gradient behaviour for the tests.
 
 - Tensor cores are the default (`--no-tc` for fp32). The convs are implicit GEMM on
   channels-last tensors, 32-pixel flattened tiles, 32-channel k-chunks (4 `mma` per
