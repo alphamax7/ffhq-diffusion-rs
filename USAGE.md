@@ -67,6 +67,8 @@ AdamW, EMA shadow update.
 | `--wd F` | 0.0 | AdamW weight decay |
 | `--ema F` | 0.9999 | EMA decay of the shadow weights |
 | `--no-tc` | off | use the fp32 conv kernels instead of tf32 tensor cores |
+| `--db` | off | double-buffered `cp.async` conv forward (shared tiles 2 x 1056 floats) |
+| `--no-db` | | force the double-buffered kernel off (overrides `FFHQ_DB`) |
 | `--f16` | off | f16 tensor-core convs (`mma.m16n8k16`, f32 accumulate) for the stride-1 3x3 convs |
 | `--no-f16` | | force f16 off (overrides `FFHQ_F16`) |
 | `--wino` | off | Winograd F(2x2, 3x3) forward, input transform fused into the GEMM |
