@@ -11937,8 +11937,8 @@ pub const CONV3_NHWC_FWD_TC_PTX: &str = r#".version 8.0
 )
 .maxntid 128
 {
-    .shared .align 16 .f32 sA[1056];
-    .shared .align 16 .f32 sB[1056];
+    .shared .align 16 .f32 sA[1152];
+    .shared .align 16 .f32 sB[1152];
 
     .reg .pred %p<6>;
     .reg .b32 %r<72>;
@@ -12125,7 +12125,7 @@ kt_loop:
     ld.global.f32 %f0, [%rd8];
 sa_skip_0:
     add.u32 %r25, %r10, 0;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -12152,7 +12152,7 @@ sa_skip_0:
     ld.global.f32 %f0, [%rd8];
 sa_skip_1:
     add.u32 %r25, %r10, 4;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -12179,7 +12179,7 @@ sa_skip_1:
     ld.global.f32 %f0, [%rd8];
 sa_skip_2:
     add.u32 %r25, %r10, 8;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -12206,7 +12206,7 @@ sa_skip_2:
     ld.global.f32 %f0, [%rd8];
 sa_skip_3:
     add.u32 %r25, %r10, 12;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -12233,7 +12233,7 @@ sa_skip_3:
     ld.global.f32 %f0, [%rd8];
 sa_skip_4:
     add.u32 %r25, %r10, 16;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -12260,7 +12260,7 @@ sa_skip_4:
     ld.global.f32 %f0, [%rd8];
 sa_skip_5:
     add.u32 %r25, %r10, 20;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -12287,7 +12287,7 @@ sa_skip_5:
     ld.global.f32 %f0, [%rd8];
 sa_skip_6:
     add.u32 %r25, %r10, 24;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -12314,7 +12314,7 @@ sa_skip_6:
     ld.global.f32 %f0, [%rd8];
 sa_skip_7:
     add.u32 %r25, %r10, 28;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -12333,7 +12333,7 @@ sa_skip_7:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 sb_skip_0:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -12352,7 +12352,7 @@ sb_skip_0:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 sb_skip_1:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -12371,7 +12371,7 @@ sb_skip_1:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 sb_skip_2:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -12390,7 +12390,7 @@ sb_skip_2:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 sb_skip_3:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -12409,7 +12409,7 @@ sb_skip_3:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 sb_skip_4:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -12428,7 +12428,7 @@ sb_skip_4:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 sb_skip_5:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -12447,7 +12447,7 @@ sb_skip_5:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 sb_skip_6:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -12466,7 +12466,7 @@ sb_skip_6:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 sb_skip_7:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -12486,42 +12486,42 @@ kk_loop:
     add.u32 %r28, %r27, %r14;
     add.u32 %r29, %r28, 4;
 
-    mad.lo.u32 %r54, %r24, 33, %r28;
+    mad.lo.u32 %r54, %r24, 36, %r28;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f0, [%rd8];
 
-    mad.lo.u32 %r54, %r25, 33, %r28;
+    mad.lo.u32 %r54, %r25, 36, %r28;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f1, [%rd8];
 
-    mad.lo.u32 %r54, %r24, 33, %r29;
+    mad.lo.u32 %r54, %r24, 36, %r29;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f2, [%rd8];
 
-    mad.lo.u32 %r54, %r25, 33, %r29;
+    mad.lo.u32 %r54, %r25, 36, %r29;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f3, [%rd8];
 
-    mad.lo.u32 %r54, %r28, 33, %r55;
+    mad.lo.u32 %r54, %r28, 36, %r55;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f4, [%rd8];
 
-    mad.lo.u32 %r54, %r29, 33, %r55;
+    mad.lo.u32 %r54, %r29, 36, %r55;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f5, [%rd8];
 
-    mad.lo.u32 %r54, %r28, 33, %r56;
+    mad.lo.u32 %r54, %r28, 36, %r56;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f6, [%rd8];
 
-    mad.lo.u32 %r54, %r29, 33, %r56;
+    mad.lo.u32 %r54, %r29, 36, %r56;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f7, [%rd8];
@@ -12710,8 +12710,8 @@ pub const CONV3_NHWC_DX_TC_PTX: &str = r#".version 8.0
 )
 .maxntid 128
 {
-    .shared .align 16 .f32 sA[1056];
-    .shared .align 16 .f32 sB[1056];
+    .shared .align 16 .f32 sA[1152];
+    .shared .align 16 .f32 sB[1152];
 
     .reg .pred %p<6>;
     .reg .b32 %r<72>;
@@ -12897,7 +12897,7 @@ kt_loop:
     ld.global.f32 %f0, [%rd8];
 dxa_skip_0:
     add.u32 %r25, %r10, 0;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -12924,7 +12924,7 @@ dxa_skip_0:
     ld.global.f32 %f0, [%rd8];
 dxa_skip_1:
     add.u32 %r25, %r10, 4;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -12951,7 +12951,7 @@ dxa_skip_1:
     ld.global.f32 %f0, [%rd8];
 dxa_skip_2:
     add.u32 %r25, %r10, 8;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -12978,7 +12978,7 @@ dxa_skip_2:
     ld.global.f32 %f0, [%rd8];
 dxa_skip_3:
     add.u32 %r25, %r10, 12;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13005,7 +13005,7 @@ dxa_skip_3:
     ld.global.f32 %f0, [%rd8];
 dxa_skip_4:
     add.u32 %r25, %r10, 16;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13032,7 +13032,7 @@ dxa_skip_4:
     ld.global.f32 %f0, [%rd8];
 dxa_skip_5:
     add.u32 %r25, %r10, 20;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13059,7 +13059,7 @@ dxa_skip_5:
     ld.global.f32 %f0, [%rd8];
 dxa_skip_6:
     add.u32 %r25, %r10, 24;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13086,7 +13086,7 @@ dxa_skip_6:
     ld.global.f32 %f0, [%rd8];
 dxa_skip_7:
     add.u32 %r25, %r10, 28;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13105,7 +13105,7 @@ dxa_skip_7:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dxb_skip_0:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13124,7 +13124,7 @@ dxb_skip_0:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dxb_skip_1:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13143,7 +13143,7 @@ dxb_skip_1:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dxb_skip_2:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13162,7 +13162,7 @@ dxb_skip_2:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dxb_skip_3:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13181,7 +13181,7 @@ dxb_skip_3:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dxb_skip_4:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13200,7 +13200,7 @@ dxb_skip_4:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dxb_skip_5:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13219,7 +13219,7 @@ dxb_skip_5:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dxb_skip_6:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13238,7 +13238,7 @@ dxb_skip_6:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dxb_skip_7:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13258,42 +13258,42 @@ kk_loop:
     add.u32 %r28, %r27, %r14;
     add.u32 %r29, %r28, 4;
 
-    mad.lo.u32 %r54, %r24, 33, %r28;
+    mad.lo.u32 %r54, %r24, 36, %r28;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f0, [%rd8];
 
-    mad.lo.u32 %r54, %r25, 33, %r28;
+    mad.lo.u32 %r54, %r25, 36, %r28;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f1, [%rd8];
 
-    mad.lo.u32 %r54, %r24, 33, %r29;
+    mad.lo.u32 %r54, %r24, 36, %r29;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f2, [%rd8];
 
-    mad.lo.u32 %r54, %r25, 33, %r29;
+    mad.lo.u32 %r54, %r25, 36, %r29;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f3, [%rd8];
 
-    mad.lo.u32 %r54, %r28, 33, %r55;
+    mad.lo.u32 %r54, %r28, 36, %r55;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f4, [%rd8];
 
-    mad.lo.u32 %r54, %r29, 33, %r55;
+    mad.lo.u32 %r54, %r29, 36, %r55;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f5, [%rd8];
 
-    mad.lo.u32 %r54, %r28, 33, %r56;
+    mad.lo.u32 %r54, %r28, 36, %r56;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f6, [%rd8];
 
-    mad.lo.u32 %r54, %r29, 33, %r56;
+    mad.lo.u32 %r54, %r29, 36, %r56;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f7, [%rd8];
@@ -13450,8 +13450,8 @@ pub const CONV3_NHWC_DW_TC_PTX: &str = r#".version 8.0
 )
 .maxntid 128
 {
-    .shared .align 16 .f32 sA[1056];
-    .shared .align 16 .f32 sB[1056];
+    .shared .align 16 .f32 sA[1152];
+    .shared .align 16 .f32 sB[1152];
 
     .reg .pred %p<8>;
     .reg .b32 %r<72>;
@@ -13519,7 +13519,7 @@ p_loop:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwa_skip_0:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13537,7 +13537,7 @@ dwa_skip_0:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwa_skip_1:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13555,7 +13555,7 @@ dwa_skip_1:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwa_skip_2:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13573,7 +13573,7 @@ dwa_skip_2:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwa_skip_3:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13591,7 +13591,7 @@ dwa_skip_3:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwa_skip_4:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13609,7 +13609,7 @@ dwa_skip_4:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwa_skip_5:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13627,7 +13627,7 @@ dwa_skip_5:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwa_skip_6:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13645,7 +13645,7 @@ dwa_skip_6:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwa_skip_7:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13678,7 +13678,7 @@ dwa_skip_7:
     add.u64 %rd8, %rd1, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwb_skip_0:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13711,7 +13711,7 @@ dwb_skip_0:
     add.u64 %rd8, %rd1, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwb_skip_1:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13744,7 +13744,7 @@ dwb_skip_1:
     add.u64 %rd8, %rd1, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwb_skip_2:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13777,7 +13777,7 @@ dwb_skip_2:
     add.u64 %rd8, %rd1, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwb_skip_3:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13810,7 +13810,7 @@ dwb_skip_3:
     add.u64 %rd8, %rd1, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwb_skip_4:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13843,7 +13843,7 @@ dwb_skip_4:
     add.u64 %rd8, %rd1, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwb_skip_5:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13876,7 +13876,7 @@ dwb_skip_5:
     add.u64 %rd8, %rd1, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwb_skip_6:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13909,7 +13909,7 @@ dwb_skip_6:
     add.u64 %rd8, %rd1, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwb_skip_7:
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     st.shared.f32 [%rd8], %f0;
@@ -13932,42 +13932,42 @@ kk_loop:
     add.u32 %r28, %r27, %r14;
     add.u32 %r29, %r28, 4;
 
-    mad.lo.u32 %r54, %r28, 33, %r24;
+    mad.lo.u32 %r54, %r28, 36, %r24;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f0, [%rd8];
 
-    mad.lo.u32 %r54, %r28, 33, %r25;
+    mad.lo.u32 %r54, %r28, 36, %r25;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f1, [%rd8];
 
-    mad.lo.u32 %r54, %r29, 33, %r24;
+    mad.lo.u32 %r54, %r29, 36, %r24;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f2, [%rd8];
 
-    mad.lo.u32 %r54, %r29, 33, %r25;
+    mad.lo.u32 %r54, %r29, 36, %r25;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f3, [%rd8];
 
-    mad.lo.u32 %r54, %r28, 33, %r55;
+    mad.lo.u32 %r54, %r28, 36, %r55;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f4, [%rd8];
 
-    mad.lo.u32 %r54, %r29, 33, %r55;
+    mad.lo.u32 %r54, %r29, 36, %r55;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f5, [%rd8];
 
-    mad.lo.u32 %r54, %r28, 33, %r56;
+    mad.lo.u32 %r54, %r28, 36, %r56;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f6, [%rd8];
 
-    mad.lo.u32 %r54, %r29, 33, %r56;
+    mad.lo.u32 %r54, %r29, 36, %r56;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f7, [%rd8];
@@ -22249,8 +22249,8 @@ pub const CONV3_NHWC_FWD_TC_DB_PTX: &str = r#".version 8.0
 )
 .maxntid 128
 {
-    .shared .align 16 .f32 sA[2112];
-    .shared .align 16 .f32 sB[2112];
+    .shared .align 16 .f32 sA[2304];
+    .shared .align 16 .f32 sB[2304];
 
     .reg .pred %p<8>;
     .reg .b32 %r<80>;
@@ -22414,7 +22414,7 @@ tap_loop:
     mov.u64 %rd14, sB;
     mov.u32 %r28, 0;
     add.u32 %r29, %r9, 0;
-    mul.wide.u32 %rd12, %r72, 4224;
+    mul.wide.u32 %rd12, %r72, 4608;
     add.u64 %rd5, %rd13, %rd12;
     add.u64 %rd6, %rd14, %rd12;
     // sA pixel 0: p = warp + 4*0
@@ -22438,7 +22438,7 @@ tap_loop:
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd1, %rd7;
     add.u32 %r25, %r10, 0;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22463,7 +22463,7 @@ tap_loop:
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd1, %rd7;
     add.u32 %r25, %r10, 4;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22488,7 +22488,7 @@ tap_loop:
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd1, %rd7;
     add.u32 %r25, %r10, 8;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22513,7 +22513,7 @@ tap_loop:
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd1, %rd7;
     add.u32 %r25, %r10, 12;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22538,7 +22538,7 @@ tap_loop:
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd1, %rd7;
     add.u32 %r25, %r10, 16;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22563,7 +22563,7 @@ tap_loop:
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd1, %rd7;
     add.u32 %r25, %r10, 20;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22588,7 +22588,7 @@ tap_loop:
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd1, %rd7;
     add.u32 %r25, %r10, 24;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22613,7 +22613,7 @@ tap_loop:
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd1, %rd7;
     add.u32 %r25, %r10, 28;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22630,7 +22630,7 @@ tap_loop:
     @!%p2 mov.u32 %r24, 0;
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd2, %rd7;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22647,7 +22647,7 @@ tap_loop:
     @!%p2 mov.u32 %r24, 0;
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd2, %rd7;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22664,7 +22664,7 @@ tap_loop:
     @!%p2 mov.u32 %r24, 0;
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd2, %rd7;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22681,7 +22681,7 @@ tap_loop:
     @!%p2 mov.u32 %r24, 0;
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd2, %rd7;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22698,7 +22698,7 @@ tap_loop:
     @!%p2 mov.u32 %r24, 0;
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd2, %rd7;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22715,7 +22715,7 @@ tap_loop:
     @!%p2 mov.u32 %r24, 0;
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd2, %rd7;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22732,7 +22732,7 @@ tap_loop:
     @!%p2 mov.u32 %r24, 0;
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd2, %rd7;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22749,7 +22749,7 @@ tap_loop:
     @!%p2 mov.u32 %r24, 0;
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd2, %rd7;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22764,7 +22764,7 @@ kt_loop:
     xor.b32 %r74, %r72, 1;
     mov.u32 %r28, %r73;
     add.u32 %r29, %r73, %r9;
-    mul.wide.u32 %rd12, %r74, 4224;
+    mul.wide.u32 %rd12, %r74, 4608;
     add.u64 %rd5, %rd13, %rd12;
     add.u64 %rd6, %rd14, %rd12;
     // sA pixel 0: p = warp + 4*0
@@ -22788,7 +22788,7 @@ kt_loop:
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd1, %rd7;
     add.u32 %r25, %r10, 0;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22813,7 +22813,7 @@ kt_loop:
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd1, %rd7;
     add.u32 %r25, %r10, 4;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22838,7 +22838,7 @@ kt_loop:
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd1, %rd7;
     add.u32 %r25, %r10, 8;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22863,7 +22863,7 @@ kt_loop:
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd1, %rd7;
     add.u32 %r25, %r10, 12;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22888,7 +22888,7 @@ kt_loop:
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd1, %rd7;
     add.u32 %r25, %r10, 16;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22913,7 +22913,7 @@ kt_loop:
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd1, %rd7;
     add.u32 %r25, %r10, 20;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22938,7 +22938,7 @@ kt_loop:
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd1, %rd7;
     add.u32 %r25, %r10, 24;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22963,7 +22963,7 @@ kt_loop:
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd1, %rd7;
     add.u32 %r25, %r10, 28;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22980,7 +22980,7 @@ kt_loop:
     @!%p2 mov.u32 %r24, 0;
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd2, %rd7;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -22997,7 +22997,7 @@ kt_loop:
     @!%p2 mov.u32 %r24, 0;
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd2, %rd7;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -23014,7 +23014,7 @@ kt_loop:
     @!%p2 mov.u32 %r24, 0;
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd2, %rd7;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -23031,7 +23031,7 @@ kt_loop:
     @!%p2 mov.u32 %r24, 0;
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd2, %rd7;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -23048,7 +23048,7 @@ kt_loop:
     @!%p2 mov.u32 %r24, 0;
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd2, %rd7;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -23065,7 +23065,7 @@ kt_loop:
     @!%p2 mov.u32 %r24, 0;
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd2, %rd7;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -23082,7 +23082,7 @@ kt_loop:
     @!%p2 mov.u32 %r24, 0;
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd2, %rd7;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -23099,7 +23099,7 @@ kt_loop:
     @!%p2 mov.u32 %r24, 0;
     mul.wide.u32 %rd7, %r24, 4;
     add.u64 %rd9, %rd2, %rd7;
-    mad.lo.u32 %r25, %r25, 33, %r9;
+    mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd6, %rd7;
     cp.async.ca.shared.global [%rd8], [%rd9], 4, %r26;
@@ -23109,7 +23109,7 @@ no_pf:
     @%p4 cp.async.wait_group 1;
     @!%p4 cp.async.wait_group 0;
     bar.sync 0;
-    mul.wide.u32 %rd12, %r72, 4224;
+    mul.wide.u32 %rd12, %r72, 4608;
     add.u64 %rd5, %rd13, %rd12;
     add.u64 %rd6, %rd14, %rd12;
     shl.b32 %r24, %r11, 4;
@@ -23126,42 +23126,42 @@ kk_loop:
     add.u32 %r28, %r27, %r14;
     add.u32 %r29, %r28, 4;
 
-    mad.lo.u32 %r54, %r24, 33, %r28;
+    mad.lo.u32 %r54, %r24, 36, %r28;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f0, [%rd8];
 
-    mad.lo.u32 %r54, %r25, 33, %r28;
+    mad.lo.u32 %r54, %r25, 36, %r28;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f1, [%rd8];
 
-    mad.lo.u32 %r54, %r24, 33, %r29;
+    mad.lo.u32 %r54, %r24, 36, %r29;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f2, [%rd8];
 
-    mad.lo.u32 %r54, %r25, 33, %r29;
+    mad.lo.u32 %r54, %r25, 36, %r29;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd5, %rd7;
     ld.shared.f32 %f3, [%rd8];
 
-    mad.lo.u32 %r54, %r28, 33, %r55;
+    mad.lo.u32 %r54, %r28, 36, %r55;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f4, [%rd8];
 
-    mad.lo.u32 %r54, %r29, 33, %r55;
+    mad.lo.u32 %r54, %r29, 36, %r55;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f5, [%rd8];
 
-    mad.lo.u32 %r54, %r28, 33, %r56;
+    mad.lo.u32 %r54, %r28, 36, %r56;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f6, [%rd8];
 
-    mad.lo.u32 %r54, %r29, 33, %r56;
+    mad.lo.u32 %r54, %r29, 36, %r56;
     mul.wide.u32 %rd7, %r54, 4;
     add.u64 %rd8, %rd6, %rd7;
     ld.shared.f32 %f7, [%rd8];
