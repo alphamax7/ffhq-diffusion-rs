@@ -6,8 +6,9 @@
 //!     cargo run --release --bin llmsample -- --ckpt runs/llm/last.bin --prompt "Once upon a time" --tokens 200
 
 use ffhq_diffusion_rs::gpu::Gpu;
-use ffhq_diffusion_rs::llm_model::{generate, load_ckpt, LlmWeights};
+use ffhq_diffusion_rs::llm_model::{generate_with, load_ckpt, LlmWeights};
 use ffhq_diffusion_rs::print_version;
+use ffhq_diffusion_rs::progress::Progress;
 
 struct Args {
     ckpt: String,
@@ -86,7 +87,11 @@ fn run() -> Result<(), String> {
     if prompt.is_empty() {
         return Err("empty prompt".to_string());
     }
-    let out = generate(&gpu, &cfg, &w, &prompt, a.tokens, a.temp, a.top_k, a.seed);
+    let mut bar = Progress::new(a.tokens, "generate").with_unit("tok");
+    let out = generate_with(
+        &gpu, &cfg, &w, &prompt, a.tokens, a.temp, a.top_k, a.seed, |n| bar.inc(n),
+    );
+    bar.finish();
     let text: Vec<u8> = out.iter().map(|&t| t as u8).collect();
     println!("---");
     println!("{}", String::from_utf8_lossy(&text));

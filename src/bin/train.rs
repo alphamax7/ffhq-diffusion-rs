@@ -13,6 +13,7 @@ use std::time::Instant;
 use ffhq_diffusion_rs::data::Dataset;
 use ffhq_diffusion_rs::diffusion::{alphas_cumprod, cosine_betas, q_sample};
 use ffhq_diffusion_rs::gpu::{Buffer, Gpu};
+use ffhq_diffusion_rs::progress::Progress;
 use ffhq_diffusion_rs::kernels;
 use ffhq_diffusion_rs::unet;
 
@@ -318,6 +319,7 @@ fn run() -> Result<(), String> {
     let mut t_bins = [0f64; 3];
     let mut t_bin_n = [0usize; 3];
 
+    let mut bar = Progress::new(a.steps.saturating_sub(start_step), "train").with_unit("steps");
     while step < a.steps {
         let mut x0 = Vec::with_capacity(a.batch * per);
         for _ in 0..a.batch {
@@ -449,11 +451,13 @@ fn run() -> Result<(), String> {
 
         loss_acc += loss as f64;
         loss_n += 1;
+        let ms_step = t0.elapsed().as_secs_f64() * 1000.0 / (step - start_step) as f64;
+        bar.set_postfix(&format!("loss {loss:.4}  {ms_step:.0} ms/step"));
         if step % a.log_every.max(1) == 0 || step == a.steps {
-            let ms = t0.elapsed().as_secs_f64() * 1000.0 / (step - start_step) as f64;
+            let ms = ms_step;
             let t_lo = *ts.iter().min().unwrap_or(&0);
             let t_hi = *ts.iter().max().unwrap_or(&0);
-            println!(
+            bar.println(&format!(
                 "step {step:>6}  loss {:8.4}  {ms:7.1} ms/step  t={t_lo}..{t_hi} (per image)  \
                  by t: low {:7.3} | mid {:7.3} | high {:7.3}  \
                  [fwd {ms_fwd:6.1} bwd {ms_bwd:6.1} opt {ms_opt:5.1} sync {ms_sync:5.1}]",
@@ -461,12 +465,13 @@ fn run() -> Result<(), String> {
                 t_bins[0] / t_bin_n[0].max(1) as f64,
                 t_bins[1] / t_bin_n[1].max(1) as f64,
                 t_bins[2] / t_bin_n[2].max(1) as f64,
-            );
+            ));
             loss_acc = 0.0;
             loss_n = 0;
             t_bins = [0f64; 3];
             t_bin_n = [0usize; 3];
         }
+        bar.inc(1);
         if a.save_every > 0 && step % a.save_every == 0 {
             for i in 0..n_tensors {
                 if weights[i].is_empty() {
@@ -478,7 +483,7 @@ fn run() -> Result<(), String> {
                 ema[i] = ema_dev[i].to_vec()?;
             }
             ffhq_diffusion_rs::ckpt::save(&ckpt, step, &weights, &m, &v, &ema)?;
-            println!("  checkpoint -> {ckpt}");
+            bar.println(&format!("  checkpoint -> {ckpt}"));
         }
         if a.sample_every > 0 && step % a.sample_every == 0 {
             for i in 0..n_tensors {
@@ -490,10 +495,11 @@ fn run() -> Result<(), String> {
             unet::set_weights(&mut ema_model, &ema)?;
             let path = format!("{}/sample_{:06}.ppm", a.out, step);
             sample_grid(&gpu, &ema_model, &ab, a.sample_steps, a.sample_count, a.seed, &path)?;
-            println!("  sample -> {path}");
+            bar.println(&format!("  sample -> {path}"));
         }
     }
 
+    bar.finish();
     for i in 0..n_tensors {
         if weights[i].is_empty() {
             continue;

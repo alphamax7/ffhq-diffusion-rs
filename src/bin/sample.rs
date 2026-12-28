@@ -13,6 +13,7 @@ use ffhq_diffusion_rs::ckpt;
 use ffhq_diffusion_rs::diffusion::{alphas_cumprod, cosine_betas};
 use ffhq_diffusion_rs::gpu::Gpu;
 use ffhq_diffusion_rs::kernels;
+use ffhq_diffusion_rs::progress::Progress;
 use ffhq_diffusion_rs::unet;
 
 struct Args {
@@ -240,6 +241,7 @@ fn run() -> Result<(), String> {
         *v = rng.normal();
     }
 
+    let mut bar = Progress::new(seq.len(), "ddim").with_unit("steps");
     for i in 0..seq.len() {
         let t = seq[i];
         let eps = unet::forward(&gpu, &model, &x, t as f32, a.tc)?;
@@ -253,13 +255,14 @@ fn run() -> Result<(), String> {
         } else {
             x = kernels::ddim_step(&gpu, &x, &eps, ab[t] as f32, ab[seq[i + 1]] as f32, a.tc)?;
         }
-        if (i + 1) % 10 == 0 || i + 1 == seq.len() {
-            println!("  ddim {}/{}  t={t}", i + 1, seq.len());
-        }
+        bar.set_postfix(&format!("t={t}"));
+        bar.inc(1);
     }
+    bar.finish();
 
     fs::create_dir_all(&a.out).map_err(|e| format!("mkdir {}: {e}", a.out))?;
     let ext = if a.ppm { "ppm" } else { "png" };
+    let mut wbar = Progress::new(a.count, "write").with_unit("img");
     for i in 0..a.count {
         let rgb = image_rgb(&x[i * per..(i + 1) * per], size);
         let path = format!("{}/sample_{:03}.{ext}", a.out, i);
@@ -268,7 +271,9 @@ fn run() -> Result<(), String> {
         } else {
             write_png(&path, &rgb, size, size)?;
         }
+        wbar.inc(1);
     }
+    wbar.finish();
     let (grgb, gw, gh) = grid_rgb(&x, a.count, size);
     let grid = format!("{}/grid.{ext}", a.out);
     if a.ppm {

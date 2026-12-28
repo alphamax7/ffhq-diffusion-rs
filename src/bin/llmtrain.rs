@@ -9,6 +9,7 @@ use ffhq_diffusion_rs::llm_model::{
     adamw_step, backward, forward, generate, load_ckpt, save_ckpt, LlmConfig, LlmWeights,
 };
 use ffhq_diffusion_rs::print_version;
+use ffhq_diffusion_rs::progress::Progress;
 use std::fs;
 use std::io::Write;
 use std::time::Instant;
@@ -232,6 +233,7 @@ fn run() -> Result<(), String> {
     let mut run_loss = 0f32;
     let mut run_n = 0usize;
 
+    let mut bar = Progress::new(a.steps.saturating_sub(start_step), "llm").with_unit("steps");
     for step in start_step..a.steps {
         for g in acc.iter_mut() {
             *g = 0.0;
@@ -272,14 +274,16 @@ fn run() -> Result<(), String> {
         let loss = loss_sum * scale;
         run_loss += loss;
         run_n += 1;
+        let ms_step = t0.elapsed().as_secs_f64() * 1000.0 / (step + 1 - start_step) as f64;
+        bar.set_postfix(&format!("loss {loss:.4}  lr {lr:.1e}  {ms_step:.0} ms/step"));
         if step % a.log_every == 0 || step + 1 == a.steps {
             let el = t0.elapsed().as_secs_f64();
-            println!(
+            bar.println(&format!(
                 "step {step:6}  loss {loss:8.4}  avg {:.4}  lr {:.2e}  |g| {norm:.2}  {:.1} ms/step",
                 run_loss / run_n as f32,
                 lr,
                 el * 1000.0 / (step + 1 - start_step) as f64
-            );
+            ));
             run_loss = 0.0;
             run_n = 0;
         }
@@ -292,18 +296,22 @@ fn run() -> Result<(), String> {
                 .map(|&b| b as u32)
                 .collect();
             let o = forward(&gpu, &cfg, &w, &vt, &vtar);
-            println!(
+            bar.println(&format!(
                 "        val loss {:.4}  (ppl {:.1})",
                 o.loss,
                 o.loss.exp()
-            );
+            ));
         }
         if a.sample_every > 0 && step % a.sample_every == 0 {
             let prompt: Vec<u32> = b"Once upon a time".iter().map(|&b| b as u32).collect();
             let out = generate(&gpu, &cfg, &w, &prompt, 60, 0.8, 40, step as u64);
             let text: Vec<u8> = out.iter().map(|&t| t as u8).collect();
-            println!("        sample: {}", String::from_utf8_lossy(&text).replace('\n', " "));
+            bar.println(&format!(
+                "        sample: {}",
+                String::from_utf8_lossy(&text).replace('\n', " ")
+            ));
         }
+        bar.inc(1);
         if (step + 1) % a.save_every == 0 || step + 1 == a.steps {
             save_ckpt(&ckpt, &cfg, step + 1, &flat)?;
             let mut f = fs::File::create(format!("{}/last.txt", a.out))
@@ -311,6 +319,7 @@ fn run() -> Result<(), String> {
             writeln!(f, "{}", step + 1).ok();
         }
     }
+    bar.finish();
     println!("done: {} steps in {:.1} s", a.steps, t0.elapsed().as_secs_f64());
     Ok(())
 }

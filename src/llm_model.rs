@@ -677,6 +677,23 @@ pub fn generate(
     top_k: usize,
     seed: u64,
 ) -> Vec<u32> {
+    generate_with(gpu, cfg, w, prompt, max_new, temperature, top_k, seed, |_| {})
+}
+
+/// Same as [`generate`], calling `on_token(i)` after each token is produced (for a
+/// progress bar).
+#[allow(clippy::too_many_arguments)]
+pub fn generate_with(
+    gpu: &Gpu,
+    cfg: &LlmConfig,
+    w: &LlmWeights,
+    prompt: &[u32],
+    max_new: usize,
+    temperature: f32,
+    top_k: usize,
+    seed: u64,
+    mut on_token: impl FnMut(usize),
+) -> Vec<u32> {
     let mut k_cache: Vec<Vec<f32>> = vec![Vec::new(); cfg.n_layers];
     let mut v_cache: Vec<Vec<f32>> = vec![Vec::new(); cfg.n_layers];
     let mut out: Vec<u32> = prompt.to_vec();
@@ -689,11 +706,13 @@ pub fn generate(
     }
     let mut next = sample_token(&logits, temperature, top_k, &mut rng);
     out.push(next);
+    on_token(1);
     for i in 1..max_new {
         let pos = prompt.len() + i - 1;
         logits = decode_step(gpu, cfg, w, next, pos, &mut k_cache, &mut v_cache);
         next = sample_token(&logits, temperature, top_k, &mut rng);
         out.push(next);
+        on_token(1);
     }
     out
 }

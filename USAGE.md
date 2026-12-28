@@ -520,6 +520,36 @@ can rebuild the model without extra flags.
 `tests/llm_model.rs` runs a tiny config forward/backward and 25 AdamW steps on a fixed
 batch, asserting the loss goes down.
 
+## 11d. Progress bar (`src/progress.rs`)
+
+A zero-dependency tqdm-style bar on stderr, used by `train`, `sample`, `llmtrain` and
+`llmsample`:
+
+```rust
+use ffhq_diffusion_rs::progress::Progress;
+
+let mut bar = Progress::new(steps, "train").with_unit("steps");
+for s in 0..steps {
+    bar.set_postfix(&format!("loss {:.4}", loss));
+    bar.inc(1);
+}
+bar.println("a message above the bar");   // does not smear the line
+bar.finish();
+```
+
+| call | what it does |
+| --- | --- |
+| `Progress::new(total, label)` | bar over `total` items; draws `label [####----] 42% 12/30 it 1.2/s ETA 00:14` |
+| `Progress::hidden(total, label)` | same API, draws nothing |
+| `.with_unit("steps")` | unit name after the counts |
+| `.set_postfix("loss 0.04")` | text on the right of the bar |
+| `.inc(n)` / `.set(pos)` / `.pos()` | advance / set / read the position |
+| `.println(msg)` | print a message above the bar |
+| `.finish()` | draw the final state and end the line (also done on drop) |
+
+`fmt_secs(secs)` and `fmt_bytes(bytes)` format durations and sizes. The bar disables
+itself when stderr is not a terminal or `NO_PROGRESS` is set in the environment.
+
 ## 12. File map
 
 | file | what is in it |
@@ -530,6 +560,7 @@ batch, asserting the loss goes down.
 | `src/diffusion.rs` | cosine schedule, `q_sample` |
 | `src/data.rs` | FFHQ64 binary dataset reader |
 | `src/ckpt.rs` | checkpoint format |
+| `src/progress.rs` | zero-dependency tqdm-style progress bar (`Progress`, `fmt_secs`, `fmt_bytes`) |
 | `src/llm.rs` | LLM ops: RMSNorm, RoPE, SwiGLU, softmax rows, fused cross-entropy, causal mask, softmax bwd, embedding gather/scatter |
 | `src/llm_model.rs` | tiny decoder-only LLM: config, weights, forward, backward, AdamW |
 | `src/bin/llmtrain.rs` | LLM trainer (byte-level tokens, warmup+cosine LR, grad clip, validation, checkpoints) |

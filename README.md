@@ -32,6 +32,7 @@ Full usage guide (binaries, flags, library API, examples): [`USAGE.md`](USAGE.md
 | `tests/milestones.rs` | one test per milestone, plus the layout / tc parity tests |
 | `tests/bench.rs` | timings (`#[ignore]`): ops, full 64x64 UNet, `diag_shapes` |
 | `tools/export_bin.py` | packs an image folder into the flat binary the trainer reads |
+| `src/progress.rs` | zero-dependency tqdm-style progress bar, used by the trainers and samplers |
 | `src/llm.rs` | LLM ops on the same driver layer: RMSNorm, RoPE, SwiGLU, row softmax, fused cross-entropy, causal mask, softmax bwd, embedding gather/scatter (`tests/llm.rs`) |
 | `src/llm_model.rs` | tiny decoder-only LLM (RMSNorm + RoPE + causal attention + SwiGLU, tied embeddings), forward/backward/AdamW (`tests/llm_model.rs`) |
 | `src/bin/llmtrain.rs`, `src/bin/llmsample.rs`, `tools/fetch_text.py` | LLM trainer (warmup+cosine LR, grad clip, validation, config-in-checkpoint), KV-cached sampler, and the ~200 MB text downloader |
