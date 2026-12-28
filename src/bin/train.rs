@@ -124,7 +124,7 @@ fn parse_args() -> Result<Args, String> {
                     "train --data <file.bin> --out <dir> [--steps N] [--batch N] [--lr F] [--wd F]\n\
                      \x20     [--ema F] [--log-every N] [--save-every N] [--sample-every N]\n\
                      \x20     [--sample-steps N] [--sample-count N] [--seed N] [--resume]\n\
-                     \x20     [--warmup N] [--no-tc] [--f16|--no-f16] [--wino|--wino2|--no-wino]\n\
+                     \x20     [--warmup N] [--no-tc] [--f16|--no-f16] [--db|--no-db] [--wino|--wino2|--no-wino]\n\
                      \x20     (tensor cores on by default; f16: m16n8k16 convs; wino: Winograd)"
                 );
                 std::process::exit(0);
