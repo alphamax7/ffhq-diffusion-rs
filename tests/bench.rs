@@ -8,7 +8,7 @@
 
 use std::time::Instant;
 
-use ffhq_diffusion_rs::gpu::{Buffer, Gpu};
+use ffhq_diffusion_rs::gpu::{self, Buffer, Gpu};
 use ffhq_diffusion_rs::kernels;
 use ffhq_diffusion_rs::unet;
 
@@ -449,4 +449,62 @@ fn report(tag: &str, got: &[f32], want: &[f32]) {
         "diag {tag}: non-finite {bad}/{}  max abs diff {worst:.3e}  (max |ref| {scale:.3e})",
         got.len()
     );
+}
+
+/// Register count, shared memory and occupancy of the main kernels, straight from the
+/// driver (cuFuncGetAttribute / cuOccupancyMaxActiveBlocksPerMultiprocessor).
+#[test]
+#[ignore]
+fn diag_occupancy() {
+    ffhq_diffusion_rs::print_version();
+    let gpu = Gpu::new().expect("CUDA driver required");
+    let sm = gpu.device_attr(gpu::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT).unwrap();
+    let max_thr = gpu
+        .device_attr(gpu::CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_MULTIPROCESSOR)
+        .unwrap();
+    let max_regs = gpu
+        .device_attr(gpu::CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_MULTIPROCESSOR)
+        .unwrap();
+    let max_smem = gpu
+        .device_attr(gpu::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_MULTIPROCESSOR)
+        .unwrap();
+    println!("device: {} SMs, {max_thr} threads/SM, {max_regs} regs/SM, {max_smem} B shared/SM", sm);
+
+    let kernels: [(&str, &str, &str, usize); 7] = [
+        ("conv3_nhwc_fwd_tc", kernels::CONV3_NHWC_FWD_TC_PTX, "conv3_nhwc_fwd_tc", 128),
+        ("conv3_nhwc_fwd_tc_db", kernels::CONV3_NHWC_FWD_TC_DB_PTX, "conv3_nhwc_fwd_tc_db", 128),
+        ("conv3_nhwc_dx_tc", kernels::CONV3_NHWC_DX_TC_PTX, "conv3_nhwc_dx_tc", 128),
+        ("conv3_nhwc_dw_tc", kernels::CONV3_NHWC_DW_TC_PTX, "conv3_nhwc_dw_tc", 128),
+        ("conv3_nhwc_fwd_f16", kernels::CONV3_NHWC_FWD_F16_PTX, "conv3_nhwc_fwd_f16", 128),
+        ("gn_silu_nhwc_fwd", kernels::GN_SILU_NHWC_FWD_PTX, "gn_silu_nhwc_fwd", 256),
+        ("attn_fwd", kernels::ATTN_FWD_PTX, "attn_fwd", 128),
+    ];
+    for (tag, ptx, entry, block) in kernels {
+        let module = match gpu.module(ptx) {
+            Ok(m) => m,
+            Err(e) => {
+                println!("diag {tag}: module failed: {e}");
+                continue;
+            }
+        };
+        let f = match module.function(entry) {
+            Ok(f) => f,
+            Err(e) => {
+                println!("diag {tag}: function failed: {e}");
+                continue;
+            }
+        };
+        let regs = f.num_regs().unwrap_or(-1);
+        let smem = f.shared_bytes().unwrap_or(-1);
+        let lmem = f.local_bytes().unwrap_or(-1);
+        let maxb = f.max_blocks_per_sm(block).unwrap_or(-1);
+        let occ = if max_thr > 0 {
+            100.0 * (maxb as f64) * (block as f64) / (max_thr as f64)
+        } else {
+            0.0
+        };
+        println!(
+            "diag {tag:<22} regs {regs:>3}  shared {smem:>5} B  local {lmem:>3} B  block {block:>3}  blocks/SM {maxb:>2}  occupancy {occ:5.1}%"
+        );
+    }
 }

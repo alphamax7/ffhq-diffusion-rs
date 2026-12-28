@@ -91,6 +91,12 @@ type FnCuModuleLoadDataEx = unsafe extern "system" fn(
     *mut *mut c_void,
 ) -> CUresult;
 type FnCuModuleUnload = unsafe extern "system" fn(CUmodule) -> CUresult;
+type FnCuFuncGetAttribute =
+    unsafe extern "system" fn(*mut i32, i32, CUfunction) -> CUresult;
+type FnCuOccupancyMaxActiveBlocksPerMultiprocessor =
+    unsafe extern "system" fn(*mut i32, CUfunction, i32, usize) -> CUresult;
+type FnCuDeviceGetAttribute =
+    unsafe extern "system" fn(*mut i32, i32, CUdevice) -> CUresult;
 type FnCuModuleGetFunction =
     unsafe extern "system" fn(*mut CUfunction, CUmodule, *const i8) -> CUresult;
 type FnCuLaunchKernel = unsafe extern "system" fn(
@@ -146,6 +152,9 @@ pub struct Cuda {
     cuModuleLoadDataEx: FnCuModuleLoadDataEx,
     cuModuleUnload: FnCuModuleUnload,
     cuModuleGetFunction: FnCuModuleGetFunction,
+    cuFuncGetAttribute: FnCuFuncGetAttribute,
+    cuOccupancyMaxActiveBlocksPerMultiprocessor: FnCuOccupancyMaxActiveBlocksPerMultiprocessor,
+    cuDeviceGetAttribute: FnCuDeviceGetAttribute,
     cuLaunchKernel: FnCuLaunchKernel,
     cuCtxSynchronize: FnCuCtxSynchronize,
     cuGetErrorString: FnCuGetErrorString,
@@ -193,6 +202,13 @@ impl Cuda {
             cuModuleLoadDataEx: load_fn!(lib, FnCuModuleLoadDataEx, ["cuModuleLoadDataEx"]),
             cuModuleUnload: load_fn!(lib, FnCuModuleUnload, ["cuModuleUnload"]),
             cuModuleGetFunction: load_fn!(lib, FnCuModuleGetFunction, ["cuModuleGetFunction"]),
+            cuFuncGetAttribute: load_fn!(lib, FnCuFuncGetAttribute, ["cuFuncGetAttribute"]),
+            cuOccupancyMaxActiveBlocksPerMultiprocessor: load_fn!(
+                lib,
+                FnCuOccupancyMaxActiveBlocksPerMultiprocessor,
+                ["cuOccupancyMaxActiveBlocksPerMultiprocessor"]
+            ),
+            cuDeviceGetAttribute: load_fn!(lib, FnCuDeviceGetAttribute, ["cuDeviceGetAttribute"]),
             cuLaunchKernel: load_fn!(lib, FnCuLaunchKernel, ["cuLaunchKernel"]),
             cuCtxSynchronize: load_fn!(lib, FnCuCtxSynchronize, ["cuCtxSynchronize"]),
             cuGetErrorString: load_fn!(lib, FnCuGetErrorString, ["cuGetErrorString"]),
@@ -219,10 +235,21 @@ impl Cuda {
 pub struct Gpu {
     cuda: Rc<Cuda>,
     ctx: CUcontext,
+    pub dev: CUdevice,
     pub name: String,
 }
 
 impl Gpu {
+    /// A device attribute (see the `CU_DEVICE_ATTRIBUTE_*` constants in this module).
+    pub fn device_attr(&self, attr: i32) -> Result<i32, String> {
+        let mut v: i32 = 0;
+        self.cuda.check(
+            unsafe { (self.cuda.cuDeviceGetAttribute)(&mut v, attr, self.dev) },
+            "cuDeviceGetAttribute",
+        )?;
+        Ok(v)
+    }
+
     /// Load the driver, init it, pick device 0 and create a context.
     pub fn new() -> Result<Gpu, String> {
         let cuda = Cuda::load()?;
@@ -249,7 +276,7 @@ impl Gpu {
         let mut ctx: CUcontext = std::ptr::null_mut();
         cuda.check(unsafe { (cuda.cuCtxCreate)(&mut ctx, 0, dev) }, "cuCtxCreate")?;
 
-        Ok(Gpu { cuda: Rc::new(cuda), ctx, name })
+        Ok(Gpu { cuda: Rc::new(cuda), ctx, dev, name })
     }
 
     pub fn alloc(&self, floats: usize) -> Result<Buffer, String> {
@@ -406,7 +433,94 @@ pub struct Function {
     f: CUfunction,
 }
 
+/// CUfunction_attribute values used by [`Function::num_regs`] and friends.
+const CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK: i32 = 0;
+const CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES: i32 = 1;
+const CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES: i32 = 3;
+const CU_FUNC_ATTRIBUTE_NUM_REGS: i32 = 4;
+
+/// CUdevice_attribute values used by [`Gpu::device_attr`].
+pub const CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT: i32 = 16;
+pub const CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_MULTIPROCESSOR: i32 = 39;
+pub const CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_MULTIPROCESSOR: i32 = 81;
+pub const CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_MULTIPROCESSOR: i32 = 82;
+
 impl Function {
+    /// Registers per thread allocated by ptxas for this kernel.
+    pub fn num_regs(&self) -> Result<i32, String> {
+        let mut v: i32 = 0;
+        self.cuda.check(
+            unsafe { (self.cuda.cuFuncGetAttribute)(&mut v, CU_FUNC_ATTRIBUTE_NUM_REGS, self.f) },
+            "cuFuncGetAttribute(num_regs)",
+        )?;
+        Ok(v)
+    }
+
+    /// Static shared memory the kernel uses, in bytes.
+    pub fn shared_bytes(&self) -> Result<i32, String> {
+        let mut v: i32 = 0;
+        self.cuda.check(
+            unsafe {
+                (self.cuda.cuFuncGetAttribute)(
+                    &mut v,
+                    CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES,
+                    self.f,
+                )
+            },
+            "cuFuncGetAttribute(shared)",
+        )?;
+        Ok(v)
+    }
+
+    /// Spill/local memory per thread, in bytes.
+    pub fn local_bytes(&self) -> Result<i32, String> {
+        let mut v: i32 = 0;
+        self.cuda.check(
+            unsafe {
+                (self.cuda.cuFuncGetAttribute)(
+                    &mut v,
+                    CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES,
+                    self.f,
+                )
+            },
+            "cuFuncGetAttribute(local)",
+        )?;
+        Ok(v)
+    }
+
+    /// Max threads per block the kernel allows.
+    pub fn max_threads(&self) -> Result<i32, String> {
+        let mut v: i32 = 0;
+        self.cuda.check(
+            unsafe {
+                (self.cuda.cuFuncGetAttribute)(
+                    &mut v,
+                    CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK,
+                    self.f,
+                )
+            },
+            "cuFuncGetAttribute(max_threads)",
+        )?;
+        Ok(v)
+    }
+
+    /// How many blocks of `block` threads can be resident per SM (driver occupancy model).
+    pub fn max_blocks_per_sm(&self, block: usize) -> Result<i32, String> {
+        let mut n: i32 = 0;
+        self.cuda.check(
+            unsafe {
+                (self.cuda.cuOccupancyMaxActiveBlocksPerMultiprocessor)(
+                    &mut n,
+                    self.f,
+                    block as i32,
+                    0,
+                )
+            },
+            "cuOccupancyMaxActiveBlocksPerMultiprocessor",
+        )?;
+        Ok(n)
+    }
+
     /// `params` are pointers to the kernel arguments, in declaration order.
     pub fn launch(
         &self,
