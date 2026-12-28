@@ -313,8 +313,10 @@ fn run() -> Result<(), String> {
 
         wc.clear(); // the weights changed last step
         let ts_f: Vec<f32> = ts.iter().map(|&t| t as f32).collect();
+        let t_fwd = Instant::now();
         let (pred, cache) =
             unet::forward_with_cache_ts(&gpu, &model, &xt, &ts_f, a.tc, &mut wc)?;
+        let ms_fwd = t_fwd.elapsed().as_secs_f64() * 1000.0;
         let n_el = pred.len() as f32;
         let loss: f32 =
             pred.iter().zip(&noise).map(|(p, q)| (p - q) * (p - q)).sum::<f32>() / n_el;
@@ -332,7 +334,9 @@ fn run() -> Result<(), String> {
         }
         let d_pred: Vec<f32> =
             pred.iter().zip(&noise).map(|(p, q)| 2.0 * (p - q) / n_el).collect();
+        let t_bwd = Instant::now();
         let grads = unet::backward(&gpu, &model, &cache, &d_pred, a.tc, &mut wc)?.flatten();
+        let ms_bwd = t_bwd.elapsed().as_secs_f64() * 1000.0;
 
         if !loss.is_finite() {
             let bad_pred = pred.iter().filter(|v| !v.is_finite()).count();
@@ -352,6 +356,7 @@ fn run() -> Result<(), String> {
         } else {
             a.lr
         };
+        let t_opt = Instant::now();
         for i in 0..n_tensors {
             let len = weights[i].len();
             if len == 0 {
@@ -374,6 +379,8 @@ fn run() -> Result<(), String> {
             )?;
             kernels::ema_update_raw(&gpu, ema_dev[i].ptr(), w_dev[i].ptr(), len, a.ema)?;
         }
+        let ms_opt = t_opt.elapsed().as_secs_f64() * 1000.0;
+        let t_sync = Instant::now();
         for i in 0..n_tensors {
             if weights[i].is_empty() {
                 continue;
@@ -381,6 +388,7 @@ fn run() -> Result<(), String> {
             weights[i] = w_dev[i].to_vec()?;
         }
         unet::set_weights(&mut model, &weights)?;
+        let ms_sync = t_sync.elapsed().as_secs_f64() * 1000.0;
 
         loss_acc += loss as f64;
         loss_n += 1;
@@ -390,7 +398,8 @@ fn run() -> Result<(), String> {
             let t_hi = *ts.iter().max().unwrap_or(&0);
             println!(
                 "step {step:>6}  loss {:8.4}  {ms:7.1} ms/step  t={t_lo}..{t_hi} (per image)  \
-                 by t: low {:7.3} | mid {:7.3} | high {:7.3}",
+                 by t: low {:7.3} | mid {:7.3} | high {:7.3}  \
+                 [fwd {ms_fwd:6.1} bwd {ms_bwd:6.1} opt {ms_opt:5.1} sync {ms_sync:5.1}]",
                 loss_acc / loss_n as f64,
                 t_bins[0] / t_bin_n[0].max(1) as f64,
                 t_bins[1] / t_bin_n[1].max(1) as f64,
