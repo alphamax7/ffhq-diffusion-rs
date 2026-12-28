@@ -1953,7 +1953,7 @@ pub fn weight_addrs(m: &Unet) -> Vec<usize> {
     p(&m.time_b2);
     p(&m.init_w);
     p(&m.init_b);
-    let mut push_res = |out: &mut Vec<usize>, rb: &ResBlockW| {
+    let push_res = |out: &mut Vec<usize>, rb: &ResBlockW| {
         out.push(rb.norm1_w.as_ptr() as usize);
         out.push(rb.norm1_b.as_ptr() as usize);
         out.push(rb.conv1_w.as_ptr() as usize);
@@ -1967,7 +1967,7 @@ pub fn weight_addrs(m: &Unet) -> Vec<usize> {
         out.push(rb.skip_w.as_ptr() as usize);
         out.push(rb.skip_b.as_ptr() as usize);
     };
-    let mut push_attn = |out: &mut Vec<usize>, aw: &AttnW| {
+    let push_attn = |out: &mut Vec<usize>, aw: &AttnW| {
         out.push(aw.norm_w.as_ptr() as usize);
         out.push(aw.norm_b.as_ptr() as usize);
         out.push(aw.qkv_w.as_ptr() as usize);
@@ -2066,12 +2066,18 @@ pub fn refresh_host_tensors(m: &mut Unet, tensors: &[Vec<f32>]) -> Result<(), St
         Ok(())
     }
     let fl = |flags: &[bool], k: usize| flags.get(k).copied().unwrap_or(false);
-    put(&mut m.time_w1, tensors, &mut i, fl(&flags, i))?;
-    put(&mut m.time_b1, tensors, &mut i, fl(&flags, i))?;
-    put(&mut m.time_w2, tensors, &mut i, fl(&flags, i))?;
-    put(&mut m.time_b2, tensors, &mut i, fl(&flags, i))?;
-    put(&mut m.init_w, tensors, &mut i, fl(&flags, i))?;
-    put(&mut m.init_b, tensors, &mut i, fl(&flags, i))?;
+    let f = fl(&flags, i);
+    put(&mut m.time_w1, tensors, &mut i, f)?;
+    let f = fl(&flags, i);
+    put(&mut m.time_b1, tensors, &mut i, f)?;
+    let f = fl(&flags, i);
+    put(&mut m.time_w2, tensors, &mut i, f)?;
+    let f = fl(&flags, i);
+    put(&mut m.time_b2, tensors, &mut i, f)?;
+    let f = fl(&flags, i);
+    put(&mut m.init_w, tensors, &mut i, f)?;
+    let f = fl(&flags, i);
+    put(&mut m.init_b, tensors, &mut i, f)?;
     fn put_res(rb: &mut ResBlockW, t: &[Vec<f32>], i: &mut usize, flags: &[bool]) -> Result<(), String> {
         let f0 = flags.get(*i).copied().unwrap_or(false);
         put(&mut rb.norm1_w, t, i, f0)?;
@@ -2140,10 +2146,14 @@ pub fn refresh_host_tensors(m: &mut Unet, tensors: &[Vec<f32>]) -> Result<(), St
             i += 2; // up conv weights are never read on the host
         }
     }
-    put(&mut m.final_norm_w, tensors, &mut i, fl(&flags, i))?;
-    put(&mut m.final_norm_b, tensors, &mut i, fl(&flags, i))?;
-    put(&mut m.final_w, tensors, &mut i, fl(&flags, i))?;
-    put(&mut m.final_b, tensors, &mut i, fl(&flags, i))?;
+    let f = fl(&flags, i);
+    put(&mut m.final_norm_w, tensors, &mut i, f)?;
+    let f = fl(&flags, i);
+    put(&mut m.final_norm_b, tensors, &mut i, f)?;
+    let f = fl(&flags, i);
+    put(&mut m.final_w, tensors, &mut i, f)?;
+    let f = fl(&flags, i);
+    put(&mut m.final_b, tensors, &mut i, f)?;
     Ok(())
 }
 
