@@ -78,6 +78,8 @@ fn parse_args() -> Result<Args, String> {
                 | "--no-tc"
                 | "--f16"
                 | "--no-f16"
+                | "--db"
+                | "--no-db"
                 | "--wino"
                 | "--wino2"
                 | "--no-wino"

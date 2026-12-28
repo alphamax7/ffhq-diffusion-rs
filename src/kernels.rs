@@ -19667,7 +19667,7 @@ pub fn conv3_nhwc_fwd_wino_fused_raw(
 
 // ---------------------------------------------------------------- f16 conv (m16n8k16)
 
-pub const CONV3_NHWC_FWD_F16_PTX: &str = r#".version 8.0
+pub const CONV3_NHWC_FWD_F16_PTX: &str = r#".version 8.1
 .target sm_86
 .address_size 64
 
@@ -20449,7 +20449,7 @@ epi_end:
 }
 "#;
 
-pub const CONV3_NHWC_DX_F16_PTX: &str = r#".version 8.0
+pub const CONV3_NHWC_DX_F16_PTX: &str = r#".version 8.1
 .target sm_86
 .address_size 64
 
@@ -21197,7 +21197,7 @@ epi_end:
 }
 "#;
 
-pub const CONV3_NHWC_DW_F16_PTX: &str = r#".version 8.0
+pub const CONV3_NHWC_DW_F16_PTX: &str = r#".version 8.1
 .target sm_86
 .address_size 64
 
