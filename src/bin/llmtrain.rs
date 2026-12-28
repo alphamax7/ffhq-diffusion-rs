@@ -5,7 +5,9 @@
 //! checkpoint to `<out>/last.bin`.
 
 use ffhq_diffusion_rs::gpu::Gpu;
-use ffhq_diffusion_rs::llm_model::{adamw_step, backward, forward, LlmConfig, LlmWeights};
+use ffhq_diffusion_rs::llm_model::{
+    adamw_step, backward, forward, generate, load_ckpt, save_ckpt, LlmConfig, LlmWeights,
+};
 use ffhq_diffusion_rs::print_version;
 use std::fs;
 use std::io::Write;
@@ -23,6 +25,9 @@ struct Args {
     save_every: usize,
     seed: u64,
     resume: bool,
+    warmup: usize,
+    val_every: usize,
+    sample_every: usize,
     layers: usize,
     d_model: usize,
     heads: usize,
@@ -42,6 +47,9 @@ fn default_args() -> Args {
         save_every: 200,
         seed: 1,
         resume: false,
+        warmup: 100,
+        val_every: 100,
+        sample_every: 0,
         layers: 4,
         d_model: 192,
         heads: 6,
@@ -80,6 +88,9 @@ fn parse_args() -> Result<Args, String> {
             "--d-ff" => a.d_ff = num(&val, "--d-ff")?,
             "--log-every" => a.log_every = num(&val, "--log-every")?,
             "--save-every" => a.save_every = num(&val, "--save-every")?,
+            "--warmup" => a.warmup = num(&val, "--warmup")?,
+            "--val-every" => a.val_every = num(&val, "--val-every")?,
+            "--sample-every" => a.sample_every = num(&val, "--sample-every")?,
             "--seed" => a.seed = val.parse::<u64>().map_err(|_| "bad --seed".to_string())?,
             "--lr" => a.lr = val.parse::<f32>().map_err(|_| "bad --lr".to_string())?,
             "--wd" => a.wd = val.parse::<f32>().map_err(|_| "bad --wd".to_string())?,
@@ -88,7 +99,8 @@ fn parse_args() -> Result<Args, String> {
                 println!(
                     "llmtrain --data data/text.bin --out runs/llm [--steps N] [--batch N]\n\
                      \x20     [--seq N] [--lr F] [--wd F] [--layers N] [--d-model N] [--heads N]\n\
-                     \x20     [--d-ff N] [--log-every N] [--save-every N] [--seed N] [--resume]"
+                     \x20     [--d-ff N] [--log-every N] [--save-every N] [--seed N] [--resume]\n\
+                     \x20     [--warmup N] [--val-every N] [--sample-every N]"
                 );
                 std::process::exit(0);
             }
@@ -97,35 +109,6 @@ fn parse_args() -> Result<Args, String> {
         i += 1;
     }
     Ok(a)
-}
-
-fn save_ckpt(path: &str, step: usize, flat: &[f32]) -> Result<(), String> {
-    let mut buf = Vec::with_capacity(16 + flat.len() * 4);
-    buf.extend_from_slice(b"LLMCKPT1");
-    buf.extend_from_slice(&(step as u32).to_le_bytes());
-    buf.extend_from_slice(&(flat.len() as u32).to_le_bytes());
-    for v in flat {
-        buf.extend_from_slice(&v.to_le_bytes());
-    }
-    fs::write(path, &buf).map_err(|e| format!("save {path}: {e}"))
-}
-
-fn load_ckpt(path: &str) -> Result<(usize, Vec<f32>), String> {
-    let buf = fs::read(path).map_err(|e| format!("load {path}: {e}"))?;
-    if buf.len() < 16 || &buf[0..8] != b"LLMCKPT1" {
-        return Err("bad checkpoint magic".to_string());
-    }
-    let step = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]) as usize;
-    let n = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]) as usize;
-    if buf.len() < 16 + n * 4 {
-        return Err("checkpoint truncated".to_string());
-    }
-    let mut flat = Vec::with_capacity(n);
-    for i in 0..n {
-        let b = &buf[16 + i * 4..20 + i * 4];
-        flat.push(f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-    }
-    Ok((step, flat))
 }
 
 struct Rng(u64);
@@ -201,18 +184,47 @@ fn run() -> Result<(), String> {
     let mut start_step = 0usize;
     let ckpt = format!("{}/last.bin", a.out);
     if a.resume {
-        if let Ok((s, f)) = load_ckpt(&ckpt) {
-            if f.len() == flat.len() {
-                flat = f;
-                start_step = s;
-                println!("resumed from {ckpt} at step {start_step}");
-            } else {
-                println!("checkpoint size mismatch, starting fresh");
+        match load_ckpt(&ckpt) {
+            Ok((c2, st, f)) => {
+                if f.len() == flat.len()
+                    && c2.d_model == cfg.d_model
+                    && c2.n_layers == cfg.n_layers
+                {
+                    flat = f;
+                    start_step = st;
+                    println!("resumed from {ckpt} at step {start_step}");
+                } else {
+                    println!("checkpoint config/size mismatch, starting fresh");
+                }
             }
+            Err(e) => println!("no usable checkpoint ({e}), starting fresh"),
         }
     }
     w = LlmWeights::from_flat(&cfg, &flat);
     fs::create_dir_all(&a.out).map_err(|e| format!("mkdir {}: {e}", a.out))?;
+
+    // hold out the last 2% (at least 64 KB) of the corpus for validation
+    let val_bytes = ((data.len() / 50).max(64 * 1024)).min(data.len() / 4);
+    let train_len = data.len() - val_bytes;
+    let val_start = train_len;
+    println!(
+        "split: train {} bytes, val {} bytes ({}..{})",
+        train_len,
+        val_bytes,
+        val_start,
+        data.len()
+    );
+
+    let lr_at = |step: usize| -> f32 {
+        let warm = a.warmup.max(1);
+        if step < warm {
+            a.lr * (step as f32 + 1.0) / warm as f32
+        } else {
+            let total = (a.steps.saturating_sub(warm)).max(1);
+            let prog = ((step - warm) as f32 / total as f32).min(1.0);
+            a.lr * (0.05 + 0.95 * 0.5 * (1.0 + (std::f32::consts::PI * prog).cos()))
+        }
+    };
 
     let mut rng = Rng(a.seed.wrapping_add(0x9e3779b97f4a7c15));
     let t0 = Instant::now();
@@ -226,7 +238,7 @@ fn run() -> Result<(), String> {
         }
         let mut loss_sum = 0f32;
         for _ in 0..a.batch {
-            let pos = rng.below(data.len() - a.seq - 1);
+            let pos = rng.below(train_len - a.seq - 1);
             let tokens: Vec<u32> = data[pos..pos + a.seq].iter().map(|&b| b as u32).collect();
             let targets: Vec<u32> = data[pos + 1..pos + 1 + a.seq]
                 .iter()
@@ -243,8 +255,17 @@ fn run() -> Result<(), String> {
         for g in acc.iter_mut() {
             *g *= scale;
         }
+        // global gradient-norm clip at 1.0
+        let norm = acc.iter().map(|g| g * g).sum::<f32>().sqrt();
+        if norm > 1.0 {
+            let k = 1.0 / norm;
+            for g in acc.iter_mut() {
+                *g *= k;
+            }
+        }
+        let lr = lr_at(step);
         adamw_step(
-            &mut flat, &acc, &mut m, &mut v, step + 1, a.lr, 0.9, 0.999, 1e-8, a.wd,
+            &mut flat, &acc, &mut m, &mut v, step + 1, lr, 0.9, 0.999, 1e-8, a.wd,
         );
         w = LlmWeights::from_flat(&cfg, &flat);
 
@@ -254,16 +275,37 @@ fn run() -> Result<(), String> {
         if step % a.log_every == 0 || step + 1 == a.steps {
             let el = t0.elapsed().as_secs_f64();
             println!(
-                "step {step:6}  loss {loss:8.4}  avg {:.4}  lr {:.2e}  {:.1} ms/step",
+                "step {step:6}  loss {loss:8.4}  avg {:.4}  lr {:.2e}  |g| {norm:.2}  {:.1} ms/step",
                 run_loss / run_n as f32,
-                a.lr,
+                lr,
                 el * 1000.0 / (step + 1 - start_step) as f64
             );
             run_loss = 0.0;
             run_n = 0;
         }
+        if a.val_every > 0 && (step % a.val_every == 0 || step + 1 == a.steps) {
+            let vpos = val_start + (step * 131) % (val_bytes.saturating_sub(a.seq + 1)).max(1);
+            let vpos = vpos.min(data.len() - a.seq - 1);
+            let vt: Vec<u32> = data[vpos..vpos + a.seq].iter().map(|&b| b as u32).collect();
+            let vtar: Vec<u32> = data[vpos + 1..vpos + 1 + a.seq]
+                .iter()
+                .map(|&b| b as u32)
+                .collect();
+            let o = forward(&gpu, &cfg, &w, &vt, &vtar);
+            println!(
+                "        val loss {:.4}  (ppl {:.1})",
+                o.loss,
+                o.loss.exp()
+            );
+        }
+        if a.sample_every > 0 && step % a.sample_every == 0 {
+            let prompt: Vec<u32> = b"Once upon a time".iter().map(|&b| b as u32).collect();
+            let out = generate(&gpu, &cfg, &w, &prompt, 60, 0.8, 40, step as u64);
+            let text: Vec<u8> = out.iter().map(|&t| t as u8).collect();
+            println!("        sample: {}", String::from_utf8_lossy(&text).replace('\n', " "));
+        }
         if (step + 1) % a.save_every == 0 || step + 1 == a.steps {
-            save_ckpt(&ckpt, step + 1, &flat)?;
+            save_ckpt(&ckpt, &cfg, step + 1, &flat)?;
             let mut f = fs::File::create(format!("{}/last.txt", a.out))
                 .map_err(|e| format!("write step file: {e}"))?;
             writeln!(f, "{}", step + 1).ok();

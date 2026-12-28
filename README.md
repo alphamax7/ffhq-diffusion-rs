@@ -34,7 +34,7 @@ Full usage guide (binaries, flags, library API, examples): [`USAGE.md`](USAGE.md
 | `tools/export_bin.py` | packs an image folder into the flat binary the trainer reads |
 | `src/llm.rs` | LLM ops on the same driver layer: RMSNorm, RoPE, SwiGLU, row softmax, fused cross-entropy, causal mask, softmax bwd, embedding gather/scatter (`tests/llm.rs`) |
 | `src/llm_model.rs` | tiny decoder-only LLM (RMSNorm + RoPE + causal attention + SwiGLU, tied embeddings), forward/backward/AdamW (`tests/llm_model.rs`) |
-| `src/bin/llmtrain.rs`, `tools/fetch_text.py` | LLM trainer and the ~200 MB text downloader |
+| `src/bin/llmtrain.rs`, `src/bin/llmsample.rs`, `tools/fetch_text.py` | LLM trainer (warmup+cosine LR, grad clip, validation, config-in-checkpoint), KV-cached sampler, and the ~200 MB text downloader |
 | `FINDINGS.md` | the confirmed findings: parity anchors, layout/weight conventions, PTX rules, bugs and their causes, bench numbers |
 | `USAGE.md` | how to use the crate: the two binaries and every flag, the data format, the library API, a training and a sampling loop, troubleshooting |
 

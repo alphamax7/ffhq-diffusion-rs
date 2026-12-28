@@ -509,3 +509,191 @@ pub fn adamw_step(
         params[i] -= lr * (mh / (vh.sqrt() + eps) + wd * params[i]);
     }
 }
+
+// ---------------------------------------------------------------- checkpoints
+
+/// Save config + step + flat weights. Layout: `LLMCKPT2`, 6 config u32, step u32,
+/// tensor length u32, then f32 LE values.
+pub fn save_ckpt(path: &str, cfg: &LlmConfig, step: usize, flat: &[f32]) -> Result<(), String> {
+    let mut buf = Vec::with_capacity(48 + flat.len() * 4);
+    buf.extend_from_slice(b"LLMCKPT2");
+    for v in [
+        cfg.vocab,
+        cfg.d_model,
+        cfg.n_layers,
+        cfg.n_heads,
+        cfg.d_ff,
+        cfg.seq,
+    ] {
+        buf.extend_from_slice(&(v as u32).to_le_bytes());
+    }
+    buf.extend_from_slice(&(step as u32).to_le_bytes());
+    buf.extend_from_slice(&(flat.len() as u32).to_le_bytes());
+    for v in flat {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    std::fs::write(path, &buf).map_err(|e| format!("save {path}: {e}"))
+}
+
+/// Load a checkpoint written by [`save_ckpt`]; returns (config, step, flat weights).
+pub fn load_ckpt(path: &str) -> Result<(LlmConfig, usize, Vec<f32>), String> {
+    let buf = std::fs::read(path).map_err(|e| format!("load {path}: {e}"))?;
+    if buf.len() < 44 || &buf[0..8] != b"LLMCKPT2" {
+        return Err("bad checkpoint magic (expected LLMCKPT2)".to_string());
+    }
+    let u = |i: usize| -> u32 {
+        u32::from_le_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]])
+    };
+    let cfg = LlmConfig {
+        vocab: u(8) as usize,
+        d_model: u(12) as usize,
+        n_layers: u(16) as usize,
+        n_heads: u(20) as usize,
+        d_ff: u(24) as usize,
+        seq: u(28) as usize,
+    };
+    let step = u(32) as usize;
+    let n = u(36) as usize;
+    if buf.len() < 40 + n * 4 {
+        return Err("checkpoint truncated".to_string());
+    }
+    let mut flat = Vec::with_capacity(n);
+    for i in 0..n {
+        let b = &buf[40 + i * 4..44 + i * 4];
+        flat.push(f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    }
+    Ok((cfg, step, flat))
+}
+
+// ---------------------------------------------------------------- generation
+
+/// One step of incremental decoding: run the token at `pos` through the layers, using and
+/// extending the per-layer KV cache (each cache is a flat `[pos, d]` buffer).
+fn decode_step(
+    gpu: &Gpu,
+    cfg: &LlmConfig,
+    w: &LlmWeights,
+    token: u32,
+    pos: usize,
+    k_cache: &mut [Vec<f32>],
+    v_cache: &mut [Vec<f32>],
+) -> Vec<f32> {
+    let d = cfg.d_model;
+    let h = cfg.n_heads;
+    let hd = cfg.head_dim();
+    let f = cfg.d_ff;
+    let scale = 1.0 / (hd as f32).sqrt();
+
+    let mut x = llm::embed_gather(gpu, &w.embed, &[token], 1, d).expect("embed_gather");
+    let positions = vec![pos; h];
+    let (cos, sin) = llm::rope_tables(&positions, hd, 10000.0);
+
+    for (li, lw) in w.layers.iter().enumerate() {
+        let (h1, _r) = llm::rmsnorm_fwd(gpu, &x, &lw.attn_norm, 1, d, 1e-5).expect("rmsnorm");
+        let q = lin_fwd(gpu, &h1, &lw.wq, 1, d, d);
+        let k = lin_fwd(gpu, &h1, &lw.wk, 1, d, d);
+        let v = lin_fwd(gpu, &h1, &lw.wv, 1, d, d);
+        let qr = llm::rope_fwd(gpu, &q, &cos, &sin, h, hd).expect("rope q");
+        let kr = llm::rope_fwd(gpu, &k, &cos, &sin, h, hd).expect("rope k");
+
+        k_cache[li].extend_from_slice(&kr);
+        v_cache[li].extend_from_slice(&v);
+        let t = pos + 1;
+
+        let mut attn_out = vec![0f32; d];
+        for hh in 0..h {
+            let qh: Vec<f32> = qr[hh * hd..(hh + 1) * hd].to_vec();
+            let kh = head_slice(&k_cache[li], t, hh, h, hd);
+            let vh = head_slice(&v_cache[li], t, hh, h, hd);
+            let kt = transpose(&kh, t, hd);
+            let mut s = gemm_tc(gpu, &qh, &kt, 1, t, hd).expect("scores");
+            for v in s.iter_mut() {
+                *v *= scale;
+            }
+            let p = llm::softmax_rows(gpu, &s, 1, t).expect("softmax");
+            let oh = gemm_tc(gpu, &p, &vh, 1, hd, t).expect("attn out");
+            attn_out[hh * hd..(hh + 1) * hd].copy_from_slice(&oh);
+        }
+        let proj = lin_fwd(gpu, &attn_out, &lw.wo, 1, d, d);
+        let x_mid = add_into_mut(&x, &proj);
+
+        let (h2, _r2) = llm::rmsnorm_fwd(gpu, &x_mid, &lw.mlp_norm, 1, d, 1e-5).expect("rmsnorm");
+        let gate = lin_fwd(gpu, &h2, &lw.wgate, 1, d, f);
+        let up = lin_fwd(gpu, &h2, &lw.wup, 1, d, f);
+        let m = llm::swiglu_fwd(gpu, &gate, &up).expect("swiglu");
+        let down = lin_fwd(gpu, &m, &lw.wdown, 1, f, d);
+        x = add_into_mut(&x_mid, &down);
+    }
+
+    let (hf, _rf) = llm::rmsnorm_fwd(gpu, &x, &w.norm_f, 1, d, 1e-5).expect("rmsnorm f");
+    let wt = transpose(&w.embed, cfg.vocab, d);
+    gemm_tc(gpu, &hf, &wt, 1, cfg.vocab, d).expect("lm head")
+}
+
+fn sample_token(logits: &[f32], temperature: f32, top_k: usize, rng: &mut u64) -> u32 {
+    let mut order: Vec<usize> = (0..logits.len()).collect();
+    let temp = if temperature > 0.0 { temperature } else { 1e-6 };
+    let scaled: Vec<f32> = logits.iter().map(|v| v / temp).collect();
+    order.sort_by(|&a, &b| scaled[b].partial_cmp(&scaled[a]).unwrap());
+    let k = if top_k == 0 || top_k >= logits.len() {
+        logits.len()
+    } else {
+        top_k
+    };
+    let top = &order[..k];
+    let mx = scaled[top[0]];
+    let mut sum = 0f32;
+    let probs: Vec<f32> = top
+        .iter()
+        .map(|&i| {
+            let e = (scaled[i] - mx).exp();
+            sum += e;
+            e
+        })
+        .collect();
+    *rng = rng
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    let u = ((*rng >> 11) as f32) / ((1u64 << 53) as f32);
+    let mut acc = 0f32;
+    for (idx, p) in probs.iter().enumerate() {
+        acc += p / sum;
+        if u <= acc {
+            return top[idx] as u32;
+        }
+    }
+    top[top.len() - 1] as u32
+}
+
+/// Generate `max_new` tokens after `prompt` with a KV cache (greedy when
+/// `temperature == 0`, otherwise top-k sampling).
+pub fn generate(
+    gpu: &Gpu,
+    cfg: &LlmConfig,
+    w: &LlmWeights,
+    prompt: &[u32],
+    max_new: usize,
+    temperature: f32,
+    top_k: usize,
+    seed: u64,
+) -> Vec<u32> {
+    let mut k_cache: Vec<Vec<f32>> = vec![Vec::new(); cfg.n_layers];
+    let mut v_cache: Vec<Vec<f32>> = vec![Vec::new(); cfg.n_layers];
+    let mut out: Vec<u32> = prompt.to_vec();
+    let mut rng = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+
+    // prefill: feed the prompt one token at a time (the cache makes it incremental)
+    let mut logits = Vec::new();
+    for (pos, &tok) in prompt.iter().enumerate() {
+        logits = decode_step(gpu, cfg, w, tok, pos, &mut k_cache, &mut v_cache);
+    }
+    let mut next = sample_token(&logits, temperature, top_k, &mut rng);
+    out.push(next);
+    for i in 1..max_new {
+        let pos = prompt.len() + i - 1;
+        logits = decode_step(gpu, cfg, w, next, pos, &mut k_cache, &mut v_cache);
+        next = sample_token(&logits, temperature, top_k, &mut rng);
+        out.push(next);
+    }
+    out
+}

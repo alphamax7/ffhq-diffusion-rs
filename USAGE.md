@@ -479,6 +479,26 @@ cargo run --release --bin llmtrain -- --data data/text.bin --out runs/llm \
 # smaller model: --layers 2 --d-model 96 --heads 4 --d-ff 256
 ```
 
+Sampling (KV-cached, greedy at `--temp 0`):
+
+```bash
+cargo run --release --bin llmsample -- --ckpt runs/llm/last.bin \
+    --prompt "Once upon a time" --tokens 200 --temp 0.8 --top-k 40
+```
+
+Training details:
+
+| flag | default | what it does |
+| --- | --- | --- |
+| `--warmup N` | 100 | linear LR warmup, then cosine decay to 5% of the base LR |
+| `--val-every N` | 100 | held-out loss (last 2% of the corpus) and perplexity |
+| `--sample-every N` | 0 (off) | print a 60-token sample from a fixed prompt during training |
+| `--save-every N` | 200 | checkpoint to `<out>/last.bin` |
+
+Gradients are clipped to global norm 1.0 before the AdamW step. The checkpoint stores the
+model config (`LLMCKPT2`: vocab, d_model, layers, heads, d_ff, seq, step) so `llmsample`
+can rebuild the model without extra flags.
+
 `tests/llm_model.rs` runs a tiny config forward/backward and 25 AdamW steps on a fixed
 batch, asserting the loss goes down.
 
@@ -494,7 +514,8 @@ batch, asserting the loss goes down.
 | `src/ckpt.rs` | checkpoint format |
 | `src/llm.rs` | LLM ops: RMSNorm, RoPE, SwiGLU, softmax rows, fused cross-entropy, causal mask, softmax bwd, embedding gather/scatter |
 | `src/llm_model.rs` | tiny decoder-only LLM: config, weights, forward, backward, AdamW |
-| `src/bin/llmtrain.rs` | LLM trainer (byte-level tokens, checkpoints) |
+| `src/bin/llmtrain.rs` | LLM trainer (byte-level tokens, warmup+cosine LR, grad clip, validation, checkpoints) |
+| `src/bin/llmsample.rs` | KV-cached text generation from a checkpoint |
 | `tools/fetch_text.py` | downloads ~200 MB of text (TinyStories) into `data/text.bin` |
 | `src/bin/train.rs` | the trainer |
 | `src/bin/sample.rs` | DDIM sampling from a checkpoint |
