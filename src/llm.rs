@@ -1099,3 +1099,347 @@ pub fn rope_tables(positions: &[usize], d: usize, base: f32) -> (Vec<f32>, Vec<f
     }
     (cos, sin)
 }
+
+
+pub const CAUSAL_MASK_PTX: &str = r#"
+.visible .entry causal_mask(
+    .param .u64 s,
+    .param .u32 rows,
+    .param .u32 n
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<12>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<4>;
+
+    ld.param.u64 %rd1, [s];
+    ld.param.u32 %r1, [rows];
+    ld.param.u32 %r2, [n];
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    mad.lo.u32 %r6, %r3, %r4, %r5;
+    mul.lo.u32 %r7, %r1, %r2;
+    setp.ge.u32 %p1, %r6, %r7;
+    @%p1 bra cm_end;
+
+    rem.u32 %r8, %r6, %r2;              // col
+    div.u32 %r9, %r6, %r2;              // row
+    rem.u32 %r10, %r9, %r2;             // position in the sequence
+    setp.le.u32 %p1, %r8, %r10;
+    @%p1 bra cm_end;
+    mul.wide.u32 %rd2, %r6, 4;
+    add.u64 %rd3, %rd1, %rd2;
+    mov.f32 %f1, 0fFF800000;
+    st.global.f32 [%rd3], %f1;
+cm_end:
+    ret;
+}
+"#;
+pub const SOFTMAX_BWD_PTX: &str = r#"
+.visible .entry softmax_bwd(
+    .param .u64 p,
+    .param .u64 dp,
+    .param .u64 ds,
+    .param .u32 rows,
+    .param .u32 d
+)
+.maxntid 256
+{
+    .shared .align 4 .f32 red[256];
+    .reg .pred %p<4>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<14>;
+    .reg .f32 %f<10>;
+
+    ld.param.u64 %rd1, [p];
+    ld.param.u64 %rd2, [dp];
+    ld.param.u64 %rd3, [ds];
+    ld.param.u32 %r1, [rows];
+    ld.param.u32 %r2, [d];
+
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %tid.x;
+    mov.u32 %r5, %ntid.x;
+    setp.ge.u32 %p1, %r3, %r1;
+    @%p1 bra sb_end;
+
+    mul.lo.u32 %r6, %r3, %r2;
+
+    mov.f32 %f1, 0f00000000;            // dot = sum(p * dp)
+    mov.u32 %r7, %r4;
+sb_dot:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra sb_dot_done;
+    add.u32 %r8, %r6, %r7;
+    mul.wide.u32 %rd4, %r8, 4;
+    add.u64 %rd5, %rd1, %rd4;
+    ld.global.f32 %f2, [%rd5];
+    add.u64 %rd5, %rd2, %rd4;
+    ld.global.f32 %f3, [%rd5];
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+    add.u32 %r7, %r7, %r5;
+    bra sb_dot;
+sb_dot_done:
+    shl.b32 %r9, %r4, 2;
+    mov.u64 %rd6, red;
+    cvt.u64.u32 %rd7, %r9;
+    add.u64 %rd8, %rd6, %rd7;
+    st.shared.f32 [%rd8], %f1;
+    bar.sync 0;
+
+    setp.ne.u32 %p3, %r4, 0;
+    @%p3 bra sb_bcast;
+    mov.f32 %f4, 0f00000000;
+    mov.u32 %r10, 0;
+sb_red:
+    setp.ge.u32 %p3, %r10, 256;
+    @%p3 bra sb_red_done;
+    shl.b32 %r11, %r10, 2;
+    mov.u64 %rd6, red;
+    cvt.u64.u32 %rd7, %r11;
+    add.u64 %rd8, %rd6, %rd7;
+    ld.shared.f32 %f5, [%rd8];
+    add.f32 %f4, %f4, %f5;
+    add.u32 %r10, %r10, 1;
+    bra sb_red;
+sb_red_done:
+    st.shared.f32 [%rd6], %f4;
+sb_bcast:
+    bar.sync 0;
+    mov.u64 %rd6, red;
+    ld.shared.f32 %f4, [%rd6];
+
+    mov.u32 %r7, %r4;
+sb_apply:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra sb_end;
+    add.u32 %r8, %r6, %r7;
+    mul.wide.u32 %rd4, %r8, 4;
+    add.u64 %rd5, %rd1, %rd4;
+    ld.global.f32 %f2, [%rd5];          // p
+    add.u64 %rd5, %rd2, %rd4;
+    ld.global.f32 %f3, [%rd5];          // dp
+    sub.f32 %f6, %f3, %f4;
+    mul.f32 %f6, %f2, %f6;              // p * (dp - dot)
+    add.u64 %rd5, %rd3, %rd4;
+    st.global.f32 [%rd5], %f6;
+    add.u32 %r7, %r7, %r5;
+    bra sb_apply;
+sb_end:
+    ret;
+}
+"#;
+pub const EMBED_GATHER_PTX: &str = r#"
+.visible .entry embed_gather(
+    .param .u64 table,
+    .param .u64 tokens,
+    .param .u64 out,
+    .param .u32 n,
+    .param .u32 d
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<12>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<2>;
+
+    ld.param.u64 %rd1, [table];
+    ld.param.u64 %rd2, [tokens];
+    ld.param.u64 %rd3, [out];
+    ld.param.u32 %r1, [n];
+    ld.param.u32 %r2, [d];
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    mad.lo.u32 %r6, %r3, %r4, %r5;
+    mul.lo.u32 %r7, %r1, %r2;
+    setp.ge.u32 %p1, %r6, %r7;
+    @%p1 bra eg_end;
+
+    div.u32 %r8, %r6, %r2;              // token index
+    mul.wide.u32 %rd4, %r8, 4;
+    add.u64 %rd5, %rd2, %rd4;
+    ld.global.u32 %r9, [%rd5];          // token id
+    mad.lo.u32 %r10, %r9, %r2, 0;
+    rem.u32 %r11, %r6, %r2;
+    add.u32 %r10, %r10, %r11;
+    mul.wide.u32 %rd4, %r10, 4;
+    add.u64 %rd5, %rd1, %rd4;
+    ld.global.f32 %f1, [%rd5];
+    mul.wide.u32 %rd4, %r6, 4;
+    add.u64 %rd5, %rd3, %rd4;
+    st.global.f32 [%rd5], %f1;
+eg_end:
+    ret;
+}
+"#;
+pub const EMBED_SCATTER_PTX: &str = r#"
+.visible .entry embed_scatter_add(
+    .param .u64 table,
+    .param .u64 tokens,
+    .param .u64 dout,
+    .param .u32 n,
+    .param .u32 d
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<12>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<3>;
+
+    ld.param.u64 %rd1, [table];
+    ld.param.u64 %rd2, [tokens];
+    ld.param.u64 %rd3, [dout];
+    ld.param.u32 %r1, [n];
+    ld.param.u32 %r2, [d];
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    mad.lo.u32 %r6, %r3, %r4, %r5;
+    mul.lo.u32 %r7, %r1, %r2;
+    setp.ge.u32 %p1, %r6, %r7;
+    @%p1 bra es_end;
+
+    div.u32 %r8, %r6, %r2;
+    mul.wide.u32 %rd4, %r8, 4;
+    add.u64 %rd5, %rd2, %rd4;
+    ld.global.u32 %r9, [%rd5];
+    mad.lo.u32 %r10, %r9, %r2, 0;
+    rem.u32 %r11, %r6, %r2;
+    add.u32 %r10, %r10, %r11;
+    mul.wide.u32 %rd4, %r6, 4;
+    add.u64 %rd5, %rd3, %rd4;
+    ld.global.f32 %f1, [%rd5];
+    mul.wide.u32 %rd4, %r10, 4;
+    add.u64 %rd5, %rd1, %rd4;
+    atom.global.add.f32 %f2, [%rd5], %f1;
+es_end:
+    ret;
+}
+"#;
+
+/// Zero out (set to -inf) the strictly upper triangle of every [n, n] score block.
+/// `scores` is [rows, n] with rows = batch * heads * n.
+pub fn causal_mask(gpu: &Gpu, scores: &[f32], rows: usize, n: usize) -> Result<Vec<f32>, String> {
+    if scores.len() != rows * n {
+        return Err("causal_mask: bad shapes".to_string());
+    }
+    let bs = Buffer::from_slice(gpu, scores)?;
+    let module = gpu.module(CAUSAL_MASK_PTX)?;
+    let func = module.function("causal_mask")?;
+    let mut ps = bs.ptr();
+    let mut prows: u32 = rows as u32;
+    let mut pn: u32 = n as u32;
+    let mut params: [*mut c_void; 3] = [
+        &mut ps as *mut CUdeviceptr as *mut c_void,
+        &mut prows as *mut u32 as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+    ];
+    launch_1d_llm(&func, rows * n, &mut params)?;
+    bs.to_vec()
+}
+
+/// Row-wise softmax backward: ds = p * (dp - sum(p * dp)).
+pub fn softmax_bwd(
+    gpu: &Gpu,
+    p: &[f32],
+    dp: &[f32],
+    rows: usize,
+    d: usize,
+) -> Result<Vec<f32>, String> {
+    if p.len() != rows * d || dp.len() != p.len() {
+        return Err("softmax_bwd: bad shapes".to_string());
+    }
+    let bp = Buffer::from_slice(gpu, p)?;
+    let bdp = Buffer::from_slice(gpu, dp)?;
+    let bds = Buffer::zeros(gpu, rows * d)?;
+    let module = gpu.module(SOFTMAX_BWD_PTX)?;
+    let func = module.function("softmax_bwd")?;
+    let mut pp = bp.ptr();
+    let mut pdp = bdp.ptr();
+    let mut pds = bds.ptr();
+    let mut prows: u32 = rows as u32;
+    let mut pd: u32 = d as u32;
+    let mut params: [*mut c_void; 5] = [
+        &mut pp as *mut CUdeviceptr as *mut c_void,
+        &mut pdp as *mut CUdeviceptr as *mut c_void,
+        &mut pds as *mut CUdeviceptr as *mut c_void,
+        &mut prows as *mut u32 as *mut c_void,
+        &mut pd as *mut u32 as *mut c_void,
+    ];
+    launch_rows(&func, rows, &mut params)?;
+    bds.to_vec()
+}
+
+/// Embedding lookup: out[t] = table[tokens[t]].
+pub fn embed_gather(
+    gpu: &Gpu,
+    table: &[f32],
+    tokens: &[u32],
+    n: usize,
+    d: usize,
+) -> Result<Vec<f32>, String> {
+    if table.len() % d != 0 || tokens.len() != n {
+        return Err("embed_gather: bad shapes".to_string());
+    }
+    let btab = Buffer::from_slice(gpu, table)?;
+    let tbits: Vec<f32> = tokens.iter().map(|&t| f32::from_bits(t)).collect();
+    let btok = Buffer::from_slice(gpu, &tbits)?;
+    let bout = Buffer::zeros(gpu, n * d)?;
+    let module = gpu.module(EMBED_GATHER_PTX)?;
+    let func = module.function("embed_gather")?;
+    let mut ptab = btab.ptr();
+    let mut ptok = btok.ptr();
+    let mut pout = bout.ptr();
+    let mut pn: u32 = n as u32;
+    let mut pd: u32 = d as u32;
+    let mut params: [*mut c_void; 5] = [
+        &mut ptab as *mut CUdeviceptr as *mut c_void,
+        &mut ptok as *mut CUdeviceptr as *mut c_void,
+        &mut pout as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pd as *mut u32 as *mut c_void,
+    ];
+    launch_1d_llm(&func, n * d, &mut params)?;
+    bout.to_vec()
+}
+
+/// Embedding backward: table[tokens[t]] += dout[t].
+pub fn embed_scatter_add(
+    gpu: &Gpu,
+    dtable: &mut [f32],
+    tokens: &[u32],
+    dout: &[f32],
+    n: usize,
+    d: usize,
+) -> Result<(), String> {
+    if dtable.len() % d != 0 || tokens.len() != n || dout.len() != n * d {
+        return Err("embed_scatter_add: bad shapes".to_string());
+    }
+    let btab = Buffer::from_slice(gpu, dtable)?;
+    let tbits: Vec<f32> = tokens.iter().map(|&t| f32::from_bits(t)).collect();
+    let btok = Buffer::from_slice(gpu, &tbits)?;
+    let bd = Buffer::from_slice(gpu, dout)?;
+    let module = gpu.module(EMBED_SCATTER_PTX)?;
+    let func = module.function("embed_scatter_add")?;
+    let mut ptab = btab.ptr();
+    let mut ptok = btok.ptr();
+    let mut pd = bd.ptr();
+    let mut pn: u32 = n as u32;
+    let mut pdd: u32 = d as u32;
+    let mut params: [*mut c_void; 5] = [
+        &mut ptab as *mut CUdeviceptr as *mut c_void,
+        &mut ptok as *mut CUdeviceptr as *mut c_void,
+        &mut pd as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pdd as *mut u32 as *mut c_void,
+    ];
+    launch_1d_llm(&func, n * d, &mut params)?;
+    dtable.copy_from_slice(&btab.to_vec()?);
+    Ok(())
+}

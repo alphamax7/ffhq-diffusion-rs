@@ -444,6 +444,44 @@ All shapes are row-major `[rows, d]`; for RoPE `rows = tokens * heads`. Tests li
 `tests/llm.rs` (`cargo test --release --test llm -- --nocapture`), each kernel checked
 against a CPU reference written in the test.
 
+## 11c. Tiny LLM (`src/llm_model.rs`, `src/bin/llmtrain.rs`)
+
+A decoder-only Llama-style model (RMSNorm, RoPE, causal attention, SwiGLU, tied
+embeddings) built from the kernels in `src/llm.rs` and `kernels::gemm_tc`.
+
+```
+LlmConfig::tiny()   vocab 256, d_model 192, 4 layers, 6 heads (hd 32), d_ff 512, seq 128
+                    -> ~1.8 M parameters
+```
+
+Model and training API:
+
+| call | what it does |
+| --- | --- |
+| `LlmWeights::init(&cfg, seed)` | random init (embed, per-layer norms + q/k/v/o + gate/up/down, final norm) |
+| `forward(gpu, cfg, w, tokens, targets)` -> `ForwardOut { loss, logits, cache }` | one sequence: embed -> layers -> final norm -> lm head -> cross-entropy |
+| `backward(gpu, cfg, w, cache, targets)` -> `Vec<f32>` | gradients, flat, same order as `w.to_flat(&cfg)` |
+| `adamw_step(params, grads, m, v, step, lr, b1, b2, eps, wd)` | one AdamW update |
+| `w.to_flat(&cfg)` / `LlmWeights::from_flat(&cfg, &flat)` | checkpoint <-> weights |
+
+Dataset (~200 MB of text, byte-level tokens, vocab 256):
+
+```bash
+python tools/fetch_text.py --mb 200            # writes data/text.bin (TinyStories)
+```
+
+Train:
+
+```bash
+cargo run --release --bin llmtrain -- --data data/text.bin --out runs/llm \
+    --steps 2000 --batch 8 --seq 128 --lr 3e-4 --log-every 20
+# resume: add --resume ; checkpoints: runs/llm/last.bin
+# smaller model: --layers 2 --d-model 96 --heads 4 --d-ff 256
+```
+
+`tests/llm_model.rs` runs a tiny config forward/backward and 25 AdamW steps on a fixed
+batch, asserting the loss goes down.
+
 ## 12. File map
 
 | file | what is in it |
@@ -454,7 +492,10 @@ against a CPU reference written in the test.
 | `src/diffusion.rs` | cosine schedule, `q_sample` |
 | `src/data.rs` | FFHQ64 binary dataset reader |
 | `src/ckpt.rs` | checkpoint format |
-| `src/llm.rs` | LLM ops: RMSNorm, RoPE, SwiGLU, softmax rows, fused cross-entropy |
+| `src/llm.rs` | LLM ops: RMSNorm, RoPE, SwiGLU, softmax rows, fused cross-entropy, causal mask, softmax bwd, embedding gather/scatter |
+| `src/llm_model.rs` | tiny decoder-only LLM: config, weights, forward, backward, AdamW |
+| `src/bin/llmtrain.rs` | LLM trainer (byte-level tokens, checkpoints) |
+| `tools/fetch_text.py` | downloads ~200 MB of text (TinyStories) into `data/text.bin` |
 | `src/bin/train.rs` | the trainer |
 | `src/bin/sample.rs` | DDIM sampling from a checkpoint |
 | `tests/milestones.rs` | the 11 parity tests |

@@ -6,6 +6,7 @@
 //! - [`diffusion`]: noise schedule and sampler maths (CPU, pure f64)
 //! - [`ckpt`]: checkpoint file format (`last.bin`)
 //! - [`llm`]: LLM building blocks (RMSNorm, RoPE, SwiGLU, softmax, cross-entropy)
+//! - [`llm_model`]: tiny decoder-only LLM (RMSNorm/RoPE/causal attention/SwiGLU)
 
 pub mod ckpt;
 pub mod data;
@@ -13,6 +14,7 @@ pub mod diffusion;
 pub mod gpu;
 pub mod kernels;
 pub mod llm;
+pub mod llm_model;
 pub mod unet;
 
 /// Crate version from Cargo.toml.
