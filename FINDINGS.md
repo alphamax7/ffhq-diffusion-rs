@@ -218,6 +218,8 @@ History of the big steps:
   parity tests are unchanged.
 - `<out>/last.bin` = weights + AdamW moments + EMA shadow; `--resume` continues from it.
 - `--sample-every` writes a DDIM sample grid as a PPM (P6).
+- The `sample` binary runs the device NHWC path (`forward_with_cache_ts` + one shared
+  `WeightCache`), not the host NCHW `forward`: 66.6 ms vs 158.3 ms per DDIM step at n=1.
 - `FFHQ_DEBUG=1` makes `forward_with_cache` print the first stage whose tensor goes
   non-finite (used to localise the NaN to the down attention block).
 - `--autotune` times the conv3 variants (fp32 / tc / f16 / tc-db) per (cin, cout) shape
