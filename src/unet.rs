@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::gpu::{Buffer, CUdeviceptr, Gpu};
 use crate::kernels;
+use crate::prof;
 
 #[derive(Clone)]
 pub struct UnetConfig {
