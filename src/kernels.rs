@@ -4505,6 +4505,7 @@ pub fn conv3_nhwc_dw_tc_split_raw(
     x: CUdeviceptr,
     dy: CUdeviceptr,
     dw: CUdeviceptr,
+    db: CUdeviceptr,
     n: usize,
     h: usize,
     wd: usize,
@@ -4517,16 +4518,18 @@ pub fn conv3_nhwc_dw_tc_split_raw(
     let mut p_x = x;
     let mut p_dy = dy;
     let mut p_dw = dw;
+    let mut p_db = db;
     let mut p_n: u32 = n as u32;
     let mut p_h: u32 = h as u32;
     let mut p_wd: u32 = wd as u32;
     let mut p_cin: u32 = cin as u32;
     let mut p_cout: u32 = cout as u32;
     let mut p_ns: u32 = nsplit as u32;
-    let mut params: [*mut c_void; 9] = [
+    let mut params: [*mut c_void; 10] = [
         &mut p_x as *mut CUdeviceptr as *mut c_void,
         &mut p_dy as *mut CUdeviceptr as *mut c_void,
         &mut p_dw as *mut CUdeviceptr as *mut c_void,
+        &mut p_db as *mut CUdeviceptr as *mut c_void,
         &mut p_n as *mut u32 as *mut c_void,
         &mut p_h as *mut u32 as *mut c_void,
         &mut p_wd as *mut u32 as *mut c_void,
@@ -4564,11 +4567,13 @@ pub fn conv3_nhwc_bwd_tc_raw(
     let tiles = ((n * h * wd) / 32).max(1);
     let nsplit = ((128 + base - 1) / base).clamp(1, 16).min(tiles);
     if nsplit > 1 {
-        conv3_nhwc_dw_tc_split_raw(gpu, x, dy, dw, n, h, wd, cin, cout, nsplit)?;
+        // the split kernel also produces the bias gradient, so the db launch goes away
+        conv3_nhwc_dw_tc_split_raw(gpu, x, dy, dw, db, n, h, wd, cin, cout, nsplit)?;
     } else {
         conv3_nhwc_dw_tc_raw(gpu, x, dy, dw, n, h, wd, cin, cout)?;
+        conv3_nhwc_db_raw(gpu, dy, db, n * h * wd, cout)?;
     }
-    conv3_nhwc_db_raw(gpu, dy, db, n * h * wd, cout)
+    Ok(())
 }
 
 /// Model weight (cout, cin, 3, 3) -> (9, cout, cin) for the tc dX kernel.

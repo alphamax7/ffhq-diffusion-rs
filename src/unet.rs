@@ -1758,7 +1758,7 @@ fn resblock_backward(
     let d_f = gpu.alloc(len_out)?;
     // the tc conv backward accumulates dW with add_f32, so it starts at zero
     let g_c2w = Buffer::zeros(gpu, rb.conv2_w.len())?;
-    let g_c2b = gpu.alloc(rb.out_ch)?;
+    let g_c2b = Buffer::zeros(gpu, rb.out_ch)?;   // the fused dW kernel accumulates it
     conv3_bwd_dispatch(
         gpu, c.f.ptr(), c2w, c2w_dx, dout.ptr(), d_f.ptr(), g_c2w.ptr(), g_c2b.ptr(),
         n, h, wd, rb.out_ch, rb.out_ch, tc,
@@ -1798,7 +1798,7 @@ fn resblock_backward(
 
     let d_b = gpu.alloc(len_in)?;
     let g_c1w = Buffer::zeros(gpu, rb.conv1_w.len())?;
-    let g_c1b = gpu.alloc(rb.out_ch)?;
+    let g_c1b = Buffer::zeros(gpu, rb.out_ch)?;   // the fused dW kernel accumulates it
     conv3_bwd_dispatch(
         gpu, c.b.ptr(), c1w, c1w_dx, d_d.ptr(), d_b.ptr(), g_c1w.ptr(), g_c1b.ptr(),
         n, h, wd, rb.in_ch, rb.out_ch, tc,
@@ -2000,7 +2000,7 @@ fn backward_impl(
     let d_fgn = gpu.alloc(n * base_ch * h0 * h0)?;
     // the tc conv backward accumulates dW with add_f32, so it starts at zero
     let g_fw = Buffer::zeros(gpu, m.final_w.len())?;
-    let g_fb = gpu.alloc(cfg.out_ch)?;
+    let g_fb = Buffer::zeros(gpu, cfg.out_ch)?;   // the fused dW kernel accumulates it
     dbg_check("final gn_silu", &h_silu);
     let fw = wc.ptr(gpu, &m.final_w)?;
     let fw_dx = wc.wt_dx(gpu, &m.final_w, base_ch, cfg.out_ch)?;
@@ -2032,7 +2032,7 @@ fn backward_impl(
             let wq = wc.ptr(gpu, w)?;
             let d_hup = gpu.alloc(n * skip_ch * r2 * r2)?;
             let g_w = Buffer::zeros(gpu, w.len())?;
-            let g_b = gpu.alloc(skip_ch)?;
+            let g_b = Buffer::zeros(gpu, skip_ch)?;   // the fused dW kernel accumulates it
             let wq_dx = wc.wt_dx(gpu, w, skip_ch, skip_ch)?;
             conv3_bwd_dispatch(
                 gpu, h_up.ptr(), wq, wq_dx, d_h.ptr(), d_hup.ptr(), g_w.ptr(), g_b.ptr(),
@@ -2162,7 +2162,7 @@ fn backward_impl(
     // init conv
     let d_x = gpu.alloc(n * cfg.in_ch * h0 * h0)?;
     let g_iw = Buffer::zeros(gpu, m.init_w.len())?;
-    let g_ib = gpu.alloc(cfg.base_channels)?;
+    let g_ib = Buffer::zeros(gpu, cfg.base_channels)?;   // the fused dW kernel accumulates it
     let iw = wc.ptr(gpu, &m.init_w)?;
     let iw_dx = wc.wt_dx(gpu, &m.init_w, cfg.in_ch, cfg.base_channels)?;
     conv3_bwd_dispatch(

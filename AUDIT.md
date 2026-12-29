@@ -31,7 +31,7 @@ regs -> 5 blocks/SM (41.7%), dw 48 regs -> 10 blocks (83.3%), gn_silu/attn 100%.
 | A4 | pool index by size | `pool_take` linear scan | small | low |
 | A5 | parallel block reduction (rmsnorm/softmax/CE) | thread 0 loops 256 entries | small | low |
 | A6 | per-shape autotuner | sweep: tc 253-260 vs fp32 280-291 vs wino 284-298 ms | 1.02-1.05x | medium |
-| A7 | multi-output backward conv (dX+dW) | backward is ~60% of step, reads x,dy twice | 1.05-1.08x | high |
+| A7 | multi-output backward conv (dX+dW) | **partial**: the bias gradient is fused into the split-K dW kernel (one launch and one pass over dy fewer per conv site); a true dX+dW kernel was rejected — the two have opposite loop orders (dX parallel over pixels, dW over weights), so fusing them needs ~37M atomics per call against 147k today | small | high |
 | A8 | epilogue fusion (bias+residual) | add kernel ~0.2 ms/step | ~1% | medium |
 | A9 | 16-byte vectorised loads / ldmatrix | scalar 4-byte loads everywhere | part of A2 | medium |
 

@@ -6,6 +6,7 @@
     .param .u64 x,
     .param .u64 dy,
     .param .u64 dw,
+    .param .u64 db,
     .param .u32 n,
     .param .u32 h,
     .param .u32 wd,
@@ -26,6 +27,7 @@
     ld.param.u64 %rd1, [x];
     ld.param.u64 %rd2, [dy];
     ld.param.u64 %rd3, [dw];
+    ld.param.u64 %rd9, [db];
     ld.param.u32 %r1, [n];
     ld.param.u32 %r2, [h];
     ld.param.u32 %r3, [wd];
@@ -69,6 +71,7 @@
     mov.f32 %f15, 0f00000000;
     mov.f32 %f16, 0f00000000;
     mov.f32 %f17, 0f00000000;
+    mov.f32 %f19, 0f00000000;   // bias-grad partial (dy summed per co)
 
     shl.b32 %r21, %r67, 5;         // p0 = chunk * 32
 p_loop:
@@ -88,6 +91,7 @@ p_loop:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwa_skip_0:
+    add.f32 %f19, %f19, %f0;
     mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
@@ -106,6 +110,7 @@ dwa_skip_0:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwa_skip_1:
+    add.f32 %f19, %f19, %f0;
     mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
@@ -124,6 +129,7 @@ dwa_skip_1:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwa_skip_2:
+    add.f32 %f19, %f19, %f0;
     mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
@@ -142,6 +148,7 @@ dwa_skip_2:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwa_skip_3:
+    add.f32 %f19, %f19, %f0;
     mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
@@ -160,6 +167,7 @@ dwa_skip_3:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwa_skip_4:
+    add.f32 %f19, %f19, %f0;
     mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
@@ -178,6 +186,7 @@ dwa_skip_4:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwa_skip_5:
+    add.f32 %f19, %f19, %f0;
     mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
@@ -196,6 +205,7 @@ dwa_skip_5:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwa_skip_6:
+    add.f32 %f19, %f19, %f0;
     mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
@@ -214,6 +224,7 @@ dwa_skip_6:
     add.u64 %rd8, %rd2, %rd7;
     ld.global.f32 %f0, [%rd8];
 dwa_skip_7:
+    add.f32 %f19, %f19, %f0;
     mad.lo.u32 %r25, %r25, 36, %r9;
     mul.wide.u32 %rd7, %r25, 4;
     add.u64 %rd8, %rd5, %rd7;
@@ -678,5 +689,17 @@ epi_skip_6:
     atom.global.add.f32 %f18, [%rd8], %f17;
 epi_skip_7:
 epi_end:
+
+    // bias gradient: dB[co] = sum over pixels of dy[p][co]; only the tap-0 blocks
+    // (their pixel chunks together cover every pixel) accumulate it
+    setp.ne.u32 %p1, %r18, 0;
+    @%p1 bra db_done;
+    add.u32 %r22, %r15, %r9;       // co = co0 + lane
+    setp.ge.u32 %p1, %r22, %r5;
+    @%p1 bra db_done;
+    mul.wide.u32 %rd7, %r22, 4;
+    add.u64 %rd8, %rd9, %rd7;
+    atom.global.add.f32 %f18, [%rd8], %f19;
+db_done:
     ret;
 }

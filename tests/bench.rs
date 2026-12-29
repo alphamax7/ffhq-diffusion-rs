@@ -581,23 +581,36 @@ fn bench_dw_split() {
     let dy = Buffer::from_slice(&gpu, &dyv).unwrap();
     let dw1 = Buffer::zeros(&gpu, 9 * cin * cout).unwrap();
     let dw2 = Buffer::zeros(&gpu, 9 * cin * cout).unwrap();
+    let db1 = Buffer::zeros(&gpu, cout).unwrap();
+    let db2 = Buffer::zeros(&gpu, cout).unwrap();
 
     kernels::conv3_nhwc_dw_tc_raw(&gpu, x.ptr(), dy.ptr(), dw1.ptr(), n, h, h, cin, cout).unwrap();
+    kernels::conv3_nhwc_db_raw(&gpu, dy.ptr(), db1.ptr(), p, cout).unwrap();
     let nsplit = 4usize;
-    kernels::conv3_nhwc_dw_tc_split_raw(&gpu, x.ptr(), dy.ptr(), dw2.ptr(), n, h, h, cin, cout, nsplit)
-        .unwrap();
+    kernels::conv3_nhwc_dw_tc_split_raw(
+        &gpu, x.ptr(), dy.ptr(), dw2.ptr(), db2.ptr(), n, h, h, cin, cout, nsplit,
+    )
+    .unwrap();
     let a = dw1.to_vec().unwrap();
     let b = dw2.to_vec().unwrap();
     let d = a.iter().zip(&b).map(|(p, q)| (p - q).abs()).fold(0f32, f32::max);
     let scale = a.iter().map(|v| v.abs()).fold(0f32, f32::max).max(1e-6);
     println!("bench  dw split vs plain: worst abs diff {d:.2e} (rel {:.2e})", d / scale);
+    // the split kernel also produces the bias gradient
+    let b1 = db1.to_vec().unwrap();
+    let b2 = db2.to_vec().unwrap();
+    let db_diff = b1.iter().zip(&b2).map(|(p, q)| (p - q).abs()).fold(0f32, f32::max);
+    let db_scale = b1.iter().map(|v| v.abs()).fold(0f32, f32::max).max(1e-6);
+    println!("bench  db fused vs db kernel: worst abs diff {db_diff:.2e} (rel {:.2e})", db_diff / db_scale);
 
     let ms1 = bench_sync(&gpu, 20, || {
         kernels::conv3_nhwc_dw_tc_raw(&gpu, x.ptr(), dy.ptr(), dw1.ptr(), n, h, h, cin, cout).unwrap();
     });
     let ms2 = bench_sync(&gpu, 20, || {
-        kernels::conv3_nhwc_dw_tc_split_raw(&gpu, x.ptr(), dy.ptr(), dw2.ptr(), n, h, h, cin, cout, nsplit)
-            .unwrap();
+        kernels::conv3_nhwc_dw_tc_split_raw(
+            &gpu, x.ptr(), dy.ptr(), dw2.ptr(), db2.ptr(), n, h, h, cin, cout, nsplit,
+        )
+        .unwrap();
     });
     println!("bench  conv3 dW 64->64 n=8   plain {ms1:7.2} ms   split x{nsplit} {ms2:7.2} ms   {:.2}x", ms1 / ms2);
 
