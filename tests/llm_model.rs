@@ -55,3 +55,34 @@ fn llm_model_forward_backward_and_overfit() {
     }
     assert!(loss < out.loss, "loss did not go down: {} -> {}", out.loss, loss);
 }
+
+/// The layer gradients must be the true gradient of the loss: compare the analytic
+/// directional derivative along the gradient with a finite difference. The embedding is
+/// excluded (it has a direct path that is unaffected by the layer backward).
+#[test]
+fn layer_gradients_match_finite_difference() {
+    let Ok(gpu) = Gpu::new() else {
+        println!("SKIP llm_model: no CUDA driver here");
+        return;
+    };
+    let cfg = tiny_cfg();
+    let flat = LlmWeights::init(&cfg, 7).to_flat(&cfg);
+    let x: Vec<u32> = (0..cfg.seq).map(|i| ((i * 7) % cfg.vocab) as u32).collect();
+    let y: Vec<u32> = (0..cfg.seq).map(|i| ((i * 7 + 1) % cfg.vocab) as u32).collect();
+    let run = |f: &[f32]| forward(&gpu, &cfg, &LlmWeights::from_flat(&cfg, f), &x, &y);
+
+    let w = LlmWeights::from_flat(&cfg, &flat);
+    let o = run(&flat);
+    let mut g = backward(&gpu, &cfg, &w, &o.cache, &y);
+    g[..cfg.vocab * cfg.d_model].fill(0.0); // layers + final norm only
+    let norm = g.iter().map(|v| v * v).sum::<f32>().sqrt();
+    assert!(norm > 0.0, "zero gradient");
+
+    let eps = 1e-2f32;
+    let shifted = |s: f32| -> Vec<f32> {
+        flat.iter().zip(&g).map(|(p, gi)| p + s * gi / norm).collect()
+    };
+    let num = (run(&shifted(eps)).loss - run(&shifted(-eps)).loss) / (2.0 * eps);
+    println!("finite difference: numeric {num:.4} vs analytic {norm:.4}");
+    assert!((num - norm).abs() < 0.2 * norm, "numeric {num} vs analytic {norm}");
+}

@@ -381,9 +381,10 @@ pub fn backward(
 
     let mut grads = Vec::with_capacity(cfg.n_params());
 
-    // lm head: logits = hf @ embed^T
-    let embed_t = transpose(&w.embed, cfg.vocab, d); // [d, vocab]
-    let d_hf = gemm_tc(gpu, &dlogits, &embed_t, t, d, cfg.vocab).expect("d_hf");
+    // lm head: logits = hf @ embed^T, so d_hf = dlogits @ embed.
+    // gemm_tc(a, b, m, n, k) wants b as (k, n) = (vocab, d): that is `embed` itself,
+    // not its transpose (both have vocab*d elements, so a wrong layout is silent).
+    let d_hf = gemm_tc(gpu, &dlogits, &w.embed, t, d, cfg.vocab).expect("d_hf");
     let dl_t = transpose(&dlogits, t, cfg.vocab); // [vocab, t]
     let mut d_embed = gemm_tc(gpu, &dl_t, &cache.hf, cfg.vocab, d, t).expect("d_embed");
 
@@ -425,8 +426,8 @@ pub fn backward(
             let pt = transpose(ph, t, t); // [t, t]
             let dvh = gemm_tc(gpu, &pt, &doh, t, hd, t).expect("dV");
             let ds = llm::softmax_bwd(gpu, ph, &dp, t, t).expect("softmax_bwd");
-            let kt = transpose(&kh, t, hd);
-            let mut dqh = gemm_tc(gpu, &ds, &kt, t, hd, t).expect("dQ");
+            // dQ = dS @ K: b must be K as (t, hd), not its transpose
+            let mut dqh = gemm_tc(gpu, &ds, &kh, t, hd, t).expect("dQ");
             for v in dqh.iter_mut() {
                 *v *= scale;
             }
