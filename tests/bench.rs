@@ -245,8 +245,8 @@ fn bench_unet_64() {
     ffhq_diffusion_rs::print_version();
     let gpu = Gpu::new().expect("CUDA driver required for the bench");
 
-    let m = unet::random_unet(unet::ffhq64_config(), 0x1234_5678_9abc_def0);
-    let n_params: usize = unet::flatten_weights(&m).iter().map(|t| t.len()).sum();
+    let mut m = unet::random_unet(unet::ffhq64_config(), 0x1234_5678_9abc_def0);
+    let n_params: usize = unet::flatten_weights(&mut m).iter().map(|t| t.len()).sum();
     println!("bench  unet 64x64 params             {n_params} (torch: 14148547)");
 
     let x: Vec<f32> = (0..3 * 64 * 64).map(|i| ((i % 19) as f32 - 9.0) * 0.01).collect();

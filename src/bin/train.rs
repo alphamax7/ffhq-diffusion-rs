@@ -222,7 +222,7 @@ fn run() -> Result<(), String> {
 
     let cfg = unet::ffhq64_config();
     let mut model = unet::random_unet(cfg.clone(), a.seed);
-    let mut weights = unet::flatten_weights(&model);
+    let mut weights = unet::flatten_weights(&mut model);
     let n_tensors = weights.len();
     let n_params: usize = weights.iter().map(|t| t.len()).sum();
     let mut m: Vec<Vec<f32>> = weights.iter().map(|t| vec![0f32; t.len()]).collect();
@@ -286,12 +286,12 @@ fn run() -> Result<(), String> {
     let dev_weights = !(a.tc && unet::wino_enabled());
     // tensors the cached forward/backward still reads on the host (time embedding and the
     // per-resblock time projection): only these host copies are refreshed each step
-    let host_flags = unet::host_read_flags(&model);
+    let host_flags = unet::host_read_flags(&mut model);
     let host_idx: Vec<usize> = (0..n_tensors)
         .filter(|&i| host_flags.get(i).copied().unwrap_or(false))
         .collect();
     if dev_weights {
-        let addrs = unet::weight_addrs(&model);
+        let addrs = unet::weight_addrs(&mut model);
         for i in 0..n_tensors.min(addrs.len()) {
             if weights[i].is_empty() {
                 continue;

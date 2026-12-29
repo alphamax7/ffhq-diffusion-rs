@@ -701,7 +701,7 @@ fn m12_training_step_parity() {
     announce();
     let Some(gpu) = gpu_or_skip("m12") else { return };
 
-    let (m, _x0, _t0, _y0) =
+    let (mut m, _x0, _t0, _y0) =
         ffhq_diffusion_rs::unet::load_with_io(include_bytes!("data/unet_parity.bin"))
             .expect("load unet_parity.bin");
     let mut r = BinReader { d: include_bytes!("data/train_step.bin"), p: 0 };
@@ -758,7 +758,7 @@ fn m12_training_step_parity() {
     assert!(worst < 1e-4, "grad diff {worst} at tensor {worst_i}");
 
     // one AdamW step on every tensor, then compare with torch's weights
-    let weights = ffhq_diffusion_rs::unet::flatten_weights(&m);
+    let weights = ffhq_diffusion_rs::unet::flatten_weights(&mut m);
     let (lr, b1, b2, eps, wd) = (1e-3f32, 0.9f32, 0.999f32, 1e-8f32, 0.01f32);
     let mut worst_w = 0f32;
     let mut worst_wi = 0usize;

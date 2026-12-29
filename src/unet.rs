@@ -1901,283 +1901,126 @@ pub fn backward_into(
     backward_impl(gpu, m, cache, d_out, tc, wc, Some(sink))
 }
 
-pub fn flatten_weights(m: &Unet) -> Vec<Vec<f32>> {
-    let mut out = Vec::new();
-    out.push(m.time_w1.clone());
-    out.push(m.time_b1.clone());
-    out.push(m.time_w2.clone());
-    out.push(m.time_b2.clone());
-    out.push(m.init_w.clone());
-    out.push(m.init_b.clone());
-    let push_res = |out: &mut Vec<Vec<f32>>, rb: &ResBlockW| {
-        out.push(rb.norm1_w.clone());
-        out.push(rb.norm1_b.clone());
-        out.push(rb.conv1_w.clone());
-        out.push(rb.conv1_b.clone());
-        out.push(rb.tp_w.clone());
-        out.push(rb.tp_b.clone());
-        out.push(rb.norm2_w.clone());
-        out.push(rb.norm2_b.clone());
-        out.push(rb.conv2_w.clone());
-        out.push(rb.conv2_b.clone());
-        out.push(rb.skip_w.clone());
-        out.push(rb.skip_b.clone());
+/// One walk over the model's tensors, in `flatten_weights` order: `visit(slot, name, t)`.
+/// Every per-tensor view (flatten, device bind, host-read flags, host refresh) is derived
+/// from this single order.
+fn walk_tensors(m: &mut Unet, visit: &mut dyn FnMut(usize, &'static str, &mut Vec<f32>)) {
+    let mut slot = 0usize;
+    let mut v = |name: &'static str, t: &mut Vec<f32>| {
+        visit(slot, name, t);
+        slot += 1;
     };
-    let push_attn = |out: &mut Vec<Vec<f32>>, aw: &AttnW| {
-        out.push(aw.norm_w.clone());
-        out.push(aw.norm_b.clone());
-        out.push(aw.qkv_w.clone());
-        out.push(aw.qkv_b.clone());
-        out.push(aw.proj_w.clone());
-        out.push(aw.proj_b.clone());
-    };
-    for (li, level) in m.down.iter().enumerate() {
-        for b in level {
+    v("time_w1", &mut m.time_w1);
+    v("time_b1", &mut m.time_b1);
+    v("time_w2", &mut m.time_w2);
+    v("time_b2", &mut m.time_b2);
+    v("init_w", &mut m.init_w);
+    v("init_b", &mut m.init_b);
+    for li in 0..m.down.len() {
+        for b in m.down[li].iter_mut() {
             match b {
-                Block::Res(rb) => push_res(&mut out, rb),
-                Block::Attn(aw) => push_attn(&mut out, aw),
+                Block::Res(rb) => walk_res(&mut v, rb),
+                Block::Attn(aw) => walk_attn(&mut v, aw),
             }
         }
-        if let Some((w, b)) = &m.down_conv[li] {
-            out.push(w.clone());
-            out.push(b.clone());
+        if let Some((w, b)) = &mut m.down_conv[li] {
+            v("down_w", w);
+            v("down_b", b);
         }
     }
-    push_res(&mut out, &m.mid1);
-    push_attn(&mut out, &m.mid_attn);
-    push_res(&mut out, &m.mid2);
+    walk_res(&mut v, &mut m.mid1);
+    walk_attn(&mut v, &mut m.mid_attn);
+    walk_res(&mut v, &mut m.mid2);
     for idx in 0..m.up.len() {
-        for b in &m.up[idx] {
+        for b in m.up[idx].iter_mut() {
             match b {
-                Block::Res(rb) => push_res(&mut out, rb),
-                Block::Attn(aw) => push_attn(&mut out, aw),
+                Block::Res(rb) => walk_res(&mut v, rb),
+                Block::Attn(aw) => walk_attn(&mut v, aw),
             }
         }
-        if let Some((w, b)) = &m.up_conv[idx] {
-            out.push(w.clone());
-            out.push(b.clone());
+        if let Some((w, b)) = &mut m.up_conv[idx] {
+            v("up_w", w);
+            v("up_b", b);
         }
     }
-    out.push(m.final_norm_w.clone());
-    out.push(m.final_norm_b.clone());
-    out.push(m.final_w.clone());
-    out.push(m.final_b.clone());
+    v("final_norm_w", &mut m.final_norm_w);
+    v("final_norm_b", &mut m.final_norm_b);
+    v("final_w", &mut m.final_w);
+    v("final_b", &mut m.final_b);
+}
+
+fn walk_res(v: &mut dyn FnMut(&'static str, &mut Vec<f32>), rb: &mut ResBlockW) {
+    v("norm1_w", &mut rb.norm1_w);
+    v("norm1_b", &mut rb.norm1_b);
+    v("conv1_w", &mut rb.conv1_w);
+    v("conv1_b", &mut rb.conv1_b);
+    v("tp_w", &mut rb.tp_w);
+    v("tp_b", &mut rb.tp_b);
+    v("norm2_w", &mut rb.norm2_w);
+    v("norm2_b", &mut rb.norm2_b);
+    v("conv2_w", &mut rb.conv2_w);
+    v("conv2_b", &mut rb.conv2_b);
+    v("skip_w", &mut rb.skip_w);
+    v("skip_b", &mut rb.skip_b);
+}
+
+fn walk_attn(v: &mut dyn FnMut(&'static str, &mut Vec<f32>), aw: &mut AttnW) {
+    v("norm_w", &mut aw.norm_w);
+    v("norm_b", &mut aw.norm_b);
+    v("qkv_w", &mut aw.qkv_w);
+    v("qkv_b", &mut aw.qkv_b);
+    v("proj_w", &mut aw.proj_w);
+    v("proj_b", &mut aw.proj_b);
+}
+
+/// Tensors the cached forward/backward reads on the host: the time embedding MLP and the
+/// per-resblock time projection.
+fn is_host_read(name: &str) -> bool {
+    name.starts_with("time_") || name == "tp_w" || name == "tp_b"
+}
+
+pub fn flatten_weights(m: &mut Unet) -> Vec<Vec<f32>> {
+    let mut out = Vec::new();
+    walk_tensors(m, &mut |_, _, t| out.push(t.clone()));
     out
 }
 
 /// Addresses of the model's own tensors, in the same order as [`flatten_weights`].
 /// Used to bind each host tensor to the device buffer that holds its live values.
-pub fn weight_addrs(m: &Unet) -> Vec<usize> {
+pub fn weight_addrs(m: &mut Unet) -> Vec<usize> {
     let mut out: Vec<usize> = Vec::new();
-    let mut p = |v: &Vec<f32>| out.push(v.as_ptr() as usize);
-    p(&m.time_w1);
-    p(&m.time_b1);
-    p(&m.time_w2);
-    p(&m.time_b2);
-    p(&m.init_w);
-    p(&m.init_b);
-    let push_res = |out: &mut Vec<usize>, rb: &ResBlockW| {
-        out.push(rb.norm1_w.as_ptr() as usize);
-        out.push(rb.norm1_b.as_ptr() as usize);
-        out.push(rb.conv1_w.as_ptr() as usize);
-        out.push(rb.conv1_b.as_ptr() as usize);
-        out.push(rb.tp_w.as_ptr() as usize);
-        out.push(rb.tp_b.as_ptr() as usize);
-        out.push(rb.norm2_w.as_ptr() as usize);
-        out.push(rb.norm2_b.as_ptr() as usize);
-        out.push(rb.conv2_w.as_ptr() as usize);
-        out.push(rb.conv2_b.as_ptr() as usize);
-        out.push(rb.skip_w.as_ptr() as usize);
-        out.push(rb.skip_b.as_ptr() as usize);
-    };
-    let push_attn = |out: &mut Vec<usize>, aw: &AttnW| {
-        out.push(aw.norm_w.as_ptr() as usize);
-        out.push(aw.norm_b.as_ptr() as usize);
-        out.push(aw.qkv_w.as_ptr() as usize);
-        out.push(aw.qkv_b.as_ptr() as usize);
-        out.push(aw.proj_w.as_ptr() as usize);
-        out.push(aw.proj_b.as_ptr() as usize);
-    };
-    for (li, level) in m.down.iter().enumerate() {
-        for b in level {
-            match b {
-                Block::Res(rb) => push_res(&mut out, rb),
-                Block::Attn(aw) => push_attn(&mut out, aw),
-            }
-        }
-        if let Some((w, b)) = &m.down_conv[li] {
-            out.push(w.as_ptr() as usize);
-            out.push(b.as_ptr() as usize);
-        }
-    }
-    push_res(&mut out, &m.mid1);
-    push_attn(&mut out, &m.mid_attn);
-    push_res(&mut out, &m.mid2);
-    for idx in 0..m.up.len() {
-        for b in &m.up[idx] {
-            match b {
-                Block::Res(rb) => push_res(&mut out, rb),
-                Block::Attn(aw) => push_attn(&mut out, aw),
-            }
-        }
-        if let Some((w, b)) = &m.up_conv[idx] {
-            out.push(w.as_ptr() as usize);
-            out.push(b.as_ptr() as usize);
-        }
-    }
-    out.push(m.final_norm_w.as_ptr() as usize);
-    out.push(m.final_norm_b.as_ptr() as usize);
-    out.push(m.final_w.as_ptr() as usize);
-    out.push(m.final_b.as_ptr() as usize);
+    walk_tensors(m, &mut |_, _, t| out.push(t.as_ptr() as usize));
     out
 }
 
 /// Which tensors (in [`flatten_weights`] order) the cached forward/backward reads on the
-/// host: the time embedding MLP and the per-resblock time projection. Everything else is
-/// read from the device (or through `WeightCache`), so with device-bound weights only
-/// these host copies need refreshing.
-pub fn host_read_flags(m: &Unet) -> Vec<bool> {
-    let mut f: Vec<bool> = Vec::new();
-    f.extend_from_slice(&[true, true, true, true]); // time_w1, time_b1, time_w2, time_b2
-    f.extend_from_slice(&[false, false]); // init_w, init_b
-    let res = [false, false, false, false, true, true, false, false, false, false, false, false];
-    let attn = [false; 6];
-    for (li, level) in m.down.iter().enumerate() {
-        for b in level {
-            match b {
-                Block::Res(_) => f.extend_from_slice(&res),
-                Block::Attn(_) => f.extend_from_slice(&attn),
-            }
-        }
-        if m.down_conv[li].is_some() {
-            f.extend_from_slice(&[false, false]);
-        }
-    }
-    f.extend_from_slice(&res); // mid1
-    f.extend_from_slice(&attn); // mid_attn
-    f.extend_from_slice(&res); // mid2
-    for idx in 0..m.up.len() {
-        for b in &m.up[idx] {
-            match b {
-                Block::Res(_) => f.extend_from_slice(&res),
-                Block::Attn(_) => f.extend_from_slice(&attn),
-            }
-        }
-        if m.up_conv[idx].is_some() {
-            f.extend_from_slice(&[false, false]);
-        }
-    }
-    f.extend_from_slice(&[false, false, false, false]); // final norm + final conv
-    f
+/// host, so only those host copies need refreshing each step.
+pub fn host_read_flags(m: &mut Unet) -> Vec<bool> {
+    let mut out: Vec<bool> = Vec::new();
+    walk_tensors(m, &mut |_, name, _| out.push(is_host_read(name)));
+    out
 }
 
 /// Copy only the host-read tensors (see [`host_read_flags`]) into the model.
 pub fn refresh_host_tensors(m: &mut Unet, tensors: &[Vec<f32>]) -> Result<(), String> {
-    let flags = host_read_flags(m);
-    let mut i = 0usize;
-    fn put(dst: &mut Vec<f32>, t: &[Vec<f32>], i: &mut usize, flag: bool) -> Result<(), String> {
-        if *i >= t.len() {
-            return Err("refresh_host_tensors: not enough tensors".to_string());
+    let mut err: Option<String> = None;
+    walk_tensors(m, &mut |slot, name, t| {
+        if err.is_some() || !is_host_read(name) {
+            return;
         }
-        if flag {
-            if dst.len() != t[*i].len() {
-                return Err("refresh_host_tensors: length mismatch".to_string());
-            }
-            dst.copy_from_slice(&t[*i]);
-        }
-        *i += 1;
-        Ok(())
-    }
-    let fl = |flags: &[bool], k: usize| flags.get(k).copied().unwrap_or(false);
-    let f = fl(&flags, i);
-    put(&mut m.time_w1, tensors, &mut i, f)?;
-    let f = fl(&flags, i);
-    put(&mut m.time_b1, tensors, &mut i, f)?;
-    let f = fl(&flags, i);
-    put(&mut m.time_w2, tensors, &mut i, f)?;
-    let f = fl(&flags, i);
-    put(&mut m.time_b2, tensors, &mut i, f)?;
-    let f = fl(&flags, i);
-    put(&mut m.init_w, tensors, &mut i, f)?;
-    let f = fl(&flags, i);
-    put(&mut m.init_b, tensors, &mut i, f)?;
-    fn put_res(rb: &mut ResBlockW, t: &[Vec<f32>], i: &mut usize, flags: &[bool]) -> Result<(), String> {
-        let f0 = flags.get(*i).copied().unwrap_or(false);
-        put(&mut rb.norm1_w, t, i, f0)?;
-        let f1 = flags.get(*i).copied().unwrap_or(false);
-        put(&mut rb.norm1_b, t, i, f1)?;
-        let f2 = flags.get(*i).copied().unwrap_or(false);
-        put(&mut rb.conv1_w, t, i, f2)?;
-        let f3 = flags.get(*i).copied().unwrap_or(false);
-        put(&mut rb.conv1_b, t, i, f3)?;
-        let f4 = flags.get(*i).copied().unwrap_or(false);
-        put(&mut rb.tp_w, t, i, f4)?;
-        let f5 = flags.get(*i).copied().unwrap_or(false);
-        put(&mut rb.tp_b, t, i, f5)?;
-        let f6 = flags.get(*i).copied().unwrap_or(false);
-        put(&mut rb.norm2_w, t, i, f6)?;
-        let f7 = flags.get(*i).copied().unwrap_or(false);
-        put(&mut rb.norm2_b, t, i, f7)?;
-        let f8 = flags.get(*i).copied().unwrap_or(false);
-        put(&mut rb.conv2_w, t, i, f8)?;
-        let f9 = flags.get(*i).copied().unwrap_or(false);
-        put(&mut rb.conv2_b, t, i, f9)?;
-        let f10 = flags.get(*i).copied().unwrap_or(false);
-        put(&mut rb.skip_w, t, i, f10)?;
-        let f11 = flags.get(*i).copied().unwrap_or(false);
-        put(&mut rb.skip_b, t, i, f11)?;
-        Ok(())
-    }
-    fn put_attn(aw: &mut AttnW, t: &[Vec<f32>], i: &mut usize, flags: &[bool]) -> Result<(), String> {
-        let f0 = flags.get(*i).copied().unwrap_or(false);
-        put(&mut aw.norm_w, t, i, f0)?;
-        let f1 = flags.get(*i).copied().unwrap_or(false);
-        put(&mut aw.norm_b, t, i, f1)?;
-        let f2 = flags.get(*i).copied().unwrap_or(false);
-        put(&mut aw.qkv_w, t, i, f2)?;
-        let f3 = flags.get(*i).copied().unwrap_or(false);
-        put(&mut aw.qkv_b, t, i, f3)?;
-        let f4 = flags.get(*i).copied().unwrap_or(false);
-        put(&mut aw.proj_w, t, i, f4)?;
-        let f5 = flags.get(*i).copied().unwrap_or(false);
-        put(&mut aw.proj_b, t, i, f5)?;
-        Ok(())
-    }
-    let nl = m.down.len();
-    for li in 0..nl {
-        for b in m.down[li].iter_mut() {
-            match b {
-                Block::Res(rb) => put_res(rb, tensors, &mut i, &flags)?,
-                Block::Attn(aw) => put_attn(aw, tensors, &mut i, &flags)?,
+        match tensors.get(slot) {
+            Some(src) if src.len() == t.len() => t.copy_from_slice(src),
+            _ => {
+                err = Some(format!(
+                    "refresh_host_tensors: slot {slot} ({name}) has a different length"
+                ))
             }
         }
-        if m.down_conv[li].is_some() {
-            i += 2; // down conv weights are never read on the host
-        }
+    });
+    match err {
+        Some(e) => Err(e),
+        None => Ok(()),
     }
-    put_res(&mut m.mid1, tensors, &mut i, &flags)?;
-    put_attn(&mut m.mid_attn, tensors, &mut i, &flags)?;
-    put_res(&mut m.mid2, tensors, &mut i, &flags)?;
-    for idx in 0..m.up.len() {
-        for b in m.up[idx].iter_mut() {
-            match b {
-                Block::Res(rb) => put_res(rb, tensors, &mut i, &flags)?,
-                Block::Attn(aw) => put_attn(aw, tensors, &mut i, &flags)?,
-            }
-        }
-        if m.up_conv[idx].is_some() {
-            i += 2; // up conv weights are never read on the host
-        }
-    }
-    let f = fl(&flags, i);
-    put(&mut m.final_norm_w, tensors, &mut i, f)?;
-    let f = fl(&flags, i);
-    put(&mut m.final_norm_b, tensors, &mut i, f)?;
-    let f = fl(&flags, i);
-    put(&mut m.final_w, tensors, &mut i, f)?;
-    let f = fl(&flags, i);
-    put(&mut m.final_b, tensors, &mut i, f)?;
-    Ok(())
 }
 
 
