@@ -564,3 +564,52 @@ fn bench_sample() {
     });
     println!("bench  sample ddim_step n=16          {ms:8.2} ms");
 }
+
+/// A/B for the split-K dW kernels inside one process (same GPU clocks): the plain
+/// kernel loops over every pixel in one block, the split one launches `nsplit` blocks
+/// per tap and accumulates with atomics. Also checks both give the same dW.
+#[test]
+#[ignore]
+fn bench_dw_split() {
+    ffhq_diffusion_rs::print_version();
+    let gpu = Gpu::new().expect("CUDA driver required for the bench");
+    let (n, h, cin, cout) = (8usize, 64usize, 64usize, 64usize);
+    let p = n * h * h;
+    let xv: Vec<f32> = (0..p * cin).map(|i| ((i % 13) as f32 - 6.0) * 0.01).collect();
+    let dyv: Vec<f32> = (0..p * cout).map(|i| ((i % 7) as f32 - 3.0) * 0.01).collect();
+    let x = Buffer::from_slice(&gpu, &xv).unwrap();
+    let dy = Buffer::from_slice(&gpu, &dyv).unwrap();
+    let dw1 = Buffer::zeros(&gpu, 9 * cin * cout).unwrap();
+    let dw2 = Buffer::zeros(&gpu, 9 * cin * cout).unwrap();
+
+    kernels::conv3_nhwc_dw_tc_raw(&gpu, x.ptr(), dy.ptr(), dw1.ptr(), n, h, h, cin, cout).unwrap();
+    let nsplit = 4usize;
+    kernels::conv3_nhwc_dw_tc_split_raw(&gpu, x.ptr(), dy.ptr(), dw2.ptr(), n, h, h, cin, cout, nsplit)
+        .unwrap();
+    let a = dw1.to_vec().unwrap();
+    let b = dw2.to_vec().unwrap();
+    let d = a.iter().zip(&b).map(|(p, q)| (p - q).abs()).fold(0f32, f32::max);
+    let scale = a.iter().map(|v| v.abs()).fold(0f32, f32::max).max(1e-6);
+    println!("bench  dw split vs plain: worst abs diff {d:.2e} (rel {:.2e})", d / scale);
+
+    let ms1 = bench_sync(&gpu, 20, || {
+        kernels::conv3_nhwc_dw_tc_raw(&gpu, x.ptr(), dy.ptr(), dw1.ptr(), n, h, h, cin, cout).unwrap();
+    });
+    let ms2 = bench_sync(&gpu, 20, || {
+        kernels::conv3_nhwc_dw_tc_split_raw(&gpu, x.ptr(), dy.ptr(), dw2.ptr(), n, h, h, cin, cout, nsplit)
+            .unwrap();
+    });
+    println!("bench  conv3 dW 64->64 n=8   plain {ms1:7.2} ms   split x{nsplit} {ms2:7.2} ms   {:.2}x", ms1 / ms2);
+
+    // the 1x1 dW is a gemm over the pixels: (cout x p) * (p x cin)
+    let dyt = Buffer::from_slice(&gpu, &vec![0.01f32; cout * p]).unwrap();
+    let g1 = Buffer::zeros(&gpu, cout * cin).unwrap();
+    let g2 = Buffer::zeros(&gpu, cout * cin).unwrap();
+    let ms1 = bench_sync(&gpu, 20, || {
+        kernels::gemm_tc_raw(&gpu, dyt.ptr(), x.ptr(), g1.ptr(), cout, cin, p).unwrap();
+    });
+    let ms2 = bench_sync(&gpu, 20, || {
+        kernels::gemm_tc_split_raw(&gpu, dyt.ptr(), x.ptr(), g2.ptr(), cout, cin, p, 16).unwrap();
+    });
+    println!("bench  conv1x1 dW 64x64 k=32768  plain {ms1:7.2} ms   split x16 {ms2:7.2} ms   {:.2}x", ms1 / ms2);
+}
