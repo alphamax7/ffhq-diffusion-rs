@@ -4,7 +4,6 @@ mod common;
 
 use ffhq_diffusion_rs::diffusion::{alphas_cumprod, cosine_betas};
 use ffhq_diffusion_rs::kernels;
-use ffhq_diffusion_rs::unet;
 
 use common::*;
 

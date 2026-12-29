@@ -39,13 +39,19 @@ fn device_training_path_matches_host() {
         .flatten();
 
     // ---- device path: weights bound to device buffers, GradSink into g_dev
-    let mut weights = unet::flatten_weights(&mut m);
+    let weights = unet::flatten_weights(&mut m);
     let n_t = weights.len();
     let mut w_dev = Vec::with_capacity(n_t);
     let mut g_dev = Vec::with_capacity(n_t);
     for i in 0..n_t {
-        w_dev.push(Buffer::from_slice(&gpu, &weights[i]).unwrap());
-        g_dev.push(Buffer::zeros(&gpu, weights[i].len()).unwrap());
+        // empty tensors still get a 1-float buffer: cuMemAlloc(0) is an error
+        let len = weights[i].len().max(1);
+        if weights[i].is_empty() {
+            w_dev.push(Buffer::zeros(&gpu, 1).unwrap());
+        } else {
+            w_dev.push(Buffer::from_slice(&gpu, &weights[i]).unwrap());
+        }
+        g_dev.push(Buffer::zeros(&gpu, len).unwrap());
     }
     let addrs = unet::weight_addrs(&mut m);
     let flags = unet::host_read_flags(&mut m);
@@ -114,8 +120,8 @@ fn device_training_path_matches_host() {
         v_ref.push(vec![0f32; len]);
         e_ref.push(mk(k + 2, len));
     }
-    let mut p_fused = p_ref.clone();
-    let mut e_fused = e_ref.clone();
+    let p_fused = p_ref.clone();
+    let e_fused = e_ref.clone();
 
     // reference: per-tensor adamw_step_raw then ema_update_raw
     let (mut pb, mut gb, mut mb, mut vb, mut eb) = (
