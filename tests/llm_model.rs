@@ -3,9 +3,10 @@
 //! reduce the loss on a fixed batch.
 
 use ffhq_diffusion_rs::gpu::Gpu;
+use ffhq_diffusion_rs::jepa::{self, JepaConfig, JepaPredictor};
 use ffhq_diffusion_rs::llm_model::{
-    adamw_step, backward, backward_dev, forward, forward_dev, LlmConfig, LlmDev, LlmDevGrads,
-    LlmWeights,
+    adamw_step, backward, backward_dev, backward_dev_with, forward, forward_dev, LlmConfig,
+    LlmDev, LlmDevGrads, LlmWeights,
 };
 
 fn tiny_cfg() -> LlmConfig {
@@ -123,4 +124,56 @@ fn device_path_matches_host() {
     let scale = g_host.iter().map(|v| v.abs()).fold(0f32, f32::max).max(1e-6);
     println!("grads: worst abs diff {worst:.2e} (rel {:.2e})", worst / scale);
     assert!(worst / scale < 1e-3, "grad diff {worst} (rel {})", worst / scale);
+}
+
+/// The JEPA hook: adding an extra gradient on `hf` must change the model gradients, and
+/// the JEPA term itself must be finite and in range on real hidden states.
+#[test]
+fn jepa_hook_reaches_the_model_gradients() {
+    let Ok(gpu) = Gpu::new() else {
+        println!("SKIP llm_model: no CUDA driver here");
+        return;
+    };
+    let cfg = tiny_cfg();
+    let w = LlmWeights::init(&cfg, 7);
+    let tokens: Vec<u32> = (0..cfg.seq).map(|i| ((i * 7) % cfg.vocab) as u32).collect();
+    let targets: Vec<u32> = (0..cfg.seq).map(|i| ((i * 7 + 1) % cfg.vocab) as u32).collect();
+
+    let dev = LlmDev::upload(&gpu, &cfg, &w).unwrap();
+    let (loss, cache) = forward_dev(&gpu, &cfg, &dev, &tokens, &targets).unwrap();
+    assert!(loss.is_finite());
+
+    // h = the post-final-RMSNorm hidden state, as the trainer feeds it to jepa_term
+    let h = cache.hf.to_vec().unwrap();
+    let pred = JepaPredictor::init(cfg.d_model, 32, 5);
+    let jcfg = JepaConfig {
+        horizon: 4,
+        lambda: 0.1,
+        hidden: 32,
+    };
+    let jl = jepa::jepa_term(&pred, &h, cfg.seq, cfg.d_model, &jcfg).unwrap();
+    println!(
+        "jepa loss {:.4}  baseline cos {:.4}  collapse std {:.4}/{:.4}",
+        jl.loss,
+        jepa::baseline_cosine(&h, cfg.seq, cfg.d_model, jcfg.horizon),
+        jepa::collapse_stats(&h, cfg.seq, cfg.d_model).0,
+        jepa::collapse_stats(&h, cfg.seq, cfg.d_model).1,
+    );
+    assert!(jl.loss.is_finite() && (0.0..=2.0).contains(&jl.loss));
+    assert_eq!(jl.dparams.len(), pred.n_params());
+
+    let mut g0 = LlmDevGrads::zeros(&gpu, &cfg).unwrap();
+    backward_dev(&gpu, &cfg, &dev, &cache, &mut g0).unwrap();
+    let mut g1 = LlmDevGrads::zeros(&gpu, &cfg).unwrap();
+    let mut dh = jl.dh.clone();
+    for v in dh.iter_mut() {
+        *v *= jcfg.lambda;
+    }
+    backward_dev_with(&gpu, &cfg, &dev, &cache, &mut g1, Some(&dh)).unwrap();
+    let a = g0.download().unwrap();
+    let b = g1.download().unwrap();
+    let diff = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0f32, f32::max);
+    println!("jepa hook: worst grad difference {diff:.3e}");
+    assert!(diff > 0.0, "the JEPA gradient did not reach the model");
+    assert!(b.iter().all(|v| v.is_finite()));
 }

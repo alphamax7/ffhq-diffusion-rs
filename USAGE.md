@@ -573,6 +573,26 @@ Model and training API:
 | `backward_dev(gpu, cfg, dev, cache, &mut grads)` | device-resident backward; `LlmDevGrads` accumulates across the batch |
 | `LlmDevGrads::zeros(gpu, cfg)` / `.download()` | zero the device gradient buffers / one download per step, in `to_flat` order |
 
+### JEPA side loss (experimental)
+
+`--jepa-lambda F` turns on a second loss next to next-byte cross-entropy: a two-layer
+predictor MLP maps the hidden state at position `t` (`cache.hf`, the post-final-RMSNorm
+state) to a guess of the hidden state at `t + horizon`, scored with
+`1 - cos(pred, sg(target))` (stop-gradient target, so only the `h_t` side moves).
+
+```
+loss = CE(next byte) + lambda * mean_t (1 - cos(P(h_t), sg(h_{t + horizon})))
+```
+
+- the gradient wrt `h` is added to `d_hf` inside `backward_dev_with` (one extra upload of
+  `[t, d]` per sequence)
+- the predictor has its own flat parameters, AdamW state and file `<out>/jepa.bin`
+  (`JEPA1` + d + hidden + f32), saved with the checkpoint and resumed with `--resume`
+- the log line gains `  j 0.8123` (mean JEPA loss) when the term is on
+- log `jepa::baseline_cosine` and `jepa::collapse_stats` on a sample of hidden states
+  before trusting it: a baseline near 0.95 means the head has nothing to learn, and a
+  falling per-dim std means the encoder collapsed
+
 `llmtrain` uses the device-resident path (`forward_dev` / `backward_dev`): the host path
 above uploads and downloads around every op (~330 ops per sequence, each with a
 device-to-host sync), which is what made the LLM step take ~1 s. The host path is kept
@@ -598,6 +618,7 @@ Train:
 cargo run --release --bin llmtrain -- --data data/text.bin --out runs/llm \
     --steps 2000 --batch 8 --seq 128 --lr 3e-4 --log-every 20
 # bigger model: --size small | medium | large
+# JEPA side loss: --jepa-lambda 0.1 [--jepa-horizon 8] [--jepa-hidden 256]
 # resume: add --resume ; checkpoints: runs/llm/last.bin
 # smaller model: --layers 2 --d-model 96 --heads 4 --d-ff 256
 ```

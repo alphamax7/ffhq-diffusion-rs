@@ -6,8 +6,9 @@
 
 use ffhq_diffusion_rs::cli;
 use ffhq_diffusion_rs::gpu::Gpu;
+use ffhq_diffusion_rs::jepa::{self, JepaConfig, JepaPredictor};
 use ffhq_diffusion_rs::llm_model::{
-    adamw_step, backward_dev, forward_dev, generate, load_ckpt, save_ckpt, LlmConfig, LlmDev,
+    adamw_step, backward_dev_with, forward_dev, generate, load_ckpt, save_ckpt, LlmConfig, LlmDev,
     LlmDevGrads, LlmWeights,
 };
 use ffhq_diffusion_rs::print_version;
@@ -36,6 +37,9 @@ struct Args {
     heads: usize,
     d_ff: usize,
     size: String,
+    jepa_lambda: f32,
+    jepa_horizon: usize,
+    jepa_hidden: usize,
 }
 
 fn default_args() -> Args {
@@ -59,6 +63,9 @@ fn default_args() -> Args {
         heads: 6,
         d_ff: 512,
         size: "tiny".to_string(),
+        jepa_lambda: 0.0,
+        jepa_horizon: 8,
+        jepa_hidden: 256,
     }
 }
 
@@ -76,6 +83,9 @@ fn parse_args() -> Result<Args, String> {
             "--d-model" => a.d_model = cli::usize_arg(&val, "--d-model")?,
             "--heads" => a.heads = cli::usize_arg(&val, "--heads")?,
             "--d-ff" => a.d_ff = cli::usize_arg(&val, "--d-ff")?,
+            "--jepa-lambda" => a.jepa_lambda = cli::f32_arg(&val, "--jepa-lambda")?,
+            "--jepa-horizon" => a.jepa_horizon = cli::usize_arg(&val, "--jepa-horizon")?,
+            "--jepa-hidden" => a.jepa_hidden = cli::usize_arg(&val, "--jepa-hidden")?,
             "--size" => {
                 let p = LlmConfig::preset(&val).ok_or_else(|| {
                     format!("--size must be tiny, small, medium or large, got {val}")
@@ -101,7 +111,8 @@ fn parse_args() -> Result<Args, String> {
                      \x20     [--seq N] [--lr F] [--wd F] [--size tiny|small|medium|large]\n\
                      \x20     [--layers N] [--d-model N] [--heads N]\n\
                      \x20     [--d-ff N] [--log-every N] [--save-every N] [--seed N] [--resume]\n\
-                     \x20     [--warmup N] [--val-every N] [--sample-every N]"
+                     \x20     [--warmup N] [--val-every N] [--sample-every N]\n\
+                     \x20     [--jepa-lambda F] [--jepa-horizon N] [--jepa-hidden N]"
                 );
                 std::process::exit(0);
             }
@@ -276,6 +287,39 @@ fn run() -> Result<(), String> {
         }
     };
 
+    // JEPA side loss (off unless --jepa-lambda > 0): a small predictor MLP guesses the
+    // hidden state `horizon` positions ahead, cosine loss with a stop-grad target.
+    let jcfg = JepaConfig {
+        horizon: a.jepa_horizon,
+        lambda: a.jepa_lambda,
+        hidden: a.jepa_hidden,
+    };
+    let jpath = format!("{}/jepa.bin", a.out);
+    let mut jpred: Option<JepaPredictor> = if a.jepa_lambda > 0.0 {
+        jcfg.check(a.seq)?;
+        let p = match if a.resume { load_jepa(&jpath, cfg.d_model, a.jepa_hidden) } else { None } {
+            Some(p) => {
+                println!("jepa predictor resumed from {jpath}");
+                p
+            }
+            None => JepaPredictor::init(cfg.d_model, a.jepa_hidden, a.seed ^ 0x4a45_5041),
+        };
+        println!(
+            "jepa: lambda {} horizon {} hidden {} ({} predictor params)",
+            jcfg.lambda,
+            jcfg.horizon,
+            jcfg.hidden,
+            p.n_params()
+        );
+        Some(p)
+    } else {
+        None
+    };
+    let mut jflat: Vec<f32> = jpred.as_ref().map(|p| p.to_flat()).unwrap_or_default();
+    let mut jm = vec![0f32; jflat.len()];
+    let mut jv = vec![0f32; jflat.len()];
+    let mut jgrad = vec![0f32; jflat.len()];
+
     let mut rng = Rng(a.seed.wrapping_add(0x9e3779b97f4a7c15));
     let t0 = Instant::now();
     let mut acc = vec![0f32; flat.len()];
@@ -289,11 +333,29 @@ fn run() -> Result<(), String> {
         let dev = LlmDev::upload(&gpu, &cfg, &w)?;
         let mut dgrads = LlmDevGrads::zeros(&gpu, &cfg)?;
         let mut loss_sum = 0f32;
+        let mut jloss_sum = 0f32;
         for _ in 0..a.batch {
             let pos = rng.below(train_len - a.seq - 1);
             let (tokens, targets) = corpus.window(pos, a.seq)?;
             let (loss, cache) = forward_dev(&gpu, &cfg, &dev, &tokens, &targets)?;
-            backward_dev(&gpu, &cfg, &dev, &cache, &mut dgrads)?;
+            // JEPA side loss: h = the post-final-RMSNorm hidden state (cache.hf); the
+            // gradient wrt h goes back through d_hf inside backward_dev_with
+            let dh_extra = if let Some(p) = jpred.as_ref() {
+                let h = cache.hf.to_vec()?;
+                let jl = jepa::jepa_term(p, &h, a.seq, cfg.d_model, &jcfg)?;
+                jloss_sum += jl.loss;
+                for (acc, g) in jgrad.iter_mut().zip(&jl.dparams) {
+                    *acc += g;
+                }
+                let mut dh = jl.dh;
+                for v in dh.iter_mut() {
+                    *v *= jcfg.lambda;
+                }
+                Some(dh)
+            } else {
+                None
+            };
+            backward_dev_with(&gpu, &cfg, &dev, &cache, &mut dgrads, dh_extra.as_deref())?;
             loss_sum += loss;
         }
         let g = dgrads.download()?;
@@ -319,6 +381,25 @@ fn run() -> Result<(), String> {
         );
         w = LlmWeights::from_flat(&cfg, &flat);
 
+        if let Some(p) = jpred.as_mut() {
+            let js = jcfg.lambda / a.batch as f32;
+            for g in jgrad.iter_mut() {
+                *g *= js;
+            }
+            let jn = jgrad.iter().map(|g| g * g).sum::<f32>().sqrt();
+            if jn > 1.0 {
+                let k = 1.0 / jn;
+                for g in jgrad.iter_mut() {
+                    *g *= k;
+                }
+            }
+            adamw_step(&mut jflat, &jgrad, &mut jm, &mut jv, step + 1, lr, 0.9, 0.999, 1e-8, 0.0);
+            *p = JepaPredictor::from_flat(cfg.d_model, a.jepa_hidden, &jflat)?;
+            for g in jgrad.iter_mut() {
+                *g = 0.0;
+            }
+        }
+
         let loss = loss_sum * scale;
         run_loss += loss;
         run_n += 1;
@@ -326,8 +407,13 @@ fn run() -> Result<(), String> {
         bar.set_postfix(&format!("loss {loss:.4}  lr {lr:.1e}  {ms_step:.0} ms/step"));
         if step % a.log_every == 0 || step + 1 == a.steps {
             let el = t0.elapsed().as_secs_f64();
+            let jtxt = if jpred.is_some() {
+                format!("  j {:.4}", jloss_sum / a.batch as f32)
+            } else {
+                String::new()
+            };
             bar.println(&format!(
-                "step {step:6}  loss {loss:8.4}  avg {:.4}  lr {:.2e}  |g| {norm:.2}  {:.1} ms/step",
+                "step {step:6}  loss {loss:8.4}  avg {:.4}  lr {:.2e}  |g| {norm:.2}  {:.1} ms/step{jtxt}",
                 run_loss / run_n as f32,
                 lr,
                 el * 1000.0 / (step + 1 - start_step) as f64
@@ -363,6 +449,9 @@ fn run() -> Result<(), String> {
         bar.inc(1);
         if (step + 1) % a.save_every == 0 || step + 1 == a.steps {
             save_ckpt(&ckpt, &cfg, step + 1, &flat)?;
+            if let Some(p) = jpred.as_ref() {
+                save_jepa(&jpath, cfg.d_model, a.jepa_hidden, &p.to_flat())?;
+            }
             let mut f = fs::File::create(format!("{}/last.txt", a.out))
                 .map_err(|e| format!("write step file: {e}"))?;
             writeln!(f, "{}", step + 1).ok();
@@ -371,4 +460,37 @@ fn run() -> Result<(), String> {
     bar.finish();
     println!("done: {} steps in {:.1} s", a.steps, t0.elapsed().as_secs_f64());
     Ok(())
+}
+
+/// `JEPA1` + d + hidden + f32 LE predictor weights.
+fn save_jepa(path: &str, d: usize, hidden: usize, flat: &[f32]) -> Result<(), String> {
+    let mut buf = Vec::with_capacity(16 + flat.len() * 4);
+    buf.extend_from_slice(b"JEPA1\0\0\0");
+    buf.extend_from_slice(&(d as u32).to_le_bytes());
+    buf.extend_from_slice(&(hidden as u32).to_le_bytes());
+    for v in flat {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    fs::write(path, &buf).map_err(|e| format!("save {path}: {e}"))
+}
+
+fn load_jepa(path: &str, d: usize, hidden: usize) -> Option<JepaPredictor> {
+    let buf = fs::read(path).ok()?;
+    if buf.len() < 16 || &buf[0..5] != b"JEPA1" {
+        return None;
+    }
+    let u = |i: usize| -> usize {
+        u32::from_le_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]) as usize
+    };
+    if u(8) != d || u(12) != hidden {
+        return None;
+    }
+    let n = (buf.len() - 16) / 4;
+    let flat: Vec<f32> = (0..n)
+        .map(|i| {
+            let o = 16 + i * 4;
+            f32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]])
+        })
+        .collect();
+    JepaPredictor::from_flat(d, hidden, &flat).ok()
 }

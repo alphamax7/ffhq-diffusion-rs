@@ -77,18 +77,29 @@ impl JepaConfig {
     }
 }
 
-/// One JEPA step: the loss and the gradient with respect to the hidden states.
+/// One JEPA term: the loss, the gradient wrt the hidden states, and the predictor's
+/// parameter gradients.
+pub struct JepaLoss {
+    /// Mean over the `rows - horizon` positions of `1 - cos(pred, target)`.
+    pub loss: f32,
+    /// Gradient wrt the hidden states, `[rows, d]`; non-zero on the `h_t` rows only.
+    /// The caller adds `lambda * dh` to the model's `d_hf`.
+    pub dh: Vec<f32>,
+    /// Gradient wrt the predictor's flat parameters (`JepaPredictor::to_flat` order).
+    pub dparams: Vec<f32>,
+}
+
+/// One JEPA step: the loss and the gradients.
 ///
-/// `h` is `[rows, d]` row-major. Returns `(loss, dh)` where `dh` has the same shape as
-/// `h` (the gradient of the JEPA term only; the caller adds `lambda * dh` to the model's
-/// `d_hf`). The target side is stop-gradient: only the predictor and the `h_t` side move.
+/// `h` is `[rows, d]` row-major. The target side is stop-gradient: only the predictor
+/// and the `h_t` side move.
 pub fn jepa_term(
     predictor: &JepaPredictor,
     h: &[f32],
     rows: usize,
     d: usize,
     cfg: &JepaConfig,
-) -> Result<(f32, Vec<f32>), String> {
+) -> Result<JepaLoss, String> {
     cfg.check(rows)?;
     if h.len() != rows * d {
         return Err(format!(
@@ -111,11 +122,11 @@ pub fn jepa_term(
     let pred = predictor.forward(x, n);
     let loss = cosine_loss(&pred, target, n, d);
     let dpred = cosine_loss_grad(&pred, target, n, d);
-    let (dhx, _param_grads) = predictor.backward(x, n, &dpred);
+    let (dhx, dparams) = predictor.backward(x, n, &dpred);
 
     let mut dh = vec![0f32; rows * d];
     dh[..n * d].copy_from_slice(&dhx);
-    Ok((loss, dh))
+    Ok(JepaLoss { loss, dh, dparams })
 }
 
 #[cfg(test)]
@@ -136,8 +147,11 @@ mod tests {
             hidden,
         };
 
-        let (loss, dh) = jepa_term(&pred, &h, rows, d, &cfg).unwrap();
+        let jl = jepa_term(&pred, &h, rows, d, &cfg).unwrap();
+        let loss = jl.loss;
+        let dh = &jl.dh;
         assert!(loss.is_finite() && loss >= 0.0 && loss <= 2.0, "loss {loss}");
+        assert_eq!(jl.dparams.len(), pred.n_params());
 
         // The target is stop-grad, so the finite difference must keep the target rows
         // fixed (they overlap the h_t rows for other positions) and perturb only h_t.

@@ -263,7 +263,9 @@ keeps all three on the GPU). At the UNet's measured ~200 GFLOP/s effective rate,
 
 ## 6c. JEPA side loss (experimental, `src/jepa/`)
 
-Host (CPU) maths on `[rows, d]` row-major hidden states; not yet wired into the trainer.
+Host (CPU) maths on `[rows, d]` row-major hidden states, wired into `llmtrain` behind
+`--jepa-lambda` (the gradient wrt `h` is added to `d_hf` in `backward_dev_with`; the
+predictor keeps its own AdamW state and `<out>/jepa.bin`).
 
 - `jepa_term(predictor, h, rows, d, cfg)` -> `(loss, dh)`: mean over the first `rows -
   horizon` positions of `1 - cos(P(h_t), sg(h_{t+horizon}))`; `dh` is non-zero only on the
