@@ -358,22 +358,26 @@ fn run() -> Result<(), String> {
 
     let mut bar = Progress::new(a.steps.saturating_sub(start_step), "train").with_unit("steps");
     while step < a.steps {
-        let mut x0 = Vec::with_capacity(a.batch * per);
-        for _ in 0..a.batch {
-            let idx = rng.below(ds.count);
-            x0.extend_from_slice(&ds.get(idx)?);
-        }
-        // one timestep per image, as the PyTorch reference does
-        let ts: Vec<usize> = (0..a.batch).map(|_| rng.below(timesteps)).collect();
-        let mut noise = vec![0f32; x0.len()];
-        for z in noise.iter_mut() {
-            *z = rng.normal();
-        }
-        let mut xt = vec![0f32; x0.len()];
-        for i in 0..x0.len() {
-            let ab_t = ab[ts[i / per]];
-            xt[i] = q_sample(x0[i] as f64, noise[i] as f64, ab_t) as f32;
-        }
+        // the batch (images, noise, x_t) is built on the host: time it under the profile
+        let (ts, noise, xt) = ffhq_diffusion_rs::prof::timed(&gpu, "host_batch", || -> Result<_, String> {
+            let mut x0 = Vec::with_capacity(a.batch * per);
+            for _ in 0..a.batch {
+                let idx = rng.below(ds.count);
+                x0.extend_from_slice(&ds.get(idx)?);
+            }
+            // one timestep per image, as the PyTorch reference does
+            let ts: Vec<usize> = (0..a.batch).map(|_| rng.below(timesteps)).collect();
+            let mut noise = vec![0f32; x0.len()];
+            for z in noise.iter_mut() {
+                *z = rng.normal();
+            }
+            let mut xt = vec![0f32; x0.len()];
+            for i in 0..x0.len() {
+                let ab_t = ab[ts[i / per]];
+                xt[i] = q_sample(x0[i] as f64, noise[i] as f64, ab_t) as f32;
+            }
+            Ok((ts, noise, xt))
+        })?;
 
         wc.clear(); // the weights changed last step
         let ts_f: Vec<f32> = ts.iter().map(|&t| t as f32).collect();

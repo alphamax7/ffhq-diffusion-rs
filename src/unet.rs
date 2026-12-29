@@ -1445,7 +1445,7 @@ pub fn forward_with_cache_ts(
     let h0 = cfg.image_size;
     let n = x.len() / (cfg.in_ch * h0 * h0);
     let nl = cfg.n_levels();
-    let (temb, emb, y1, z1) = time_embedding_cache_ts(m, ts);
+    let (temb, emb, y1, z1) = prof::timed(gpu, "host_temb_fwd", || time_embedding_cache_ts(m, ts));
 
     // the network runs channels-last: convert the NCHW input on the host, upload once
     let x_nhwc = kernels::nchw_to_nhwc(x, n, cfg.in_ch, h0, h0);
@@ -2173,34 +2173,37 @@ fn backward_impl(
 
     // time path: temb -> silu -> per-block tp -> time_mlp -> emb
     let d_silu_temb = prof::timed(gpu, "host_tp_dl", || d_silu_acc.to_vec())?;
-    let d_temb = kernels::silu_bwd(gpu, &cache.temb, &d_silu_temb)?;
-    let td = cfg.time_dim;
-    let td4 = td * 4;
-    let mut g_w2 = vec![0f32; td * td4];
-    let mut g_b2 = vec![0f32; td];
-    let mut dz1 = vec![0f32; n * td4];
-    for s in 0..n {
-        for o in 0..td {
-            let g = d_temb[s * td + o];
-            g_b2[o] += g;
-            for i in 0..td4 {
-                g_w2[o * td4 + i] += g * cache.z1[s * td4 + i];
-                dz1[s * td4 + i] += m.time_w2[o * td4 + i] * g;
+    let (g_w1, g_b1, g_w2, g_b2) = prof::timed(gpu, "host_temb_bwd", || -> Result<_, String> {
+        let d_temb = kernels::silu_bwd(gpu, &cache.temb, &d_silu_temb)?;
+        let td = cfg.time_dim;
+        let td4 = td * 4;
+        let mut g_w2 = vec![0f32; td * td4];
+        let mut g_b2 = vec![0f32; td];
+        let mut dz1 = vec![0f32; n * td4];
+        for s in 0..n {
+            for o in 0..td {
+                let g = d_temb[s * td + o];
+                g_b2[o] += g;
+                for i in 0..td4 {
+                    g_w2[o * td4 + i] += g * cache.z1[s * td4 + i];
+                    dz1[s * td4 + i] += m.time_w2[o * td4 + i] * g;
+                }
             }
         }
-    }
-    let dy1 = kernels::silu_bwd(gpu, &cache.y1, &dz1)?;
-    let mut g_w1 = vec![0f32; td4 * td];
-    let mut g_b1 = vec![0f32; td4];
-    for s in 0..n {
-        for o in 0..td4 {
-            let g = dy1[s * td4 + o];
-            g_b1[o] += g;
-            for i in 0..td {
-                g_w1[o * td + i] += g * cache.emb[s * td + i];
+        let dy1 = kernels::silu_bwd(gpu, &cache.y1, &dz1)?;
+        let mut g_w1 = vec![0f32; td4 * td];
+        let mut g_b1 = vec![0f32; td4];
+        for s in 0..n {
+            for o in 0..td4 {
+                let g = dy1[s * td4 + o];
+                g_b1[o] += g;
+                for i in 0..td {
+                    g_w1[o * td + i] += g * cache.emb[s * td + i];
+                }
             }
         }
-    }
+        Ok((g_w1, g_b1, g_w2, g_b2))
+    })?;
 
     Ok(UnetGrads {
         time_w1: g_w1,
@@ -2708,7 +2711,7 @@ impl WeightCache {
         }
         let b = Buffer::zeros(gpu, 9 * cin * cout)?;
         match self.dev_of(w) {
-            Some(src) => kernels::wt_conv3_dev_raw(gpu, src, b.ptr(), cin, cout)?,
+            Some(src) => prof::timed(gpu, "wt_transpose", || kernels::wt_conv3_dev_raw(gpu, src, b.ptr(), cin, cout))?,
             None => {
                 let t = kernels::transpose_conv_weight(w, cin, cout);
                 b.copy_from(&t)?;
@@ -2728,7 +2731,7 @@ impl WeightCache {
         }
         let b = Buffer::zeros(gpu, 9 * cout * cin)?;
         match self.dev_of(w) {
-            Some(src) => kernels::wt_dx3_dev_raw(gpu, src, b.ptr(), cin, cout)?,
+            Some(src) => prof::timed(gpu, "wt_transpose", || kernels::wt_dx3_dev_raw(gpu, src, b.ptr(), cin, cout))?,
             None => {
                 let t = kernels::transpose_conv_weight_dx(w, cin, cout);
                 b.copy_from(&t)?;
@@ -2748,7 +2751,7 @@ impl WeightCache {
         }
         let b = Buffer::zeros(gpu, cin * cout)?;
         match self.dev_of(w) {
-            Some(src) => kernels::wt_1x1_dev_raw(gpu, src, b.ptr(), cin, cout)?,
+            Some(src) => prof::timed(gpu, "wt_transpose", || kernels::wt_1x1_dev_raw(gpu, src, b.ptr(), cin, cout))?,
             None => {
                 let t = kernels::transpose_conv1x1_weight(w, cin, cout);
                 b.copy_from(&t)?;
