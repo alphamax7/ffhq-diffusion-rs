@@ -2,24 +2,6 @@
 //! branch targets and register bounds. These are exactly the mistakes that otherwise
 //! surface as a `ptxas` error only on a machine with a GPU.
 
-fn ptx_consts(src: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    while let Some(rel) = src[pos..].find("_PTX: &str = r#\"") {
-        let at = pos + rel;
-        let start = src[..at].rfind("pub const ").unwrap_or(0);
-        let name = src[start + "pub const ".len()..at].trim().to_string();
-        let body_start = at + "_PTX: &str = r#\"".len();
-        let body_end = match src[body_start..].find("\"#;") {
-            Some(e) => body_start + e,
-            None => break,
-        };
-        out.push((name, src[body_start..body_end].to_string()));
-        pos = body_end;
-    }
-    out
-}
-
 fn is_ident(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }

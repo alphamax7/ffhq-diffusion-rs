@@ -305,7 +305,7 @@ fn run() -> Result<(), String> {
     }
     // Descriptor arrays for the fused AdamW+EMA launch (one block per tensor): the five
     // device pointers of each tensor as two f32 words (u64, little endian) plus its length.
-    let mut pack_ptrs = |ptrs: &[Buffer]| -> Vec<f32> {
+    let pack_ptrs = |ptrs: &[Buffer]| -> Vec<f32> {
         let mut v = Vec::with_capacity(ptrs.len() * 2);
         for b in ptrs {
             let p = b.ptr();
