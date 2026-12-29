@@ -119,10 +119,10 @@ pub fn jepa_term(
     let x = &h[..n * d]; // h_t
     let target = &h[cfg.horizon * d..]; // h_{t+horizon}, stop-grad
 
-    let pred = predictor.forward(x, n);
+    let (pred, z) = predictor.forward_cached(x, n);
     let loss = cosine_loss(&pred, target, n, d);
     let dpred = cosine_loss_grad(&pred, target, n, d);
-    let (dhx, dparams) = predictor.backward(x, n, &dpred);
+    let (dhx, dparams) = predictor.backward_cached(x, &z, n, &dpred);
 
     let mut dh = vec![0f32; rows * d];
     dh[..n * d].copy_from_slice(&dhx);

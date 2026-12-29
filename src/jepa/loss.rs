@@ -144,7 +144,7 @@ mod tests {
     fn baseline_and_collapse_stats_are_sane() {
         let (rows, d, hz) = (10usize, 4usize, 2usize);
         // a smooth ramp: h_t and h_{t+2} are close, so the baseline cosine is high
-        let h: Vec<f32> = (0..rows * d).map(|i| (i / d) as f32).collect();
+        let h: Vec<f32> = (0..rows * d).map(|i| (i / d + 1) as f32).collect();
         let c = baseline_cosine(&h, rows, d, hz);
         assert!(c > 0.9, "ramp baseline cosine {c}");
         let (mean, min) = collapse_stats(&h, rows, d);

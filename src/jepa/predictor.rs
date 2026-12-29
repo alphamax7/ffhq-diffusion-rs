@@ -84,84 +84,93 @@ impl JepaPredictor {
 
     /// `x: [rows, d]` -> `[rows, d]`.
     pub fn forward(&self, x: &[f32], rows: usize) -> Vec<f32> {
+        self.forward_cached(x, rows).0
+    }
+
+    /// Forward that also returns the pre-activations `z: [rows, hidden]` for backward.
+    pub fn forward_cached(&self, x: &[f32], rows: usize) -> (Vec<f32>, Vec<f32>) {
         let (d, h) = (self.d, self.hidden);
         let mut out = vec![0f32; rows * d];
-        let mut act = vec![0f32; h];
-        for r in 0..rows {
-            let xr = &x[r * d..(r + 1) * d];
-            for k in 0..h {
-                let mut z = self.b1[k];
-                for j in 0..d {
-                    z += xr[j] * self.w1[j * h + k];
-                }
-                act[k] = silu(z);
+        let mut z = vec![0f32; rows * h];
+        for ((xr, or), zr) in x
+            .chunks_exact(d)
+            .zip(out.chunks_exact_mut(d))
+            .zip(z.chunks_exact_mut(h))
+            .take(rows)
+        {
+            zr.copy_from_slice(&self.b1);
+            for (&xj, wr) in xr.iter().zip(self.w1.chunks_exact(h)) {
+                axpy(zr, xj, wr);
             }
-            let or = &mut out[r * d..(r + 1) * d];
-            for i in 0..d {
-                let mut y = self.b2[i];
-                for k in 0..h {
-                    y += act[k] * self.w2[k * d + i];
-                }
-                or[i] = y;
+            or.copy_from_slice(&self.b2);
+            for (&zk, wr) in zr.iter().zip(self.w2.chunks_exact(d)) {
+                axpy(or, silu(zk), wr);
             }
         }
-        out
+        (out, z)
     }
 
     /// Backward: `(dx, dparams)` where `dx` is `[rows, d]` and `dparams` is flat in
     /// `to_flat` order (`w1, b1, w2, b2`).
     pub fn backward(&self, x: &[f32], rows: usize, dy: &[f32]) -> (Vec<f32>, Vec<f32>) {
+        let z = self.forward_cached(x, rows).1;
+        self.backward_cached(x, &z, rows, dy)
+    }
+
+    /// [`Self::backward`] reusing the `z` from [`Self::forward_cached`].
+    pub fn backward_cached(
+        &self,
+        x: &[f32],
+        z: &[f32],
+        rows: usize,
+        dy: &[f32],
+    ) -> (Vec<f32>, Vec<f32>) {
         let (d, h) = (self.d, self.hidden);
-        let mut dw1 = vec![0f32; d * h];
-        let mut db1 = vec![0f32; h];
-        let mut dw2 = vec![0f32; h * d];
-        let mut db2 = vec![0f32; d];
+        let mut params = vec![0f32; self.n_params()];
+        let (dw1, rest) = params.split_at_mut(d * h);
+        let (db1, rest) = rest.split_at_mut(h);
+        let (dw2, db2) = rest.split_at_mut(h * d);
         let mut dx = vec![0f32; rows * d];
-        let mut z = vec![0f32; h];
-        let mut act = vec![0f32; h];
+        let mut dz = vec![0f32; h];
 
         for r in 0..rows {
             let xr = &x[r * d..(r + 1) * d];
             let dyr = &dy[r * d..(r + 1) * d];
-            for k in 0..h {
-                let mut v = self.b1[k];
-                for j in 0..d {
-                    v += xr[j] * self.w1[j * h + k];
-                }
-                z[k] = v;
-                act[k] = silu(v);
+            let zr = &z[r * h..(r + 1) * h];
+            for (k, (w2r, g2r)) in self.w2.chunks_exact(d).zip(dw2.chunks_exact_mut(d)).enumerate() {
+                dz[k] = dot(dyr, w2r) * silu_grad(zr[k]);
+                axpy(g2r, silu(zr[k]), dyr);
             }
-            // dact -> dz
-            let mut dz = vec![0f32; h];
-            for k in 0..h {
-                let mut dact = 0f32;
-                for i in 0..d {
-                    dact += dyr[i] * self.w2[k * d + i];
-                    dw2[k * d + i] += act[k] * dyr[i];
-                }
-                dz[k] = dact * silu_grad(z[k]);
-                db1[k] += dz[k];
-            }
-            for i in 0..d {
-                db2[i] += dyr[i];
-            }
-            for j in 0..d {
-                let mut acc = 0f32;
-                for k in 0..h {
-                    acc += dz[k] * self.w1[j * h + k];
-                    dw1[j * h + k] += xr[j] * dz[k];
-                }
-                dx[r * d + j] = acc;
+            axpy(db1, 1.0, &dz);
+            axpy(db2, 1.0, dyr);
+            let dxr = &mut dx[r * d..(r + 1) * d];
+            for (j, (w1r, g1r)) in self.w1.chunks_exact(h).zip(dw1.chunks_exact_mut(h)).enumerate() {
+                dxr[j] = dot(&dz, w1r);
+                axpy(g1r, xr[j], &dz);
             }
         }
-
-        let mut params = Vec::with_capacity(self.n_params());
-        params.extend_from_slice(&dw1);
-        params.extend_from_slice(&db1);
-        params.extend_from_slice(&dw2);
-        params.extend_from_slice(&db2);
         (dx, params)
     }
+}
+
+/// `y += a * x`
+fn axpy(y: &mut [f32], a: f32, x: &[f32]) {
+    for (y, &x) in y.iter_mut().zip(x) {
+        *y += a * x;
+    }
+}
+
+/// Dot product in 8 lanes, so the compiler can vectorise it.
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let (ca, cb) = (a.chunks_exact(8), b.chunks_exact(8));
+    let tail: f32 = ca.remainder().iter().zip(cb.remainder()).map(|(x, y)| x * y).sum();
+    let mut acc = [0f32; 8];
+    for (x, y) in ca.zip(cb) {
+        for i in 0..8 {
+            acc[i] += x[i] * y[i];
+        }
+    }
+    acc.iter().sum::<f32>() + tail
 }
 
 #[cfg(test)]
