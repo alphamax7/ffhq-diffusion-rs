@@ -7,8 +7,8 @@
 use ffhq_diffusion_rs::cli;
 use ffhq_diffusion_rs::gpu::Gpu;
 use ffhq_diffusion_rs::llm_model::{
-    adamw_step, backward_dev, forward, forward_dev, generate, load_ckpt, save_ckpt, LlmConfig,
-    LlmDev, LlmDevGrads, LlmWeights,
+    adamw_step, backward_dev, forward_dev, generate, load_ckpt, save_ckpt, LlmConfig, LlmDev,
+    LlmDevGrads, LlmWeights,
 };
 use ffhq_diffusion_rs::print_version;
 use ffhq_diffusion_rs::progress::Progress;
@@ -250,6 +250,21 @@ fn run() -> Result<(), String> {
         data_len
     );
 
+    // A fixed validation set: `val_windows` windows spread evenly over the held-out tail.
+    // The old code drew one window that moved with the step, so consecutive val losses were
+    // not comparable (1.01 at step 1100 then 1.82 at step 1300 for the same weights' run).
+    const VAL_WINDOWS: usize = 16;
+    let mut val_windows: Vec<(Vec<u32>, Vec<u32>)> = Vec::with_capacity(VAL_WINDOWS);
+    if a.val_every > 0 {
+        let span = val_bytes.saturating_sub(a.seq + 1).max(1);
+        for i in 0..VAL_WINDOWS {
+            let off = val_start + (i * span) / VAL_WINDOWS;
+            let off = off.min(data_len - a.seq - 1);
+            val_windows.push(corpus.window(off, a.seq)?);
+        }
+        println!("val: {} fixed windows of {} tokens", val_windows.len(), a.seq);
+    }
+
     let lr_at = |step: usize| -> f32 {
         let warm = a.warmup.max(1);
         if step < warm {
@@ -320,15 +335,20 @@ fn run() -> Result<(), String> {
             run_loss = 0.0;
             run_n = 0;
         }
-        if a.val_every > 0 && (step % a.val_every == 0 || step + 1 == a.steps) {
-            let vpos = val_start + (step * 131) % (val_bytes.saturating_sub(a.seq + 1)).max(1);
-            let vpos = vpos.min(data_len - a.seq - 1);
-            let (vt, vtar) = corpus.window(vpos, a.seq)?;
-            let o = forward(&gpu, &cfg, &w, &vt, &vtar);
+        if a.val_every > 0 && !val_windows.is_empty() && (step % a.val_every == 0 || step + 1 == a.steps) {
+            // the weights changed this step: upload once, then run the fixed windows
+            let vdev = LlmDev::upload(&gpu, &cfg, &w)?;
+            let mut vsum = 0f32;
+            for (vt, vtar) in &val_windows {
+                let (l, _c) = forward_dev(&gpu, &cfg, &vdev, vt, vtar)?;
+                vsum += l;
+            }
+            let vloss = vsum / val_windows.len() as f32;
             bar.println(&format!(
-                "        val loss {:.4}  (ppl {:.1})",
-                o.loss,
-                o.loss.exp()
+                "        val loss {:.4}  (ppl {:.1})  over {} fixed windows",
+                vloss,
+                vloss.exp(),
+                val_windows.len()
             ));
         }
         if a.sample_every > 0 && step % a.sample_every == 0 {

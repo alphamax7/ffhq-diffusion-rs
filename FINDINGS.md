@@ -263,6 +263,10 @@ keeps all three on the GPU). At the UNet's measured ~200 GFLOP/s effective rate,
 
 ## 7. Trainer and data facts
 
+- LLM validation uses 16 **fixed** windows spread over the held-out tail and averages
+  their loss (`val: 16 fixed windows of 128 tokens` at startup). Before that the window
+  moved with the step (`val_start + step*131 % span`), so consecutive val losses were
+  not comparable (a medium run read 1.01 at step 1100 and 1.82 at step 1300).
 - The LLM corpus `data/text.bin` is raw UTF-8 bytes (vocab 256). `tools/fetch_text.py`
   streams `TinyStories-train.txt` (1,924,281,556 bytes = 1835 MB) and resumes with a
   `Range` header, so `--mb 1800` appends to an existing 200 MB file. `llmtrain` reads
