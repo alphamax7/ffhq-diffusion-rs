@@ -9,6 +9,8 @@
 
 use std::fs;
 
+use std::time::Instant;
+
 use ffhq_diffusion_rs::cli;
 use ffhq_diffusion_rs::ckpt;
 use ffhq_diffusion_rs::diffusion::{alphas_cumprod, cosine_betas};
@@ -26,6 +28,7 @@ struct Args {
     use_ema: bool,
     tc: bool,
     ppm: bool,
+    autotune: bool,
 }
 
 fn default_args() -> Args {
@@ -38,13 +41,14 @@ fn default_args() -> Args {
         use_ema: true,
         tc: true,
         ppm: false,
+        autotune: false,
     }
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut a = default_args();
     let mut sc = cli::Scanner::new();
-    while let Some((key, val)) = sc.next(&["--no-tc", "--tc", "--ppm", "--help", "-h"])? {
+    while let Some((key, val)) = sc.next(&["--no-tc", "--tc", "--ppm", "--autotune", "--help", "-h"])? {
         match key.as_str() {
             "--ckpt" => a.ckpt = val,
             "--out" => a.out = val,
@@ -61,11 +65,12 @@ fn parse_args() -> Result<Args, String> {
             "--no-tc" => a.tc = false,
             "--tc" => a.tc = true,
             "--ppm" => a.ppm = true,
+            "--autotune" => a.autotune = true,
             "--help" | "-h" => {
                 println!(
                     "sample --ckpt runs/ffhq64/last.bin --out runs/ffhq64/samples\n\
                      \x20     [--count 16] [--steps 50] [--seed 0] [--weights ema|raw]\n\
-                     \x20     [--no-tc] [--ppm]   (PNG is the default output)"
+                     \x20     [--no-tc] [--autotune] [--ppm]   (PNG is the default output)"
                 );
                 std::process::exit(0);
             }
@@ -220,6 +225,22 @@ fn run() -> Result<(), String> {
         .map(|i| ((1.0 - i as f64 / (a.steps.max(2) as f64 - 1.0)) * last).round() as usize)
         .collect();
 
+    if a.autotune {
+        let shapes = unet::conv3_shapes(&model);
+        let t0 = Instant::now();
+        let plan = unet::autotune_conv3(&gpu, &shapes)?;
+        let parts: Vec<String> = shapes
+            .iter()
+            .filter_map(|&(cin, cout)| {
+                plan.conv3
+                    .get(&(cin, cout))
+                    .map(|v| format!("{cin}->{cout}:{}", v.name()))
+            })
+            .collect();
+        println!("autotune ({:.1}s): {}", t0.elapsed().as_secs_f64(), parts.join("  "));
+        unet::set_kernel_plan(plan);
+    }
+
     // the device NHWC path with a weight cache: ~2.4x the host NCHW path per DDIM step
     let mut wc = unet::WeightCache::new();
 
@@ -229,6 +250,7 @@ fn run() -> Result<(), String> {
         *v = rng.normal();
     }
 
+    let t_start = Instant::now();
     let mut bar = Progress::new(seq.len(), "ddim").with_unit("steps");
     for i in 0..seq.len() {
         let t = seq[i];
@@ -242,12 +264,20 @@ fn run() -> Result<(), String> {
                 x[j] = ((x[j] - s1 * eps[j]) * s2).clamp(-1.0, 1.0);
             }
         } else {
-            x = kernels::ddim_step(&gpu, &x, &eps, ab[t] as f32, ab[seq[i + 1]] as f32, a.tc)?;
+            x = kernels::ddim_step(&gpu, &x, &eps, ab[t] as f32, ab[seq[i + 1]] as f32, true)?;
         }
         bar.set_postfix(&format!("t={t}"));
         bar.inc(1);
     }
     bar.finish();
+    let ms = t_start.elapsed().as_secs_f64() * 1000.0;
+    println!(
+        "{:.1} ms/step  ({:.1} s for {} steps, {} images)",
+        ms / seq.len() as f64,
+        ms / 1000.0,
+        seq.len(),
+        a.count
+    );
 
     fs::create_dir_all(&a.out).map_err(|e| format!("mkdir {}: {e}", a.out))?;
     let ext = if a.ppm { "ppm" } else { "png" };

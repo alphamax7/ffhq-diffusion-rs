@@ -529,3 +529,38 @@ fn diag_occupancy() {
         );
     }
 }
+
+/// Sampling speed: the device forward at the sampler's batch, tc vs fp32, plus the
+/// host-side DDIM step. Prints ms per DDIM step and the total for 50 steps.
+#[test]
+#[ignore]
+fn bench_sample() {
+    ffhq_diffusion_rs::print_version();
+    let gpu = Gpu::new().expect("CUDA driver required for the bench");
+    let m = unet::random_unet(unet::ffhq64_config(), 0x1234_5678_9abc_def0);
+    let per = 3 * 64 * 64;
+
+    for count in [1usize, 16] {
+        let x: Vec<f32> = (0..count * per).map(|i| ((i % 19) as f32 - 9.0) * 0.01).collect();
+        let ts = vec![500.0f32; count];
+        let mut wc = unet::WeightCache::new();
+        for (tag, tc) in [("tc", true), ("fp32", false)] {
+            let (ms, _out) = best3(|| {
+                unet::forward_with_cache_ts(&gpu, &m, &x, &ts, tc, &mut wc).expect("forward failed")
+            });
+            println!(
+                "bench  sample fwd {tag:<4} n={count:<2}           {ms:8.2} ms/step   {:6.1} s for 50 steps",
+                ms * 50.0 / 1000.0
+            );
+        }
+    }
+
+    // the host-side DDIM step (upload x + eps, launch, download)
+    let count = 16usize;
+    let x: Vec<f32> = (0..count * per).map(|i| ((i % 19) as f32 - 9.0) * 0.01).collect();
+    let eps: Vec<f32> = x.iter().map(|v| *v * 0.1).collect();
+    let (ms, _) = best3(|| {
+        kernels::ddim_step(&gpu, &x, &eps, 0.5, 0.25, true).expect("ddim_step failed")
+    });
+    println!("bench  sample ddim_step n=16          {ms:8.2} ms");
+}
