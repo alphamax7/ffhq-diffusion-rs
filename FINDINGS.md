@@ -33,16 +33,16 @@ From the 11-test suite (`cargo test --release -- --nocapture`):
 | m7 groupnorm fwd | y 2.38e-7, mean 5.59e-9, rstd 2.38e-7 |
 | m7 groupnorm bwd | dx 1.19e-7, dgamma 1.19e-7, dbeta 0 |
 | m8 attention fwd (bh2 n8 d4) | 1.49e-8 |
-| m8 attention bwd | dQ 3.73e-9, dK 7.45e-9, dV 2.24e-8 |
+| m8 attention bwd | dQ 3.73e-9, dK 7.45e-9, dV 2.79e-8 |
 | m9 UNet forward vs PyTorch (192 values, t=500) | 1.31e-6 |
 | m10 AdamW 3 steps | p 2.38e-7, m 7.45e-9, v 2.91e-11 |
 | m10 EMA | 0 |
 | m11 DDIM t=500→250 | 5.96e-8; 5-step loop 0 |
 | m12 train-step loss | 1.099537 (torch 1.099536) |
-| m12 grads | 2.38e-7 (tensor 102 of 128) |
+| m12 grads | 2.39e-7 (tensor 102 of 128) |
 | m12 AdamW step vs torch | 1.01e-7 (tensor 28), 3425 of 48851 near-zero-grad elements skipped |
 | gemm tf32 vs fp32 | 8.49e-5 (64³), 1.05e-4 (33×45×17), 1.34e-4 (128×96×40) |
-| UNet tc vs fp32 | fwd 1.01e-3, grads 6.31e-3 (tensor 71) |
+| UNet tc vs fp32 | fwd 1.01e-3, grads 4.81e-3 (tensor 21) |
 
 Tolerances in the tests: 1e-5 for fp32 forward parity, 1e-4 for the fp32 conv test,
 2e-3 relative for tf32 GEMM/conv, 1e-2 for tc gradients.
@@ -136,6 +136,11 @@ Tolerances in the tests: 1e-5 for fp32 forward parity, 1e-4 for the fp32 conv te
 | `llm_model` overfit loss rose 3.49 → 3.77 | test bug: `forward`/`backward` used the initial weights, only the reported loss used the updated ones | 5b21cd7 |
 | `bench_ops` raw lines read 0.01 ms after the module cache | a launch is async; timing it alone measures the host call (the old `cuModuleLoadDataEx` had been synchronising) | e578f37 |
 | loss 111 instead of 55 after `--autotune` | the autotuner picked f16 for every shape; activations exceed the f16 range | 003f698 |
+| loss stuck at 1.694–1.697, `corr ≈ 0`, `p_rms ≈ 0.04`, every initial weight ≤ 0 | `next_u32` returned `state >> 33` (31 bits), so `next_f32` (`>> 8` of that, /2²⁴) covered **[0, 0.5)**: the noise had variance 1 + ln 2 = 1.693 (so "predict nothing" scored 1.693) and `vec()` put every weight in [−bound, 0) | b2fa73a |
+| initial loss 55 instead of ~2 (output RMS 7.4) | every weight was a fixed U(−0.05, 0.05) ignoring fan_in; PyTorch uses Kaiming U(−1/√fan_in) and zero-inits the attention `proj` | a008c7f |
+| `error: copy_from: buffer holds 16384 floats, got 0` | after the tp grads became device-computed (sink, empty host vector) the trainer still uploaded `grads[i]` | d309748 |
+| `device_train` showed diff 0 for the tp tensors | the test took an empty host grad as "diff 0"; it now reads the sink buffer | d309748 |
+| `cannot find module or crate prof` (E0433) | `unet.rs` called `prof::timed` without `use crate::prof;` | 550c30f |
 
 ## 6. Performance (RTX 3050 Laptop, bench `--ignored --nocapture`)
 
@@ -205,6 +210,41 @@ History of the big steps:
   takes tap (dy, dx) only when (y−dy) and (x−dx) are both even, and reads dY at
   ((y−dy)/2, (x−dx)/2). dW accumulates over the output pixels (n·ho·wo).
 
+### Profile-driven round (FFHQ_PROFILE=1, 20 steps, batch 8)
+
+`src/prof.rs` times an op and synchronises after it, so the sum is real kernel time and
+the **sync itself costs ~0.44 ms per op** (503 timed ops per step = ~220 ms of the
+profiled step time). Read shares, not absolutes: the profiled total is 258 ms/step while
+the unprofiled step is ~311 ms.
+
+| op (share of 258 ms/step) | ms/step | per call |
+| --- | --- | --- |
+| conv3_bwd (dX + dW + fused dB) | 89.7 | 2.19 ms × 41 |
+| attention_bwd | 25.4 | 5.09 ms × 5 |
+| conv3_fwd (+ fused residual epilogue) | 34.2 | 0.65 / 0.59 ms |
+| conv1x1_bwd / fwd | 15.4 / 4.5 | 0.59 / 0.17 ms |
+| gn_silu bwd / fwd | 8.7 / 6.8 | 0.21 / 0.16 ms |
+| **host_temb_bwd** (time MLP backward) | 21.6 | 21.55 ms |
+| **wt_transpose** (132 weight transposes) | 16.3 | 0.12 ms |
+| **host_temb_fwd** | 8.4 | 8.41 ms |
+| **host_batch** (images + noise + x_t) | 6.6 | 6.57 ms |
+| host_tp_dl (one download per backward) | 0.14 | — |
+
+What each round changed:
+
+- **Split-K dW** (`conv3_nhwc_dw_tc_split`, `gemm_tc_split`): the dW kernels loop over all
+  pixels in one block, so their grids were 36 (3×3) and 4 (1×1) blocks on 14 SMs.
+  A/B in one process (`bench_dw_split`): conv3 dW **1.53×**, conv1x1 dW **2.99×**,
+  identical results (rel 5.6e-5). nsplit = ⌈128 / base_blocks⌉ clamped to [1, 16].
+- **Bias gradient fused into the split dW kernel** (A7 partial): one launch and one pass
+  over `dy` fewer per conv site (41 sites/step). A true dX+dW kernel was rejected: dX is
+  parallel over pixels and dW over weights, so a fused block needs ~37 M atomics per call
+  against 147 k today.
+- **Time projection on device**: forward `tp = t_silu @ tp_wᵀ + tp_b` (gemm), backward
+  `g_tpw = d_tpᵀ @ t_silu`, `g_tpb = colsum(d_tp)` (new `ptx/colsum_rows.ptx`),
+  `d_silu_temb += d_tp @ tp_w` into a device accumulator. Replaced 18 host loops and
+  18 `d_tp` downloads per backward with **one** download.
+
 ## 7. Trainer and data facts
 
 - `tools/export_bin.py` packs an image folder into the flat binary the trainer reads
@@ -222,6 +262,15 @@ History of the big steps:
   `WeightCache`), not the host NCHW `forward`: 66.6 ms vs 158.3 ms per DDIM step at n=1.
 - `FFHQ_DEBUG=1` makes `forward_with_cache` print the first stage whose tensor goes
   non-finite (used to localise the NaN to the down attention block).
+- The log line prints, besides the loss: the per-image `t` range, the loss split into
+  low/mid/high noise, `[fwd bwd opt sync]`, `corr` (correlation of the prediction with the
+  noise) and `p_rms` (prediction RMS), then the gradient and weight RMS of four tensors
+  (slots 6, 8, 20, 100). `corr ≈ 0` with `loss = 1 + p_rms²` is the signature of a
+  constant-output collapse; a healthy run has corr rising toward ~0.9 and loss below 1.0.
+- Weight init matches PyTorch: Kaiming uniform U(−1/√fan_in) per conv/linear, attention
+  `proj` zero-initialised. Initial loss is then ~2 (output RMS ~1), not 55.
+- `Rng` is a 64-bit LCG; `next_u32` returns the top 32 bits and `next_f32` 24 of those
+  ([0, 1)), `normal()` is Box-Muller. Two unit tests pin the range and the unit variance.
 - `--autotune` times the conv3 variants (fp32 / tc / f16 / tc-db) per (cin, cout) shape
   at startup and installs a `KernelPlan`; a variant is rejected when its output differs
   from fp32 by more than 2e-2 on data scaled to the activations' real magnitude (4e5).
@@ -243,20 +292,30 @@ keeps the op-level timing harness, `bench_sweep`, `diag_shapes`, `diag_occupancy
 (regs / shared / blocks per SM from the driver) and `diag_f16`. `tests/llm.rs` (5 kernel
 parity tests) and `tests/llm_model.rs` (overfit on one batch) cover the LLM stack.
 `tests/ptx_lint.rs` checks every `.ptx` file without a GPU: header lines, entry name,
-`.maxntid`, branch targets, register bounds (89 files, 93 entries).
+`.maxntid`, branch targets, register bounds (93 files, 97 entries). `tests/device_train.rs`
+compares the trainer's own path (device-bound weights, GradSink, fused AdamW) with the host
+reference; `bench_dw_split` A/Bs the split-K dW kernels in one process. The lib tests are 3
+progress tests + 2 RNG tests (range and unit variance).
 
 The PTX kernels themselves live in `ptx/*.ptx` and are pulled in with `include_str!`;
 `src/kernels.rs` is 5.3 k lines of launchers, down from 23.6 k.
 
 ## 9. Still open
 
-- Multi-output backward conv (dX and dW in one kernel): estimated 1.05–1.08× on the
-  backward, which is 200 of the 311 ms.
+- Time MLP on the device: `host_temb_bwd` (21.6 ms/step) + `host_temb_fwd` (8.4 ms/step)
+  is the largest remaining host cost — two gemms forward, two back, plus `colsum_rows`
+  for the biases (the same treatment the tp path already got).
+- One transpose launch per step instead of 132 (`wt_transpose` 16.3 ms/step): a kernel
+  taking a descriptor list of (src, dst, cin, cout), like `adamw_ema_multi`.
+- Attention backward rewrite (25.4 ms/step, 5.09 ms/call): the kernel accumulates dK/dV
+  with `bh · n² · d` = 67 M atomics per call at 256 tokens; a two-pass version (store dS,
+  then a dK/dV kernel parallel over j) should land near 3× faster.
 - Remove the global `--f16` / `--db` / `--wino` switches now that `KernelPlan` exists
   (`bench_sweep` still drives them).
 - A real error type instead of `Result<T, String>` (the CUDA code is lost at the call site).
-- Split the 868-line `tests/milestones.rs` into per-topic files.
 - Winograd backward (the forward is in, opt-in via `--wino`).
 - CUDA graph capture: launch overhead is ~2-3 ms of a 311 ms step, not worth it yet.
 - fp16: the kernels are correct at kernel level but saturate on this model's activations
   (see rule 15); per-tensor scaling would be needed to use them.
+- Multi-output dX+dW conv: analysed and rejected with the current tiling (see §6); the
+  bias gradient is already fused into the dW kernel.

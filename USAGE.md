@@ -107,7 +107,7 @@ Outputs:
 Log line:
 
 ```
-step     10  loss  56.7514    311.5 ms/step  t=188..983 (per image)  by t: low 59.232 | mid 58.708 | high 52.247  [fwd   66.6 bwd  205.3 opt   1.4 sync   9.0]
+step    100  loss  49.5523    356.9 ms/step  t=71..773 (per image)  by t: low  51.960 | mid  49.264 | high  47.465  [fwd   84.3 bwd  203.6 opt   0.8 sync  11.0]  corr  0.412 p_rms  3.15  g 7.08e-2,5.40e-4,4.31e-4,7.07e-5 | w 9.98e-1,2.91e-2,2.89e-2,2.89e-2
 ```
 
 `[fwd bwd opt sync]` splits the step: forward, backward, optimiser (AdamW + EMA) and the
@@ -118,6 +118,13 @@ opt ~1.5, sync ~9 ms. With `--autotune` the startup line also prints the plan, e
 `t=lo..hi` is the range of the batch's timesteps, `by t:` is the per-sample loss split into
 `t < 333`, `333..666`, `>= 666` (reset each log). On a non-finite loss the trainer stops
 and prints how many of pred / grads / weights were non-finite.
+
+`corr` is the correlation between the prediction and the noise for that step and `p_rms`
+the prediction RMS: `corr ≈ 0` with `loss ≈ 1 + p_rms²` means the network outputs a
+constant (a collapsed run) — a healthy run has `corr` climbing toward ~0.9 and the loss
+falling below 1.0. `g` and `w` are the gradient and weight RMS of four tensors (slots 6,
+8, 20, 100: `init_w`, a norm weight, a resblock conv weight, a late conv weight); `g`
+falling to 1e-7 with `w` frozen is the other collapse signature.
 
 ---
 
@@ -426,11 +433,14 @@ cargo test --release -- --nocapture        # 11 milestones + llm + llm_model + p
   no per-step host<->device weight copy (it was ~112 MB per step). Sub-slices (the
   attention q/k/v projections are slices of one `qkv_w`) resolve to the bound buffer plus
   an offset.
-- The time embedding MLP and the per-resblock time projection are still computed on the
-  host, so those 40 tensors (`unet::host_read_flags`) are refreshed each step (~4 MB
-  instead of 56 MB) with `unet::refresh_host_tensors`. Everything else host-side is only
-  refreshed when a checkpoint or a sample is written. Winograd still needs host weights
-  and keeps the old sync path (`--wino`).
+- The time embedding MLP is still computed on the host, so those 40 tensors
+  (`unet::host_read_flags`) are refreshed each step (~4 MB instead of 56 MB) with
+  `unet::refresh_host_tensors`. The per-resblock time projection moved to the device
+  (`time_proj_forward` = gemm; backward = two gemms + `colsum_rows`), which removed 18
+  host loops and 18 device-to-host syncs per backward; `tp_w` / `tp_b` stay in the
+  host-refresh list because the bias add reads `tp_b` on the host. Everything else
+  host-side is only refreshed when a checkpoint or a sample is written. Winograd still
+  needs host weights and keeps the old sync path (`--wino`).
 - Gradients are captured on the device too: `unet::backward_into(gpu, m, cache, d_out,
   tc, wc, &GradSink { bufs: &g_dev })` copies each finished gradient buffer into its
   device slot with `Buffer::copy_to` (`cuMemcpyDtoD`) instead of downloading it, so the
@@ -466,8 +476,19 @@ cargo test --release -- --nocapture        # 11 milestones + llm + llm_model + p
 - Bench (`--ignored`): `bench_ops` (per-op), `bench_unet_64` (whole UNet, n=1),
   `diag_occupancy` (regs / shared / blocks per SM) and `diag_f16`.
   GPU clocks drift between runs, so compare ratios inside one run.
-- Current numbers: 311 ms/step at batch 8 (fwd 62-72, bwd 200, opt 1.4, sync 9); conv3
-  kernel-only 0.12 ms; see `FINDINGS.md` §6 for the full table.
+- The weight-gradient (dW) kernels are split over the pixel loop
+  (`conv3_nhwc_dw_tc_split`, `gemm_tc_split`): the plain kernels loop over every pixel in
+  one block (36 blocks for the 3x3 dW, 4 for the 1x1 on 14 SMs), the split ones launch
+  `nsplit = ceil(128 / base_blocks)` blocks and accumulate with atomics. In-process A/B
+  (`bench_dw_split`): 1.53x for the 3x3, 2.99x for the 1x1. The bias gradient is fused
+  into the split dW kernel, so the separate `conv3_nhwc_db_raw` launch is gone when the
+  split path is used (the `db` buffers are zero-initialised).
+- `FFHQ_PROFILE=1` times 58 call sites (`src/prof.rs`) and prints a sorted table at the
+  end of a training run. Every timed op is followed by a sync (~0.44 ms), so the profiled
+  step time is ~220 ms longer than the real one: compare shares, not totals.
+- Current numbers: ~311 ms/step at batch 8 (fwd ~65, bwd ~200, opt 1.4, sync 9), though
+  runs drift 30-50 % with GPU clocks; conv3 kernel-only 0.12 ms; see `FINDINGS.md` §6 for
+  the full table and the per-op profile.
 
 ---
 
@@ -484,6 +505,8 @@ cargo test --release -- --nocapture        # 11 milestones + llm + llm_model + p
 | `cuMemAlloc failed` | pool exhausted (or the context already faulted); free buffers or raise the pool size in `gpu.rs` |
 | stale results after `git pull` | `cargo clean` — extracted files can keep old mtimes and cargo reuses old binaries |
 | `not an FFHQ64 binary` | repack the dataset with `tools/export_bin.py` |
+| `error: copy_from: buffer holds N floats, got 0` | a device-computed gradient reached the host-grad upload with an empty vector; the trainer now uploads only when `grads[i].len() == weights[i].len()` |
+| loss stuck near 1.69, `corr ≈ 0`, weights barely moving | the constant-output collapse: check the RNG (`next_u32` must return 32 bits, `normal()` variance 1) and that the weight init scales with fan_in |
 
 ---
 
@@ -602,12 +625,12 @@ itself when stderr is not a terminal or `NO_PROGRESS` is set in the environment.
 | file | what is in it |
 | --- | --- |
 | `src/gpu.rs` | driver bindings, `Gpu`, `Buffer`, `Module`, `Function`, allocation pool |
-| `src/kernels.rs` | all PTX kernels, host wrappers and `*_raw` launchers |
+| `src/kernels.rs` | host wrappers and `*_raw` launchers for the kernels in `ptx/` |
 | `src/unet.rs` | UNet config/weights, forward/backward (device arena), `WeightCache`, RNG |
 | `src/diffusion.rs` | cosine schedule, `q_sample` |
 | `src/data.rs` | FFHQ64 binary dataset reader |
 | `src/ckpt.rs` | checkpoint format |
-| `ptx/` | one `.ptx` file per kernel (89), loaded with `include_str!` from `src/kernels.rs` / `src/llm.rs` |
+| `ptx/` | one `.ptx` file per kernel (93 files, 97 entries), loaded with `include_str!` from `src/kernels.rs` / `src/llm.rs` |
 | `src/progress.rs` | zero-dependency tqdm-style progress bar (`Progress`, `fmt_secs`, `fmt_bytes`) |
 | `src/cli.rs` | shared argument scanner for the four binaries (`Scanner`, `usize_arg`/`u64_arg`/`f32_arg`) |
 | `src/prof.rs` | optional per-op profile (`FFHQ_PROFILE=1`): conv / norm / attention / layout kernels |
@@ -619,7 +642,7 @@ itself when stderr is not a terminal or `NO_PROGRESS` is set in the environment.
 | `src/bin/train.rs` | the trainer |
 | `src/bin/sample.rs` | DDIM sampling from a checkpoint |
 | `tests/{conv,norm,attn,optim,sampler,unet,milestones}.rs` | the 11 milestone tests, split per topic; shared helpers in `tests/common/mod.rs` |
-| `tests/bench.rs` | `#[ignore]`d timing harness + `diag_occupancy` / `diag_f16` / `diag_shapes` / `bench_sample` |
+| `tests/bench.rs` | `#[ignore]`d timing harness + `diag_occupancy` / `diag_f16` / `diag_shapes` / `bench_sample` / `bench_dw_split` |
 | `tests/device_train.rs` | the trainer's own path (device-bound weights, GradSink, fused AdamW) vs the host reference |
 | `tests/llm.rs` | 5 LLM kernel parity tests |
 | `tests/llm_model.rs` | tiny LLM forward/backward + overfit test |

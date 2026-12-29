@@ -25,7 +25,7 @@ Full usage guide (every flag, the data format, the library API, examples):
 | --- | --- |
 | `src/gpu.rs` | raw CUDA driver API bindings: driver load, context, buffer pool (size-indexed), cached modules/functions, kernel launch |
 | `src/kernels.rs` | launchers for every kernel (PTX lives in `ptx/`, one file per kernel) |
-| `ptx/` | 89 `.ptx` files, loaded with `include_str!` |
+| `ptx/` | 93 `.ptx` files, loaded with `include_str!` |
 | `src/diffusion.rs` | cosine beta schedule, alphas_cumprod, q_sample (pure CPU maths) |
 | `src/unet.rs` | the UNet: weights, device-resident forward/backward, `WeightCache`, `KernelPlan` |
 | `src/data.rs` | flat binary image reader for the trainer |
@@ -57,6 +57,8 @@ Full usage guide (every flag, the data format, the library API, examples):
 | m11 | DDIM sampler parity | done |
 | m12 | training step parity: loss + weight deltas | done |
 | — | `gemm_tf32_matches_fp32`, `unet_tc_matches_fp32` | done |
+| — | `device_train` (trainer path vs host reference), `ptx_lint` (93 files, 97 entries) | done |
+| — | 5 lib tests: 3 progress + 2 RNG (range, unit variance) | done |
 
 The GPU tests print `SKIP ...` and pass when no CUDA driver is present, so the suite is
 safe to run anywhere.
@@ -83,9 +85,13 @@ the public API is unchanged. `unet::forward` (host path) stays NCHW as the refer
 
 ## Performance (RTX 3050 Laptop, measured)
 
-311 ms/step at batch 8, 64x64 (`[fwd ~65 bwd ~200 opt 1.4 sync 9]`), loss 54.9 at step 50
-of a fresh run. Kernel-only: 64ch 64x64 conv 0.12 ms, 56 registers, 9 blocks/SM (75 %
-occupancy), gn+silu 1.3 ms, attention 0.24/0.72 ms.
+~311 ms/step at batch 8, 64x64 (`[fwd ~65 bwd ~200 opt 1.4 sync 9]`) — measured runs
+drift 30-50 % with GPU clocks, so compare ratios inside one run. Kernel-only: 64ch 64x64
+conv 0.12 ms, 56 registers, 9 blocks/SM (75 % occupancy), gn+silu 1.3 ms, attention
+0.24/0.72 ms. The per-op profile (`FFHQ_PROFILE=1`) puts 35 % of the step in conv3_bwd
+(2.19 ms x 41), 10 % in attention_bwd (5.09 ms x 5), and ~13 % in host-side work
+(time MLP backward 21.6 ms/step, 132 weight transposes 16.3 ms/step, time MLP forward
+8.4 ms/step, batch build 6.6 ms/step).
 
 What got it there:
 
@@ -101,6 +107,13 @@ What got it there:
 - **fused bias+residual conv epilogue** (`conv3_nhwc_fwd_tc_res`) for same-channel blocks
 - **tensor cores** are the default (`--no-tc` drops to fp32); Winograd F(2x2) and f16
   convs are opt-in and measure at par with tf32 at kernel level
+- **split-K dW** — the weight-gradient kernels looped over every pixel in one block
+  (36 and 4 blocks on 14 SMs); splitting the loop across blocks with atomic accumulation
+  gave 1.53x (3x3) and 2.99x (1x1) in an in-process A/B (`bench_dw_split`), and the bias
+  gradient is fused into the same kernel
+- **time projection on device** — `tp = t_silu @ tp_w^T + tp_b` and its backward as gemms
+  plus `colsum_rows`; replaced 18 host loops and 18 device-to-host syncs per backward
+  with one download
 
 ## Notes
 
@@ -114,7 +127,14 @@ What got it there:
   torch training step on the same tiny UNet (loss + 128 gradients + weights after AdamW).
 - `FFHQ_DEBUG=1` makes the forward print the first stage whose tensor goes non-finite.
 - `FFHQ_PROFILE=1` turns on the per-op profile (`src/prof.rs`): every timed op is followed
-  by a sync, and the table is printed at the end of a training run.
+  by a sync (~0.44 ms each, 503 ops/step), and the table is printed at the end of a
+  training run. Read the shares, not the absolute total.
+- The RNG is a 64-bit LCG: `next_u32` returns the top 32 bits, `next_f32` covers [0, 1)
+  and `normal()` is Box-Muller with unit variance (two unit tests pin this). Weights start
+  from PyTorch's Kaiming-uniform init (U(-1/sqrt(fan_in)), attention `proj` zero), so the
+  initial loss is ~2 rather than 55.
+- The trainer log prints `corr` (prediction/noise correlation) and `p_rms` next to the
+  loss: `corr ~ 0` with `loss = 1 + p_rms^2` means the model collapsed to a constant.
 
 ## Training
 
