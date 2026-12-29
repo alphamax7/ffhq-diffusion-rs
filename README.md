@@ -30,6 +30,7 @@ Full usage guide (every flag, the data format, the library API, examples):
 | `src/unet.rs` | the UNet: weights, device-resident forward/backward, `WeightCache`, `KernelPlan` |
 | `src/data.rs` | flat binary image reader for the trainer |
 | `src/cli.rs` | shared argument scanner for the four binaries |
+| `src/jepa/` | experimental JEPA side loss for the LLM (predictor MLP + cosine loss) |
 | `src/prof.rs` | optional per-op profile (`FFHQ_PROFILE=1`) |
 | `src/progress.rs` | zero-dependency tqdm-style progress bar |
 | `src/bin/train.rs` | the trainer: AdamW+EMA (one fused launch), warmup, checkpoints, DDIM samples, autotune |

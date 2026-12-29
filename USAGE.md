@@ -668,6 +668,7 @@ itself when stderr is not a terminal or `NO_PROGRESS` is set in the environment.
 | `ptx/` | one `.ptx` file per kernel (93 files, 97 entries), loaded with `include_str!` from `src/kernels.rs` / `src/llm.rs` |
 | `src/progress.rs` | zero-dependency tqdm-style progress bar (`Progress`, `fmt_secs`, `fmt_bytes`) |
 | `src/cli.rs` | shared argument scanner for the four binaries (`Scanner`, `usize_arg`/`u64_arg`/`f32_arg`) |
+| `src/jepa/` | experimental JEPA side loss for the LLM: `predictor.rs` (two-layer MLP `h_t -> h_{t+horizon}`), `loss.rs` (cosine loss + gradient, `baseline_cosine`, `collapse_stats`), `mod.rs` (`JepaConfig`, `jepa_term`) |
 | `src/prof.rs` | optional per-op profile (`FFHQ_PROFILE=1`): conv / norm / attention / layout kernels |
 | `src/llm.rs` | LLM ops: RMSNorm, RoPE, SwiGLU, softmax rows, fused cross-entropy, causal mask, softmax bwd, embedding gather/scatter |
 | `src/llm_model.rs` | tiny decoder-only LLM: config, weights, forward, backward, AdamW |

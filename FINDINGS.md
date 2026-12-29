@@ -261,6 +261,22 @@ Device memory = weights + gradient buffers + one sequence's activations (the dev
 keeps all three on the GPU). At the UNet's measured ~200 GFLOP/s effective rate, tiny is
 ~55 ms/step and large ~1 s/step. All four fit the 4 GB card.
 
+## 6c. JEPA side loss (experimental, `src/jepa/`)
+
+Host (CPU) maths on `[rows, d]` row-major hidden states; not yet wired into the trainer.
+
+- `jepa_term(predictor, h, rows, d, cfg)` -> `(loss, dh)`: mean over the first `rows -
+  horizon` positions of `1 - cos(P(h_t), sg(h_{t+horizon}))`; `dh` is non-zero only on the
+  `h_t` rows (the target is stop-grad). In `llm_model::backward` the hook is `d_hf` (the
+  gradient of the post-final-RMSNorm hidden state).
+- `JepaPredictor`: `silu(x @ w1 + b1) @ w2 + b2`, flat params in `w1, b1, w2, b2` order
+  (so it can join the AdamW step and the checkpoint).
+- Diagnostics to log before trusting the term: `baseline_cosine(h, rows, d, horizon)` (no
+  predictor — if ~0.95 there is nothing to learn) and `collapse_stats(h, rows, d)`
+  (per-dim std; falling to zero means the encoder collapsed).
+- Three unit tests check the cosine gradient, the predictor backward and `jepa_term`
+  against finite differences (CPU only, run with `cargo test --lib`).
+
 ## 7. Trainer and data facts
 
 - LLM validation uses 16 **fixed** windows spread over the held-out tail and averages
