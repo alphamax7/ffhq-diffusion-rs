@@ -11947,8 +11947,6 @@ pub const CONV3_NHWC_FWD_TC_PTX: &str = r#".version 8.0
 
     ld.param.u64 %rd1, [x];
     ld.param.u64 %rd2, [w];
-    ld.param.u64 %rd3, [b];
-    ld.param.u64 %rd4, [y];
     ld.param.u32 %r1, [n];
     ld.param.u32 %r2, [h];
     ld.param.u32 %r3, [wd];
@@ -12607,6 +12605,8 @@ tap_next:
     add.u32 %r18, %r18, 1;
     bra tap_loop;
 tap_done:
+    ld.param.u64 %rd3, [b];
+    ld.param.u64 %rd4, [y];
 
     shl.b32 %r24, %r11, 4;
     add.u32 %r24, %r24, %r13;      // row (pixel within the tile)
@@ -12768,7 +12768,6 @@ pub const CONV3_NHWC_DX_TC_PTX: &str = r#".version 8.0
 
     ld.param.u64 %rd1, [dy];
     ld.param.u64 %rd2, [w];
-    ld.param.u64 %rd4, [dx];
     ld.param.u32 %r1, [n];
     ld.param.u32 %r2, [h];
     ld.param.u32 %r3, [wd];
@@ -13427,6 +13426,7 @@ tap_next:
     add.u32 %r18, %r18, 1;
     bra tap_loop;
 tap_done:
+    ld.param.u64 %rd4, [dx];
 
     shl.b32 %r24, %r11, 4;
     add.u32 %r24, %r24, %r13;      // row (pixel within the tile)
@@ -19791,8 +19791,6 @@ pub const CONV3_NHWC_FWD_F16_PTX: &str = r#".version 8.1
 
     ld.param.u64 %rd1, [x];
     ld.param.u64 %rd2, [w];
-    ld.param.u64 %rd3, [b];
-    ld.param.u64 %rd4, [y];
     ld.param.u32 %r1, [n];
     ld.param.u32 %r2, [h];
     ld.param.u32 %r3, [wd];
@@ -20458,6 +20456,8 @@ tap_next:
     add.u32 %r18, %r18, 1;
     bra tap_loop;
 tap_done:
+    ld.param.u64 %rd3, [b];
+    ld.param.u64 %rd4, [y];
 
     shl.b32 %r24, %r11, 4;
     add.u32 %r24, %r24, %r13;      // row (pixel within the tile)
@@ -22403,8 +22403,6 @@ pub const CONV3_NHWC_FWD_TC_DB_PTX: &str = r#".version 8.0
 
     ld.param.u64 %rd1, [x];
     ld.param.u64 %rd2, [w];
-    ld.param.u64 %rd3, [b];
-    ld.param.u64 %rd4, [y];
     ld.param.u32 %r1, [n];
     ld.param.u32 %r2, [h];
     ld.param.u32 %r3, [wd];
@@ -23424,6 +23422,8 @@ tap_next:
     add.u32 %r18, %r18, 1;
     bra tap_loop;
 tap_done:
+    ld.param.u64 %rd3, [b];
+    ld.param.u64 %rd4, [y];
 
     shl.b32 %r24, %r11, 4;
     add.u32 %r24, %r24, %r13;      // row (pixel within the tile)
