@@ -1270,7 +1270,6 @@ fn resblock_fwd_cache(
     tc: bool,
     wc: &mut WeightCache,
 ) -> Result<(Buffer, ResCache), String> {
-    let _ = tc;
     let hw = h * wd;
     let g_in = groups_for(rb.in_ch);
     let g_out = groups_for(rb.out_ch);
@@ -1298,16 +1297,8 @@ fn resblock_fwd_cache(
 
     let td = temb.len() / n;
     let t_silu: Vec<f32> = temb.iter().map(|v| silu_scalar(*v)).collect();
-    // host-side time projection: n * out_ch * td multiply-adds per resblock
-    let tp = prof::timed(gpu, "host_tp_fwd", || {
-        let mut tp = vec![0f32; n * rb.out_ch];
-        for s in 0..n {
-            let one = linear_host(&t_silu[s * td..(s + 1) * td], &rb.tp_w, &rb.tp_b, rb.out_ch, td);
-            tp[s * rb.out_ch..(s + 1) * rb.out_ch].copy_from_slice(&one);
-        }
-        tp
-    });
-    let btp = Buffer::from_slice(gpu, &tp)?;
+    // time projection on the device (was a host loop over n * out_ch * td)
+    let btp = time_proj_forward(gpu, rb, &t_silu, n, td, tc, wc)?;
     kernels::bias_add_nhwc_ps_raw(gpu, d.ptr(), btp.ptr(), len_out, rb.out_ch, hw)?;
 
     let f = gpu.alloc(len_out)?;
@@ -1704,6 +1695,35 @@ pub fn grad_layout(m: &Unet) -> GradLayout {
     }
 }
 
+/// Time projection on the device: `tp = silu(temb) @ tp_w^T + tp_b`, shape (n, out_ch).
+/// Replaces the host `linear_host` loop (n * out_ch * td multiply-adds per resblock).
+fn time_proj_forward(
+    gpu: &Gpu,
+    rb: &ResBlockW,
+    t_silu: &[f32],
+    n: usize,
+    td: usize,
+    tc: bool,
+    wc: &mut WeightCache,
+) -> Result<Buffer, String> {
+    let ts = Buffer::from_slice(gpu, t_silu)?;
+    let tpw_t = wc.wt_1x1(gpu, &rb.tp_w, td, rb.out_ch)?;
+    let out = gpu.alloc(n * rb.out_ch)?;
+    if tc {
+        kernels::gemm_tc_raw(gpu, ts.ptr(), tpw_t, out.ptr(), n, rb.out_ch, td)?;
+    } else {
+        kernels::gemm_fp32_raw(gpu, ts.ptr(), tpw_t, out.ptr(), n, rb.out_ch, td)?;
+    }
+    // bias_add_nhwc_ps reads bias[sample * c + channel], so replicate tp_b over the batch
+    let mut rep = Vec::with_capacity(n * rb.out_ch);
+    for _ in 0..n {
+        rep.extend_from_slice(&rb.tp_b);
+    }
+    let tpb = Buffer::from_slice(gpu, &rep)?;
+    kernels::bias_add_nhwc_ps_raw(gpu, out.ptr(), tpb.ptr(), n * rb.out_ch, rb.out_ch, 1)?;
+    Ok(out)
+}
+
 fn resblock_backward(
     gpu: &Gpu,
     rb: &ResBlockW,
@@ -1717,8 +1737,8 @@ fn resblock_backward(
     wc: &mut WeightCache,
     sink: Option<&GradSink>,
     base: usize,
-) -> Result<(Buffer, ResGrads, Vec<f32>), String> {
-    let _ = tc;
+    d_silu_acc: CUdeviceptr,
+) -> Result<(Buffer, ResGrads), String> {
     let hw = h * wd;
     let td = t_silu.len() / n;
     let g_in = groups_for(rb.in_ch);
@@ -1755,25 +1775,26 @@ fn resblock_backward(
 
     let d_tp_buf = gpu.alloc(n * rb.out_ch)?;
     kernels::sum_ps_nhwc_raw(gpu, d_d.ptr(), d_tp_buf.ptr(), n, hw, rb.out_ch)?;
-    let d_tp = prof::timed(gpu, "host_tp_dl", || d_tp_buf.to_vec())?;
 
-    // host-side time-projection gradients: out_ch * td * n multiply-adds per resblock
-    let (g_tpw, g_tpb, d_silu_temb) = prof::timed(gpu, "host_tp_grad", || {
-        let mut g_tpw = vec![0f32; rb.out_ch * td];
-        let mut g_tpb = vec![0f32; rb.out_ch];
-        let mut d_silu_temb = vec![0f32; n * td];
-        for s in 0..n {
-            for oc in 0..rb.out_ch {
-                let g = d_tp[s * rb.out_ch + oc];
-                g_tpb[oc] += g;
-                for k in 0..td {
-                    g_tpw[oc * td + k] += g * t_silu[s * td + k];
-                    d_silu_temb[s * td + k] += rb.tp_w[oc * td + k] * g;
-                }
-            }
-        }
-        (g_tpw, g_tpb, d_silu_temb)
-    });
+    // time-projection gradients on the device (no host loop, no per-resblock download):
+    //   g_tpw = d_tp^T @ t_silu     g_tpb = column sums of d_tp
+    //   d_silu_temb += d_tp @ tp_w  (accumulated in d_silu_acc across the whole backward)
+    let ts_buf = Buffer::from_slice(gpu, t_silu)?;
+    let dtp_t = gpu.alloc(rb.out_ch * n)?;
+    kernels::transpose_raw(gpu, d_tp_buf.ptr(), dtp_t.ptr(), n, rb.out_ch)?;
+    let g_tpw_dev = gpu.alloc(rb.out_ch * td)?;
+    let g_tpb_dev = gpu.alloc(rb.out_ch)?;
+    let d_silu_dev = gpu.alloc(n * td)?;
+    let tpw = wc.ptr(gpu, &rb.tp_w)?;
+    if tc {
+        kernels::gemm_tc_raw(gpu, dtp_t.ptr(), ts_buf.ptr(), g_tpw_dev.ptr(), rb.out_ch, td, n)?;
+        kernels::gemm_tc_raw(gpu, d_tp_buf.ptr(), tpw, d_silu_dev.ptr(), n, td, rb.out_ch)?;
+    } else {
+        kernels::gemm_fp32_raw(gpu, dtp_t.ptr(), ts_buf.ptr(), g_tpw_dev.ptr(), rb.out_ch, td, n)?;
+        kernels::gemm_fp32_raw(gpu, d_tp_buf.ptr(), tpw, d_silu_dev.ptr(), n, td, rb.out_ch)?;
+    }
+    kernels::colsum_rows_raw(gpu, d_tp_buf.ptr(), g_tpb_dev.ptr(), n, rb.out_ch)?;
+    prof::timed(gpu, "add_f32", || kernels::add_f32_raw(gpu, d_silu_acc, d_silu_dev.ptr(), d_silu_acc, n * td))?;
 
     let d_b = gpu.alloc(len_in)?;
     let g_c1w = Buffer::zeros(gpu, rb.conv1_w.len())?;
@@ -1823,8 +1844,8 @@ fn resblock_backward(
         n1b: cap(&g_n1b, base + 1)?,
         c1w: cap(&g_c1w, base + 2)?,
         c1b: cap(&g_c1b, base + 3)?,
-        tpw: g_tpw,
-        tpb: g_tpb,
+        tpw: cap(&g_tpw_dev, base + 4)?,
+        tpb: cap(&g_tpb_dev, base + 5)?,
         n2w: cap(&g_n2w, base + 6)?,
         n2b: cap(&g_n2b, base + 7)?,
         c2w: cap(&g_c2w, base + 8)?,
@@ -1832,7 +1853,7 @@ fn resblock_backward(
         sw: g_sw,
         sb: g_sb,
     };
-    Ok((d_xn, g, d_silu_temb))
+    Ok((d_xn, g))
 }
 
 fn attn_backward(
@@ -1931,12 +1952,6 @@ fn attn_backward(
     Ok((d_xn, g))
 }
 
-fn add_to(a: &mut [f32], b: &[f32]) {
-    for (x, y) in a.iter_mut().zip(b) {
-        *x += y;
-    }
-}
-
 /// Backward pass: given dL/d(out) returns every parameter gradient.
 fn backward_impl(
     gpu: &Gpu,
@@ -1963,7 +1978,8 @@ fn backward_impl(
     let n = cache.x_in.len / (cfg.in_ch * h0 * h0);
     let nl = cfg.n_levels();
     let t_silu: Vec<f32> = cache.temb.iter().map(|v| silu_scalar(*v)).collect();
-    let mut d_silu_temb = vec![0f32; n * cfg.time_dim];
+    // d_silu_temb is accumulated on the device by every resblock and downloaded once
+    let d_silu_acc = Buffer::zeros(gpu, n * cfg.time_dim)?;
 
     let base_ch = cfg.level_ch(0);
     let g_base = groups_for(base_ch);
@@ -2038,10 +2054,9 @@ fn backward_impl(
         for bi in (0..m.up[idx].len()).rev() {
             match (&m.up[idx][bi], &cache.up[idx][bi]) {
                 (Block::Res(rb), BlockCache::Res(c)) => {
-                    let (dx, g, d_st) = resblock_backward(
-                        gpu, rb, c, &d, &t_silu, n, r, r, tc, wc, sink, lay.up[idx][bi],
+                    let (dx, g) = resblock_backward(
+                        gpu, rb, c, &d, &t_silu, n, r, r, tc, wc, sink, lay.up[idx][bi], d_silu_acc.ptr(),
                     )?;
-                    add_to(&mut d_silu_temb, &d_st);
                     bgrads.push(BlockGrads::Res(g));
                     d = dx;
                 }
@@ -2073,26 +2088,24 @@ fn backward_impl(
 
     // mid
     let r_mid = cfg.level_res(nl - 1);
-    let (d_m2, g_m2, d_st) = match &cache.mid2 {
-        BlockCache::Res(c) => {
-            resblock_backward(gpu, &m.mid2, c, &d_h, &t_silu, n, r_mid, r_mid, tc, wc, sink, lay.mid2)?
-        }
+    let (d_m2, g_m2) = match &cache.mid2 {
+        BlockCache::Res(c) => resblock_backward(
+            gpu, &m.mid2, c, &d_h, &t_silu, n, r_mid, r_mid, tc, wc, sink, lay.mid2, d_silu_acc.ptr(),
+        )?,
         _ => return Err("unet: mid2 cache mismatch".to_string()),
     };
-    add_to(&mut d_silu_temb, &d_st);
     let (d_ma, g_ma) = match &cache.mid_attn {
         BlockCache::Attn(c) => attn_backward(
             gpu, &m.mid_attn, c, &d_m2, n, r_mid, r_mid, cfg.heads, tc, wc, sink, lay.mid_attn,
         )?,
         _ => return Err("unet: mid_attn cache mismatch".to_string()),
     };
-    let (d_m1, g_m1, d_st) = match &cache.mid1 {
-        BlockCache::Res(c) => {
-            resblock_backward(gpu, &m.mid1, c, &d_ma, &t_silu, n, r_mid, r_mid, tc, wc, sink, lay.mid1)?
-        }
+    let (d_m1, g_m1) = match &cache.mid1 {
+        BlockCache::Res(c) => resblock_backward(
+            gpu, &m.mid1, c, &d_ma, &t_silu, n, r_mid, r_mid, tc, wc, sink, lay.mid1, d_silu_acc.ptr(),
+        )?,
         _ => return Err("unet: mid1 cache mismatch".to_string()),
     };
-    add_to(&mut d_silu_temb, &d_st);
 
     // down (reversed)
     let mut down_grads: Vec<Vec<BlockGrads>> = (0..nl).map(|_| Vec::new()).collect();
@@ -2106,10 +2119,10 @@ fn backward_impl(
         for bi in (0..m.down[level].len()).rev() {
             match (&m.down[level][bi], &cache.down[level][bi]) {
                 (Block::Res(rb), BlockCache::Res(c)) => {
-                    let (dx, g, d_st) = resblock_backward(
+                    let (dx, g) = resblock_backward(
                         gpu, rb, c, &d_cur, &t_silu, n, r, r, tc, wc, sink, lay.down[level][bi],
+                        d_silu_acc.ptr(),
                     )?;
-                    add_to(&mut d_silu_temb, &d_st);
                     bgrads.push(BlockGrads::Res(g));
                     d_cur = dx;
                 }
@@ -2159,6 +2172,7 @@ fn backward_impl(
     let _ = d_x;
 
     // time path: temb -> silu -> per-block tp -> time_mlp -> emb
+    let d_silu_temb = prof::timed(gpu, "host_tp_dl", || d_silu_acc.to_vec())?;
     let d_temb = kernels::silu_bwd(gpu, &cache.temb, &d_silu_temb)?;
     let td = cfg.time_dim;
     let td4 = td * 4;

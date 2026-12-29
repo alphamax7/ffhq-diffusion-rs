@@ -1340,6 +1340,7 @@ pub fn group_norm_silu_bwd(
 // ---------------------------------------------------------------- tensor-core GEMM (tf32)
 
 pub const GEMM_TC_PTX: &str = include_str!("../ptx/gemm_tc.ptx");
+pub const COLSUM_ROWS_PTX: &str = include_str!("../ptx/colsum_rows.ptx");
 pub const GEMM_TC_SPLIT_PTX: &str = include_str!("../ptx/gemm_tc_split.ptx");
 
 
@@ -1543,6 +1544,60 @@ pub fn gemm_tc_raw(
     ];
     let grid = (((n as u32) + 31) / 32, ((m as u32) + 31) / 32, 1);
     func.launch(grid, (128, 1, 1), 0, &mut params)
+}
+
+/// fp32 GEMM on device pointers: c[m, n] = a[m, k] * b[k, n] (the fp32 oracle path).
+pub fn gemm_fp32_raw(
+    gpu: &Gpu,
+    a: CUdeviceptr,
+    b: CUdeviceptr,
+    c: CUdeviceptr,
+    m: usize,
+    n: usize,
+    k: usize,
+) -> Result<(), String> {
+    let module = gpu.module(GEMM_PTX)?;
+    let func = module.function("gemm")?;
+    let mut pa = a;
+    let mut pb = b;
+    let mut pc = c;
+    let mut pm: u32 = m as u32;
+    let mut pn: u32 = n as u32;
+    let mut pk: u32 = k as u32;
+    let mut params: [*mut c_void; 6] = [
+        &mut pa as *mut CUdeviceptr as *mut c_void,
+        &mut pb as *mut CUdeviceptr as *mut c_void,
+        &mut pc as *mut CUdeviceptr as *mut c_void,
+        &mut pm as *mut u32 as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pk as *mut u32 as *mut c_void,
+    ];
+    let grid = (((n as u32) + 15) / 16, ((m as u32) + 15) / 16, 1);
+    func.launch(grid, (16, 16, 1), 0, &mut params)
+}
+
+/// out[c] = sum over the n rows of an (n, c) row-major matrix.
+pub fn colsum_rows_raw(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    out: CUdeviceptr,
+    n: usize,
+    c: usize,
+) -> Result<(), String> {
+    let module = gpu.module(COLSUM_ROWS_PTX)?;
+    let func = module.function("colsum_rows")?;
+    let mut px = x;
+    let mut po = out;
+    let mut pn: u32 = n as u32;
+    let mut pc: u32 = c as u32;
+    let mut params: [*mut c_void; 4] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut po as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pc as *mut u32 as *mut c_void,
+    ];
+    let grid = (((c as u32) + 255) / 256, 1, 1);
+    func.launch(grid, (256, 1, 1), 0, &mut params)
 }
 
 /// gemm_tc with the k loop split over `nsplit` blocks that accumulate into `c` with

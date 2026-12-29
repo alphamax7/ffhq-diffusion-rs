@@ -1,0 +1,50 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+// out[c] = sum over the n rows of an (n, c) row-major matrix. One thread per channel.
+.visible .entry colsum_rows(
+    .param .u64 x,
+    .param .u64 out,
+    .param .u32 n,
+    .param .u32 c
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<10>;
+    .reg .b64 %rd<6>;
+    .reg .f32 %f<4>;
+
+    ld.param.u64 %rd1, [x];
+    ld.param.u64 %rd2, [out];
+    ld.param.u32 %r1, [n];
+    ld.param.u32 %r2, [c];
+
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    mad.lo.u32 %r6, %r3, %r4, %r5;      // channel
+    setp.ge.u32 %p1, %r6, %r2;
+    @%p1 bra cs_end;
+
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r7, 0;                     // row
+cs_loop:
+    setp.ge.u32 %p1, %r7, %r1;
+    @%p1 bra cs_done;
+    mad.lo.u32 %r8, %r7, %r2, %r6;
+    mul.wide.u32 %rd3, %r8, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    add.f32 %f1, %f1, %f2;
+    add.u32 %r7, %r7, 1;
+    bra cs_loop;
+cs_done:
+    mul.wide.u32 %rd3, %r6, 4;
+    add.u64 %rd4, %rd2, %rd3;
+    st.global.f32 [%rd4], %f1;
+cs_end:
+    ret;
+}
