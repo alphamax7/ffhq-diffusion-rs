@@ -1,6 +1,6 @@
 [package]
 name = "ffhq-diffusion-rs"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Zero-dependency Rust port of ffhq-ddpm-4gb: DDPM training on the GPU through the CUDA driver API"
 license = "MIT"

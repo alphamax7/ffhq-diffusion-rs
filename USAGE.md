@@ -610,6 +610,7 @@ itself when stderr is not a terminal or `NO_PROGRESS` is set in the environment.
 | `ptx/` | one `.ptx` file per kernel (89), loaded with `include_str!` from `src/kernels.rs` / `src/llm.rs` |
 | `src/progress.rs` | zero-dependency tqdm-style progress bar (`Progress`, `fmt_secs`, `fmt_bytes`) |
 | `src/cli.rs` | shared argument scanner for the four binaries (`Scanner`, `usize_arg`/`u64_arg`/`f32_arg`) |
+| `src/prof.rs` | optional per-op profile (`FFHQ_PROFILE=1`): conv / norm / attention / layout kernels |
 | `src/llm.rs` | LLM ops: RMSNorm, RoPE, SwiGLU, softmax rows, fused cross-entropy, causal mask, softmax bwd, embedding gather/scatter |
 | `src/llm_model.rs` | tiny decoder-only LLM: config, weights, forward, backward, AdamW |
 | `src/bin/llmtrain.rs` | LLM trainer (byte-level tokens, warmup+cosine LR, grad clip, validation, checkpoints) |
@@ -617,9 +618,9 @@ itself when stderr is not a terminal or `NO_PROGRESS` is set in the environment.
 | `tools/fetch_text.py` | downloads ~200 MB of text (TinyStories) into `data/text.bin` |
 | `src/bin/train.rs` | the trainer |
 | `src/bin/sample.rs` | DDIM sampling from a checkpoint |
-| `tests/milestones.rs` | the 11 parity tests |
 | `tests/{conv,norm,attn,optim,sampler,unet,milestones}.rs` | the 11 milestone tests, split per topic; shared helpers in `tests/common/mod.rs` |
-| `tests/bench.rs` | `#[ignore]`d timing harness + `diag_occupancy` / `diag_f16` / `diag_shapes` |
+| `tests/bench.rs` | `#[ignore]`d timing harness + `diag_occupancy` / `diag_f16` / `diag_shapes` / `bench_sample` |
+| `tests/device_train.rs` | the trainer's own path (device-bound weights, GradSink, fused AdamW) vs the host reference |
 | `tests/llm.rs` | 5 LLM kernel parity tests |
 | `tests/llm_model.rs` | tiny LLM forward/backward + overfit test |
 | `tests/ptx_lint.rs` | static checks on every `ptx/*.ptx` (header, entry, `.maxntid`, labels, register bounds) |
