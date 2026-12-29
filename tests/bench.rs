@@ -32,6 +32,27 @@ fn bench<F: FnMut()>(reps: usize, mut f: F) -> f64 {
 }
 
 /// ms of the fastest of three runs, plus the last value produced.
+
+/// Like `bench`, but waits for the GPU after each call: a kernel launch is asynchronous,
+/// so timing the launch alone measures the host call (~10 us), not the kernel.
+fn bench_sync<F: FnMut()>(gpu: &Gpu, reps: usize, mut f: F) -> f64 {
+    f();
+    gpu.synchronize().unwrap();
+    let mut best = f64::INFINITY;
+    for _ in 0..3 {
+        let t0 = Instant::now();
+        for _ in 0..reps {
+            f();
+            gpu.synchronize().unwrap();
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0 / reps as f64;
+        if ms < best {
+            best = ms;
+        }
+    }
+    best
+}
+
 fn best3<T, F: FnMut() -> T>(mut f: F) -> (f64, T) {
     let mut last = f();
     let mut best = f64::INFINITY;
@@ -124,40 +145,40 @@ fn bench_ops() {
     let by_wino = Buffer::zeros(&gpu, n * h * wd * oc).unwrap();
     let bdy_nhwc = Buffer::from_slice(&gpu, &dy_nhwc).unwrap();
     let bw = Buffer::from_slice(&gpu, &w).unwrap();
-    let ms = bench(3, || {
+    let ms = bench_sync(&gpu, 3, || {
         kernels::conv3_nhwc_fwd_tc_raw(
             &gpu, bx_nhwc.ptr(), bwt.ptr(), bb_wino.ptr(), by_wino.ptr(), n, h, wd, c, oc,
         )
         .unwrap();
     });
     println!("bench  conv3x3 nhwc fwd TCraw 64ch 64x64   {ms:8.2} ms");
-    let ms = bench(3, || {
+    let ms = bench_sync(&gpu, 3, || {
         kernels::conv3_nhwc_fwd_tc_db_raw(
             &gpu, bx_nhwc.ptr(), bwt.ptr(), bb_wino.ptr(), by_wino.ptr(), n, h, wd, c, oc,
         )
         .unwrap();
     });
     println!("bench  conv3x3 nhwc fwd TCdb 64ch 64x64    {ms:8.2} ms");
-    let ms = bench(3, || {
+    let ms = bench_sync(&gpu, 3, || {
         kernels::conv3_nhwc_dx_tc_raw(&gpu, bdy_nhwc.ptr(), bw.ptr(), by_wino.ptr(), n, h, wd, c, oc)
             .unwrap();
     });
     println!("bench  conv3x3 nhwc dX TCraw 64ch 64x64   {ms:8.2} ms");
-    let ms = bench(3, || {
+    let ms = bench_sync(&gpu, 3, || {
         kernels::conv3_nhwc_fwd_wino_raw(
             &gpu, bx_nhwc.ptr(), bu_wino.ptr(), bb_wino.ptr(), by_wino.ptr(), n, h, wd, c, oc,
         )
         .unwrap();
     });
     println!("bench  conv3x3 nhwc fwd WINO 64ch 64x64 {ms:8.2} ms");
-    let ms = bench(3, || {
+    let ms = bench_sync(&gpu, 3, || {
         kernels::conv3_nhwc_fwd_wino_fused_raw(
             &gpu, bx_nhwc.ptr(), bu_wino.ptr(), bb_wino.ptr(), by_wino.ptr(), n, h, wd, c, oc,
         )
         .unwrap();
     });
     println!("bench  conv3x3 nhwc fwd WINO-F 64ch 64x64 {ms:8.2} ms");
-    let ms = bench(3, || {
+    let ms = bench_sync(&gpu, 3, || {
         kernels::conv3_nhwc_fwd_f16_raw(
             &gpu, bx_nhwc.ptr(), bu_wino.ptr(), bb_wino.ptr(), by_wino.ptr(), n, h, wd, c, oc,
         )
@@ -211,7 +232,7 @@ fn bench_ops() {
     let dg = gpu.alloc(rp).unwrap();
     let dm = gpu.alloc(rp).unwrap();
     let dv = gpu.alloc(rp).unwrap();
-    let ms = bench(3, || {
+    let ms = bench_sync(&gpu, 3, || {
         kernels::adamw_step_raw(&gpu, dp.ptr(), dg.ptr(), dm.ptr(), dv.ptr(), rp, 1e-3, 0.9, 0.999, 1e-8, 0.01, 1)
             .unwrap();
     });
