@@ -9,6 +9,7 @@
 
 use std::fs;
 
+use ffhq_diffusion_rs::cli;
 use ffhq_diffusion_rs::ckpt;
 use ffhq_diffusion_rs::diffusion::{alphas_cumprod, cosine_betas};
 use ffhq_diffusion_rs::gpu::Gpu;
@@ -42,31 +43,16 @@ fn default_args() -> Args {
 
 fn parse_args() -> Result<Args, String> {
     let mut a = default_args();
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    let mut i = 0;
-    while i < argv.len() {
-        let arg = argv[i].as_str();
-        let mut val = String::new();
-        if let Some(v) = arg.strip_prefix("--") {
-            if let Some((_, rhs)) = v.split_once('=') {
-                val = rhs.to_string();
-            }
-        }
-        let take = |i: &mut usize| -> Result<String, String> {
-            if !val.is_empty() {
-                return Ok(val.clone());
-            }
-            *i += 1;
-            argv.get(*i).cloned().ok_or_else(|| format!("{arg}: missing value"))
-        };
-        match arg.split('=').next().unwrap_or(arg) {
-            "--ckpt" => a.ckpt = take(&mut i)?,
-            "--out" => a.out = take(&mut i)?,
-            "--count" => a.count = take(&mut i)?.parse().map_err(|_| "bad --count".to_string())?,
-            "--steps" => a.steps = take(&mut i)?.parse().map_err(|_| "bad --steps".to_string())?,
-            "--seed" => a.seed = take(&mut i)?.parse().map_err(|_| "bad --seed".to_string())?,
+    let mut sc = cli::Scanner::new();
+    while let Some((key, val)) = sc.next(&["--no-tc", "--tc", "--ppm", "--help", "-h"])? {
+        match key.as_str() {
+            "--ckpt" => a.ckpt = val,
+            "--out" => a.out = val,
+            "--count" => a.count = cli::usize_arg(&val, "--count")?,
+            "--steps" => a.steps = cli::usize_arg(&val, "--steps")?,
+            "--seed" => a.seed = cli::u64_arg(&val, "--seed")?,
             "--weights" => {
-                a.use_ema = match take(&mut i)?.as_str() {
+                a.use_ema = match val.as_str() {
                     "ema" => true,
                     "raw" => false,
                     other => return Err(format!("--weights must be ema or raw, got {other}")),
@@ -85,7 +71,6 @@ fn parse_args() -> Result<Args, String> {
             }
             other => return Err(format!("unknown argument {other}")),
         }
-        i += 1;
     }
     Ok(a)
 }

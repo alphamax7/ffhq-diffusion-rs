@@ -5,6 +5,7 @@
 //!
 //!     cargo run --release --bin llmsample -- --ckpt runs/llm/last.bin --prompt "Once upon a time" --tokens 200
 
+use ffhq_diffusion_rs::cli;
 use ffhq_diffusion_rs::gpu::Gpu;
 use ffhq_diffusion_rs::llm_model::{generate_with, load_ckpt, LlmWeights};
 use ffhq_diffusion_rs::print_version;
@@ -28,27 +29,15 @@ fn parse_args() -> Result<Args, String> {
         top_k: 40,
         seed: 0,
     };
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    let mut i = 0usize;
-    while i < argv.len() {
-        let key = argv[i].clone();
-        let flag = matches!(key.as_str(), "--help" | "-h");
-        let val: String = if flag {
-            String::new()
-        } else {
-            i += 1;
-            match argv.get(i) {
-                Some(v) => v.clone(),
-                None => return Err(format!("{key} needs a value")),
-            }
-        };
+    let mut sc = cli::Scanner::new();
+    while let Some((key, val)) = sc.next(&["--help", "-h"])? {
         match key.as_str() {
             "--ckpt" => a.ckpt = val,
             "--prompt" => a.prompt = val,
-            "--tokens" => a.tokens = val.parse().map_err(|_| "bad --tokens".to_string())?,
-            "--temp" => a.temp = val.parse().map_err(|_| "bad --temp".to_string())?,
-            "--top-k" => a.top_k = val.parse().map_err(|_| "bad --top-k".to_string())?,
-            "--seed" => a.seed = val.parse().map_err(|_| "bad --seed".to_string())?,
+            "--tokens" => a.tokens = cli::usize_arg(&val, "--tokens")?,
+            "--temp" => a.temp = cli::f32_arg(&val, "--temp")?,
+            "--top-k" => a.top_k = cli::usize_arg(&val, "--top-k")?,
+            "--seed" => a.seed = cli::u64_arg(&val, "--seed")?,
             "--help" | "-h" => {
                 println!(
                     "llmsample [--ckpt runs/llm/last.bin] [--prompt TEXT] [--tokens N]\n\
@@ -58,7 +47,6 @@ fn parse_args() -> Result<Args, String> {
             }
             other => return Err(format!("unknown flag: {other}")),
         }
-        i += 1;
     }
     Ok(a)
 }

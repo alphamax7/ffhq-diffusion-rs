@@ -10,6 +10,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
+use ffhq_diffusion_rs::cli;
 use ffhq_diffusion_rs::data::Dataset;
 use ffhq_diffusion_rs::diffusion::{alphas_cumprod, cosine_betas, q_sample};
 use ffhq_diffusion_rs::gpu::{Buffer, Gpu};
@@ -67,51 +68,35 @@ fn default_args() -> Args {
 
 fn parse_args() -> Result<Args, String> {
     let mut a = default_args();
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    let mut i = 0usize;
-    while i < argv.len() {
-        let key = argv[i].clone();
-        let flag = matches!(
-            key.as_str(),
-            "--resume"
-                | "--help"
-                | "-h"
-                | "--tc"
-                | "--no-tc"
-                | "--f16"
-                | "--no-f16"
-                | "--db"
-                | "--no-db"
-                | "--autotune"
-                | "--wino"
-                | "--wino2"
-                | "--no-wino"
-        );
-        let val: String = if flag {
-            String::new()
-        } else {
-            i += 1;
-            match argv.get(i) {
-                Some(v) => v.clone(),
-                None => return Err(format!("{key} needs a value")),
-            }
-        };
-        let num = |v: &str, what: &str| -> Result<usize, String> {
-            v.parse::<usize>().map_err(|_| format!("bad {what}: {v}"))
-        };
+    let mut sc = cli::Scanner::new();
+    while let Some((key, val)) = sc.next(&[
+        "--resume",
+        "--help",
+        "-h",
+        "--tc",
+        "--no-tc",
+        "--f16",
+        "--no-f16",
+        "--db",
+        "--no-db",
+        "--autotune",
+        "--wino",
+        "--wino2",
+        "--no-wino",
+    ])? {
         match key.as_str() {
             "--data" => a.data = val,
             "--out" => a.out = val,
-            "--steps" => a.steps = num(&val, "--steps")?,
-            "--batch" => a.batch = num(&val, "--batch")?,
-            "--log-every" => a.log_every = num(&val, "--log-every")?,
-            "--save-every" => a.save_every = num(&val, "--save-every")?,
-            "--sample-every" => a.sample_every = num(&val, "--sample-every")?,
-            "--sample-steps" => a.sample_steps = num(&val, "--sample-steps")?,
-            "--sample-count" => a.sample_count = num(&val, "--sample-count")?,
-            "--seed" => a.seed = val.parse::<u64>().map_err(|_| "bad --seed".to_string())?,
-            "--lr" => a.lr = val.parse::<f32>().map_err(|_| "bad --lr".to_string())?,
-            "--warmup" => a.warmup = num(&val, "--warmup")?,
+            "--steps" => a.steps = cli::usize_arg(&val, "--steps")?,
+            "--batch" => a.batch = cli::usize_arg(&val, "--batch")?,
+            "--log-every" => a.log_every = cli::usize_arg(&val, "--log-every")?,
+            "--save-every" => a.save_every = cli::usize_arg(&val, "--save-every")?,
+            "--sample-every" => a.sample_every = cli::usize_arg(&val, "--sample-every")?,
+            "--sample-steps" => a.sample_steps = cli::usize_arg(&val, "--sample-steps")?,
+            "--sample-count" => a.sample_count = cli::usize_arg(&val, "--sample-count")?,
+            "--seed" => a.seed = cli::u64_arg(&val, "--seed")?,
+            "--lr" => a.lr = cli::f32_arg(&val, "--lr")?,
+            "--warmup" => a.warmup = cli::usize_arg(&val, "--warmup")?,
             "--tc" => a.tc = true,
             "--no-tc" => a.tc = false,
             "--autotune" => a.autotune = true,
@@ -122,8 +107,8 @@ fn parse_args() -> Result<Args, String> {
             "--wino" => a.wino = 1,
             "--wino2" => a.wino = 2,
             "--no-wino" => a.wino = 0,
-            "--wd" => a.wd = val.parse::<f32>().map_err(|_| "bad --wd".to_string())?,
-            "--ema" => a.ema = val.parse::<f32>().map_err(|_| "bad --ema".to_string())?,
+            "--wd" => a.wd = cli::f32_arg(&val, "--wd")?,
+            "--ema" => a.ema = cli::f32_arg(&val, "--ema")?,
             "--resume" => a.resume = true,
             "--help" | "-h" => {
                 println!(
@@ -137,7 +122,6 @@ fn parse_args() -> Result<Args, String> {
             }
             other => return Err(format!("unknown argument {other}")),
         }
-        i += 1;
     }
     Ok(a)
 }

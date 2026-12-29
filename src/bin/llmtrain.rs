@@ -4,6 +4,7 @@
 //! by `tools/fetch_text.py`, trains on random windows of `--seq` tokens and saves a
 //! checkpoint to `<out>/last.bin`.
 
+use ffhq_diffusion_rs::cli;
 use ffhq_diffusion_rs::gpu::Gpu;
 use ffhq_diffusion_rs::llm_model::{
     adamw_step, backward, forward, generate, load_ckpt, save_ckpt, LlmConfig, LlmWeights,
@@ -60,41 +61,26 @@ fn default_args() -> Args {
 
 fn parse_args() -> Result<Args, String> {
     let mut a = default_args();
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    let mut i = 0usize;
-    while i < argv.len() {
-        let key = argv[i].clone();
-        let flag = matches!(key.as_str(), "--resume" | "--help" | "-h");
-        let val: String = if flag {
-            String::new()
-        } else {
-            i += 1;
-            match argv.get(i) {
-                Some(v) => v.clone(),
-                None => return Err(format!("{key} needs a value")),
-            }
-        };
-        let num = |v: &str, what: &str| -> Result<usize, String> {
-            v.parse::<usize>().map_err(|_| format!("bad {what}: {v}"))
-        };
+    let mut sc = cli::Scanner::new();
+    while let Some((key, val)) = sc.next(&["--resume", "--help", "-h"])? {
         match key.as_str() {
             "--data" => a.data = val,
             "--out" => a.out = val,
-            "--steps" => a.steps = num(&val, "--steps")?,
-            "--batch" => a.batch = num(&val, "--batch")?,
-            "--seq" => a.seq = num(&val, "--seq")?,
-            "--layers" => a.layers = num(&val, "--layers")?,
-            "--d-model" => a.d_model = num(&val, "--d-model")?,
-            "--heads" => a.heads = num(&val, "--heads")?,
-            "--d-ff" => a.d_ff = num(&val, "--d-ff")?,
-            "--log-every" => a.log_every = num(&val, "--log-every")?,
-            "--save-every" => a.save_every = num(&val, "--save-every")?,
-            "--warmup" => a.warmup = num(&val, "--warmup")?,
-            "--val-every" => a.val_every = num(&val, "--val-every")?,
-            "--sample-every" => a.sample_every = num(&val, "--sample-every")?,
-            "--seed" => a.seed = val.parse::<u64>().map_err(|_| "bad --seed".to_string())?,
-            "--lr" => a.lr = val.parse::<f32>().map_err(|_| "bad --lr".to_string())?,
-            "--wd" => a.wd = val.parse::<f32>().map_err(|_| "bad --wd".to_string())?,
+            "--steps" => a.steps = cli::usize_arg(&val, "--steps")?,
+            "--batch" => a.batch = cli::usize_arg(&val, "--batch")?,
+            "--seq" => a.seq = cli::usize_arg(&val, "--seq")?,
+            "--layers" => a.layers = cli::usize_arg(&val, "--layers")?,
+            "--d-model" => a.d_model = cli::usize_arg(&val, "--d-model")?,
+            "--heads" => a.heads = cli::usize_arg(&val, "--heads")?,
+            "--d-ff" => a.d_ff = cli::usize_arg(&val, "--d-ff")?,
+            "--log-every" => a.log_every = cli::usize_arg(&val, "--log-every")?,
+            "--save-every" => a.save_every = cli::usize_arg(&val, "--save-every")?,
+            "--warmup" => a.warmup = cli::usize_arg(&val, "--warmup")?,
+            "--val-every" => a.val_every = cli::usize_arg(&val, "--val-every")?,
+            "--sample-every" => a.sample_every = cli::usize_arg(&val, "--sample-every")?,
+            "--seed" => a.seed = cli::u64_arg(&val, "--seed")?,
+            "--lr" => a.lr = cli::f32_arg(&val, "--lr")?,
+            "--wd" => a.wd = cli::f32_arg(&val, "--wd")?,
             "--resume" => a.resume = true,
             "--help" | "-h" => {
                 println!(
@@ -107,7 +93,6 @@ fn parse_args() -> Result<Args, String> {
             }
             other => return Err(format!("unknown flag: {other}")),
         }
-        i += 1;
     }
     Ok(a)
 }
