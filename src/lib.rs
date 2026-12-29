@@ -8,6 +8,7 @@
 //! - [`ckpt`]: checkpoint file format (`last.bin`)
 //! - [`llm`]: LLM building blocks (RMSNorm, RoPE, SwiGLU, softmax, cross-entropy)
 //! - [`llm_model`]: tiny decoder-only LLM (RMSNorm/RoPE/causal attention/SwiGLU)
+//! - [`prof`]: optional per-op profiling (`FFHQ_PROFILE=1`)
 //! - [`progress`]: zero-dependency tqdm-style progress bar
 
 pub mod cli;
@@ -18,6 +19,7 @@ pub mod gpu;
 pub mod kernels;
 pub mod llm;
 pub mod llm_model;
+pub mod prof;
 pub mod progress;
 pub mod unet;
 

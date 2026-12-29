@@ -567,6 +567,9 @@ fn run() -> Result<(), String> {
     }
     ffhq_diffusion_rs::ckpt::save(&ckpt, step, &weights, &m, &v, &ema)?;
     println!("done: {step} steps, checkpoint at {ckpt}");
+    if ffhq_diffusion_rs::prof::enabled() {
+        ffhq_diffusion_rs::prof::report("training");
+    }
     Ok(())
 }
 
