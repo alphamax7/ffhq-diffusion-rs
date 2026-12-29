@@ -248,6 +248,19 @@ What each round changed:
   `d_silu_temb += d_tp @ tp_w` into a device accumulator. Replaced 18 host loops and
   18 `d_tp` downloads per backward with **one** download.
 
+## 6b. LLM sizes
+
+| size | config | params | device memory | GFLOP/step (batch 8, seq 128) |
+| --- | --- | --- | --- | --- |
+| tiny | d 192, 4 L, 6 h, ff 512 | 1,820,352 | ~24 MB | 11 |
+| small | d 256, 6 L, 8 h, ff 768 | 5,180,672 | ~61 MB | 32 |
+| medium | d 384, 6 L, 6 h, ff 1536 | 14,259,072 | ~144 MB | 88 |
+| large | d 512, 8 L, 8 h, ff 2048 | 33,694,208 | ~323 MB | 207 |
+
+Device memory = weights + gradient buffers + one sequence's activations (the device path
+keeps all three on the GPU). At the UNet's measured ~200 GFLOP/s effective rate, tiny is
+~55 ms/step and large ~1 s/step. All four fit the 4 GB card.
+
 ## 7. Trainer and data facts
 
 - `tools/export_bin.py` packs an image folder into the flat binary the trainer reads

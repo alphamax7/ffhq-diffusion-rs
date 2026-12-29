@@ -538,9 +538,26 @@ A decoder-only Llama-style model (RMSNorm, RoPE, causal attention, SwiGLU, tied
 embeddings) built from the kernels in `src/llm.rs` and `kernels::gemm_tc`.
 
 ```
-LlmConfig::tiny()   vocab 256, d_model 192, 4 layers, 6 heads (hd 32), d_ff 512, seq 128
-                    -> ~1.8 M parameters
+LlmConfig::tiny()   vocab 256, d_model 192, 4 layers, 6 heads (hd 32), d_ff 512, seq 128   ~1.8 M params
+LlmConfig::small()  vocab 256, d_model 256, 6 layers, 8 heads (hd 32), d_ff 768, seq 128   ~5.2 M params
+LlmConfig::medium() vocab 256, d_model 384, 6 layers, 6 heads (hd 64), d_ff 1536, seq 128  ~14.3 M params
+LlmConfig::large()  vocab 256, d_model 512, 8 layers, 8 heads (hd 64), d_ff 2048, seq 128  ~33.7 M params
 ```
+
+Pick one with `--size tiny|small|medium|large` on `llmtrain` (the explicit `--layers` /
+`--d-model` / `--heads` / `--d-ff` flags override the preset when they come after it);
+`llmsample` reads the config from the checkpoint. Device memory (weights + gradients +
+one sequence's activations) and cost per step at batch 8:
+
+| size | params | device memory | GFLOP/step |
+| --- | --- | --- | --- |
+| tiny | 1.82 M | ~24 MB | 11 |
+| small | 5.18 M | ~61 MB | 32 |
+| medium | 14.3 M | ~144 MB | 88 |
+| large | 33.7 M | ~323 MB | 207 |
+
+All four fit a 4 GB card; `large` also needs ~540 MB of host RAM for the flat parameter,
+AdamW moments and gradient vectors.
 
 Model and training API:
 
@@ -572,6 +589,7 @@ Train:
 ```bash
 cargo run --release --bin llmtrain -- --data data/text.bin --out runs/llm \
     --steps 2000 --batch 8 --seq 128 --lr 3e-4 --log-every 20
+# bigger model: --size small | medium | large
 # resume: add --resume ; checkpoints: runs/llm/last.bin
 # smaller model: --layers 2 --d-model 96 --heads 4 --d-ff 256
 ```

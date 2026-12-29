@@ -35,6 +35,7 @@ struct Args {
     d_model: usize,
     heads: usize,
     d_ff: usize,
+    size: String,
 }
 
 fn default_args() -> Args {
@@ -57,6 +58,7 @@ fn default_args() -> Args {
         d_model: 192,
         heads: 6,
         d_ff: 512,
+        size: "tiny".to_string(),
     }
 }
 
@@ -74,6 +76,16 @@ fn parse_args() -> Result<Args, String> {
             "--d-model" => a.d_model = cli::usize_arg(&val, "--d-model")?,
             "--heads" => a.heads = cli::usize_arg(&val, "--heads")?,
             "--d-ff" => a.d_ff = cli::usize_arg(&val, "--d-ff")?,
+            "--size" => {
+                let p = LlmConfig::preset(&val).ok_or_else(|| {
+                    format!("--size must be tiny, small, medium or large, got {val}")
+                })?;
+                a.size = val;
+                a.layers = p.n_layers;
+                a.d_model = p.d_model;
+                a.heads = p.n_heads;
+                a.d_ff = p.d_ff;
+            }
             "--log-every" => a.log_every = cli::usize_arg(&val, "--log-every")?,
             "--save-every" => a.save_every = cli::usize_arg(&val, "--save-every")?,
             "--warmup" => a.warmup = cli::usize_arg(&val, "--warmup")?,
@@ -86,7 +98,8 @@ fn parse_args() -> Result<Args, String> {
             "--help" | "-h" => {
                 println!(
                     "llmtrain --data data/text.bin --out runs/llm [--steps N] [--batch N]\n\
-                     \x20     [--seq N] [--lr F] [--wd F] [--layers N] [--d-model N] [--heads N]\n\
+                     \x20     [--seq N] [--lr F] [--wd F] [--size tiny|small|medium|large]\n\
+                     \x20     [--layers N] [--d-model N] [--heads N]\n\
                      \x20     [--d-ff N] [--log-every N] [--save-every N] [--seed N] [--resume]\n\
                      \x20     [--warmup N] [--val-every N] [--sample-every N]"
                 );
@@ -147,7 +160,8 @@ fn run() -> Result<(), String> {
         ));
     }
     println!(
-        "model: {} params, vocab {} d {} layers {} heads {} ff {}; seq {}",
+        "model ({}): {} params, vocab {} d {} layers {} heads {} ff {}; seq {}",
+        a.size,
         cfg.n_params(),
         cfg.vocab,
         cfg.d_model,

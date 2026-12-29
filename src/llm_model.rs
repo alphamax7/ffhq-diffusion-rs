@@ -33,6 +33,54 @@ impl LlmConfig {
         }
     }
 
+    /// ~5.2 M parameters (d 256, 6 layers, 8 heads, ff 768).
+    pub fn small() -> Self {
+        LlmConfig {
+            vocab: 256,
+            d_model: 256,
+            n_layers: 6,
+            n_heads: 8,
+            d_ff: 768,
+            seq: 128,
+        }
+    }
+
+    /// ~14.3 M parameters (d 384, 6 layers, 6 heads, ff 1536).
+    pub fn medium() -> Self {
+        LlmConfig {
+            vocab: 256,
+            d_model: 384,
+            n_layers: 6,
+            n_heads: 6,
+            d_ff: 1536,
+            seq: 128,
+        }
+    }
+
+    /// ~33.7 M parameters (d 512, 8 layers, 8 heads, ff 2048). About 330 MB of device
+    /// memory for weights + gradients + activations, so it fits a 4 GB card.
+    pub fn large() -> Self {
+        LlmConfig {
+            vocab: 256,
+            d_model: 512,
+            n_layers: 8,
+            n_heads: 8,
+            d_ff: 2048,
+            seq: 128,
+        }
+    }
+
+    /// Named preset: `tiny` / `small` / `medium` / `large`.
+    pub fn preset(name: &str) -> Option<LlmConfig> {
+        match name {
+            "tiny" => Some(LlmConfig::tiny()),
+            "small" => Some(LlmConfig::small()),
+            "medium" => Some(LlmConfig::medium()),
+            "large" => Some(LlmConfig::large()),
+            _ => None,
+        }
+    }
+
     pub fn head_dim(&self) -> usize {
         self.d_model / self.n_heads
     }
