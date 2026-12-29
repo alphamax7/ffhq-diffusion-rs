@@ -1298,11 +1298,15 @@ fn resblock_fwd_cache(
 
     let td = temb.len() / n;
     let t_silu: Vec<f32> = temb.iter().map(|v| silu_scalar(*v)).collect();
-    let mut tp = vec![0f32; n * rb.out_ch];
-    for s in 0..n {
-        let one = linear_host(&t_silu[s * td..(s + 1) * td], &rb.tp_w, &rb.tp_b, rb.out_ch, td);
-        tp[s * rb.out_ch..(s + 1) * rb.out_ch].copy_from_slice(&one);
-    }
+    // host-side time projection: n * out_ch * td multiply-adds per resblock
+    let tp = prof::timed(gpu, "host_tp_fwd", || {
+        let mut tp = vec![0f32; n * rb.out_ch];
+        for s in 0..n {
+            let one = linear_host(&t_silu[s * td..(s + 1) * td], &rb.tp_w, &rb.tp_b, rb.out_ch, td);
+            tp[s * rb.out_ch..(s + 1) * rb.out_ch].copy_from_slice(&one);
+        }
+        tp
+    });
     let btp = Buffer::from_slice(gpu, &tp)?;
     kernels::bias_add_nhwc_ps_raw(gpu, d.ptr(), btp.ptr(), len_out, rb.out_ch, hw)?;
 
@@ -1751,21 +1755,25 @@ fn resblock_backward(
 
     let d_tp_buf = gpu.alloc(n * rb.out_ch)?;
     kernels::sum_ps_nhwc_raw(gpu, d_d.ptr(), d_tp_buf.ptr(), n, hw, rb.out_ch)?;
-    let d_tp = d_tp_buf.to_vec()?;
+    let d_tp = prof::timed(gpu, "host_tp_dl", || d_tp_buf.to_vec())?;
 
-    let mut g_tpw = vec![0f32; rb.out_ch * td];
-    let mut g_tpb = vec![0f32; rb.out_ch];
-    let mut d_silu_temb = vec![0f32; n * td];
-    for s in 0..n {
-        for oc in 0..rb.out_ch {
-            let g = d_tp[s * rb.out_ch + oc];
-            g_tpb[oc] += g;
-            for k in 0..td {
-                g_tpw[oc * td + k] += g * t_silu[s * td + k];
-                d_silu_temb[s * td + k] += rb.tp_w[oc * td + k] * g;
+    // host-side time-projection gradients: out_ch * td * n multiply-adds per resblock
+    let (g_tpw, g_tpb, d_silu_temb) = prof::timed(gpu, "host_tp_grad", || {
+        let mut g_tpw = vec![0f32; rb.out_ch * td];
+        let mut g_tpb = vec![0f32; rb.out_ch];
+        let mut d_silu_temb = vec![0f32; n * td];
+        for s in 0..n {
+            for oc in 0..rb.out_ch {
+                let g = d_tp[s * rb.out_ch + oc];
+                g_tpb[oc] += g;
+                for k in 0..td {
+                    g_tpw[oc * td + k] += g * t_silu[s * td + k];
+                    d_silu_temb[s * td + k] += rb.tp_w[oc * td + k] * g;
+                }
             }
         }
-    }
+        (g_tpw, g_tpb, d_silu_temb)
+    });
 
     let d_b = gpu.alloc(len_in)?;
     let g_c1w = Buffer::zeros(gpu, rb.conv1_w.len())?;
