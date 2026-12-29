@@ -578,11 +578,19 @@ above uploads and downloads around every op (~330 ops per sequence, each with a
 device-to-host sync), which is what made the LLM step take ~1 s. The host path is kept
 for the parity tests (`device_path_matches_host` compares loss and gradients).
 
-Dataset (~200 MB of text, byte-level tokens, vocab 256):
+Dataset (byte-level tokens, vocab 256):
 
 ```bash
 python tools/fetch_text.py --mb 200            # writes data/text.bin (TinyStories)
+python tools/fetch_text.py --mb 1800           # the whole file: 1.92 GB (1835 MB) is the max
 ```
+
+`fetch_text.py` streams `TinyStories-train.txt` (1,924,281,556 bytes = 1835 MB) with a
+`Range: bytes=<size>-` header, so re-running with a larger `--mb` **appends** to the
+existing `data/text.bin` instead of starting over. The trainer reads windows with
+`seek`, not the whole file, so a 1.8 GB corpus costs no RAM; the last 2 % (at least
+64 KB) is held out for validation. At seq 128 / batch 8 one epoch over 1.8 GB is
+~14 M steps, so the dataset stops being the limit long before that.
 
 Train:
 

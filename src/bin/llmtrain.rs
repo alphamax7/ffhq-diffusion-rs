@@ -125,6 +125,39 @@ impl Rng {
     }
 }
 
+/// Random-access window reader over the byte-level corpus. The file is not loaded into
+/// memory, so a 1.8 GB corpus costs no RAM (the windows are 128 bytes each).
+struct Corpus {
+    file: fs::File,
+    len: usize,
+}
+
+impl Corpus {
+    fn open(path: &str) -> Result<Corpus, String> {
+        let file = fs::File::open(path).map_err(|e| format!("open {path}: {e}"))?;
+        let len = file
+            .metadata()
+            .map_err(|e| format!("stat {path}: {e}"))?
+            .len() as usize;
+        Ok(Corpus { file, len })
+    }
+
+    /// (tokens, targets) for the window starting at `pos`; targets are shifted by one.
+    fn window(&mut self, pos: usize, seq: usize) -> Result<(Vec<u32>, Vec<u32>), String> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut buf = vec![0u8; seq + 1];
+        self.file
+            .seek(SeekFrom::Start(pos as u64))
+            .map_err(|e| format!("seek {pos}: {e}"))?;
+        self.file
+            .read_exact(&mut buf)
+            .map_err(|e| format!("read {pos}: {e}"))?;
+        let tokens: Vec<u32> = buf[..seq].iter().map(|&b| b as u32).collect();
+        let targets: Vec<u32> = buf[1..].iter().map(|&b| b as u32).collect();
+        Ok((tokens, targets))
+    }
+}
+
 fn main() {
     if let Err(e) = run() {
         eprintln!("error: {e}");
@@ -150,8 +183,9 @@ fn run() -> Result<(), String> {
         return Err("d-model must be divisible by heads".to_string());
     }
 
-    let data = fs::read(&a.data).map_err(|e| format!("read {}: {e}", a.data))?;
-    if data.len() < a.seq + 2 {
+    let mut corpus = Corpus::open(&a.data)?;
+    let data_len = corpus.len;
+    if data_len < a.seq + 2 {
         return Err(format!(
             "{} is too small for --seq {} (need at least {} bytes)",
             a.data,
@@ -172,8 +206,8 @@ fn run() -> Result<(), String> {
     );
     println!(
         "dataset: {} bytes ({} tokens, byte-level), batch {} -> {} tokens/step",
-        data.len(),
-        data.len(),
+        data_len,
+        data_len,
         a.batch,
         a.batch * a.seq
     );
@@ -205,15 +239,15 @@ fn run() -> Result<(), String> {
     fs::create_dir_all(&a.out).map_err(|e| format!("mkdir {}: {e}", a.out))?;
 
     // hold out the last 2% (at least 64 KB) of the corpus for validation
-    let val_bytes = ((data.len() / 50).max(64 * 1024)).min(data.len() / 4);
-    let train_len = data.len() - val_bytes;
+    let val_bytes = ((data_len / 50).max(64 * 1024)).min(data_len / 4);
+    let train_len = data_len - val_bytes;
     let val_start = train_len;
     println!(
         "split: train {} bytes, val {} bytes ({}..{})",
         train_len,
         val_bytes,
         val_start,
-        data.len()
+        data_len
     );
 
     let lr_at = |step: usize| -> f32 {
@@ -242,11 +276,7 @@ fn run() -> Result<(), String> {
         let mut loss_sum = 0f32;
         for _ in 0..a.batch {
             let pos = rng.below(train_len - a.seq - 1);
-            let tokens: Vec<u32> = data[pos..pos + a.seq].iter().map(|&b| b as u32).collect();
-            let targets: Vec<u32> = data[pos + 1..pos + 1 + a.seq]
-                .iter()
-                .map(|&b| b as u32)
-                .collect();
+            let (tokens, targets) = corpus.window(pos, a.seq)?;
             let (loss, cache) = forward_dev(&gpu, &cfg, &dev, &tokens, &targets)?;
             backward_dev(&gpu, &cfg, &dev, &cache, &mut dgrads)?;
             loss_sum += loss;
@@ -292,12 +322,8 @@ fn run() -> Result<(), String> {
         }
         if a.val_every > 0 && (step % a.val_every == 0 || step + 1 == a.steps) {
             let vpos = val_start + (step * 131) % (val_bytes.saturating_sub(a.seq + 1)).max(1);
-            let vpos = vpos.min(data.len() - a.seq - 1);
-            let vt: Vec<u32> = data[vpos..vpos + a.seq].iter().map(|&b| b as u32).collect();
-            let vtar: Vec<u32> = data[vpos + 1..vpos + 1 + a.seq]
-                .iter()
-                .map(|&b| b as u32)
-                .collect();
+            let vpos = vpos.min(data_len - a.seq - 1);
+            let (vt, vtar) = corpus.window(vpos, a.seq)?;
             let o = forward(&gpu, &cfg, &w, &vt, &vtar);
             bar.println(&format!(
                 "        val loss {:.4}  (ppl {:.1})",

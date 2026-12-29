@@ -263,6 +263,10 @@ keeps all three on the GPU). At the UNet's measured ~200 GFLOP/s effective rate,
 
 ## 7. Trainer and data facts
 
+- The LLM corpus `data/text.bin` is raw UTF-8 bytes (vocab 256). `tools/fetch_text.py`
+  streams `TinyStories-train.txt` (1,924,281,556 bytes = 1835 MB) and resumes with a
+  `Range` header, so `--mb 1800` appends to an existing 200 MB file. `llmtrain` reads
+  windows by `seek` (`Corpus::window`), so the corpus is never held in RAM.
 - `tools/export_bin.py` packs an image folder into the flat binary the trainer reads
   (thread pool, `--jobs`; byte-identical output to the single-threaded version).
 - `--warmup` (default 500) is linear LR warmup; tensor cores are on by default (`--no-tc`
