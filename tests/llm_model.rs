@@ -3,7 +3,10 @@
 //! reduce the loss on a fixed batch.
 
 use ffhq_diffusion_rs::gpu::Gpu;
-use ffhq_diffusion_rs::llm_model::{adamw_step, backward, forward, LlmConfig, LlmWeights};
+use ffhq_diffusion_rs::llm_model::{
+    adamw_step, backward, backward_dev, forward, forward_dev, LlmConfig, LlmDev, LlmDevGrads,
+    LlmWeights,
+};
 
 fn tiny_cfg() -> LlmConfig {
     LlmConfig {
@@ -85,4 +88,39 @@ fn layer_gradients_match_finite_difference() {
     let num = (run(&shifted(eps)).loss - run(&shifted(-eps)).loss) / (2.0 * eps);
     println!("finite difference: numeric {num:.4} vs analytic {norm:.4}");
     assert!((num - norm).abs() < 0.2 * norm, "numeric {num} vs analytic {norm}");
+}
+
+/// The device-resident path must give the same loss and the same gradients as the host
+/// path (same kernels, same order; only the transfers differ).
+#[test]
+fn device_path_matches_host() {
+    let Ok(gpu) = Gpu::new() else {
+        println!("SKIP llm_model: no CUDA driver here");
+        return;
+    };
+    let cfg = tiny_cfg();
+    let w = LlmWeights::init(&cfg, 7);
+    let tokens: Vec<u32> = (0..cfg.seq).map(|i| ((i * 7) % cfg.vocab) as u32).collect();
+    let targets: Vec<u32> = (0..cfg.seq).map(|i| ((i * 7 + 1) % cfg.vocab) as u32).collect();
+
+    let out = forward(&gpu, &cfg, &w, &tokens, &targets);
+    let g_host = backward(&gpu, &cfg, &w, &out.cache, &targets);
+
+    let dev = LlmDev::upload(&gpu, &cfg, &w).unwrap();
+    let (loss_dev, cache) = forward_dev(&gpu, &cfg, &dev, &tokens, &targets).unwrap();
+    let mut gg = LlmDevGrads::zeros(&gpu, &cfg).unwrap();
+    backward_dev(&gpu, &cfg, &dev, &cache, &mut gg).unwrap();
+    let g_dev = gg.download().unwrap();
+
+    println!("loss: host {:.6}  device {:.6}", out.loss, loss_dev);
+    assert!((out.loss - loss_dev).abs() < 1e-4, "loss {} vs {}", out.loss, loss_dev);
+    assert_eq!(g_host.len(), g_dev.len(), "gradient length");
+    let worst = g_host
+        .iter()
+        .zip(&g_dev)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0f32, f32::max);
+    let scale = g_host.iter().map(|v| v.abs()).fold(0f32, f32::max).max(1e-6);
+    println!("grads: worst abs diff {worst:.2e} (rel {:.2e})", worst / scale);
+    assert!(worst / scale < 1e-3, "grad diff {worst} (rel {})", worst / scale);
 }

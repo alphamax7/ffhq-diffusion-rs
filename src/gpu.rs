@@ -424,6 +424,37 @@ impl Buffer {
         )
     }
 
+    /// Device-to-device copy of `n` floats from `src_off` into `dst` at `dst_off`.
+    pub fn copy_slice_to(
+        &self,
+        src_off: usize,
+        dst: &Buffer,
+        dst_off: usize,
+        n: usize,
+    ) -> Result<(), String> {
+        if src_off + n > self.len || dst_off + n > dst.len {
+            return Err(format!(
+                "copy_slice_to: range [{src_off}, {}) does not fit ({}, {})",
+                src_off + n,
+                self.len,
+                dst.len
+            ));
+        }
+        if n == 0 {
+            return Ok(());
+        }
+        self.cuda.check(
+            unsafe {
+                (self.cuda.cuMemcpyDtoD)(
+                    dst.ptr + (dst_off * 4) as CUdeviceptr,
+                    self.ptr + (src_off * 4) as CUdeviceptr,
+                    n * 4,
+                )
+            },
+            "cuMemcpyDtoD",
+        )
+    }
+
     pub fn ptr(&self) -> CUdeviceptr {
         self.ptr
     }

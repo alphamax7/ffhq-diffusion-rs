@@ -7,7 +7,8 @@
 use ffhq_diffusion_rs::cli;
 use ffhq_diffusion_rs::gpu::Gpu;
 use ffhq_diffusion_rs::llm_model::{
-    adamw_step, backward, forward, generate, load_ckpt, save_ckpt, LlmConfig, LlmWeights,
+    adamw_step, backward_dev, forward, forward_dev, generate, load_ckpt, save_ckpt, LlmConfig,
+    LlmDev, LlmDevGrads, LlmWeights,
 };
 use ffhq_diffusion_rs::print_version;
 use ffhq_diffusion_rs::progress::Progress;
@@ -220,9 +221,10 @@ fn run() -> Result<(), String> {
 
     let mut bar = Progress::new(a.steps.saturating_sub(start_step), "llm").with_unit("steps");
     for step in start_step..a.steps {
-        for g in acc.iter_mut() {
-            *g = 0.0;
-        }
+        // device-resident path: weights uploaded once per step, gradients accumulated in
+        // device buffers across the batch and downloaded once
+        let dev = LlmDev::upload(&gpu, &cfg, &w)?;
+        let mut dgrads = LlmDevGrads::zeros(&gpu, &cfg)?;
         let mut loss_sum = 0f32;
         for _ in 0..a.batch {
             let pos = rng.below(train_len - a.seq - 1);
@@ -231,13 +233,15 @@ fn run() -> Result<(), String> {
                 .iter()
                 .map(|&b| b as u32)
                 .collect();
-            let out = forward(&gpu, &cfg, &w, &tokens, &targets);
-            let g = backward(&gpu, &cfg, &w, &out.cache, &targets);
-            for (a, b) in acc.iter_mut().zip(&g) {
-                *a += b;
-            }
-            loss_sum += out.loss;
+            let (loss, cache) = forward_dev(&gpu, &cfg, &dev, &tokens, &targets)?;
+            backward_dev(&gpu, &cfg, &dev, &cache, &mut dgrads)?;
+            loss_sum += loss;
         }
+        let g = dgrads.download()?;
+        if g.len() != acc.len() {
+            return Err(format!("gradient length {} != params {}", g.len(), acc.len()));
+        }
+        acc.copy_from_slice(&g);
         let scale = 1.0 / a.batch as f32;
         for g in acc.iter_mut() {
             *g *= scale;

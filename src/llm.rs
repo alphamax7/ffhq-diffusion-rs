@@ -470,3 +470,326 @@ pub fn embed_scatter_add(
     dtable.copy_from_slice(&btab.to_vec()?);
     Ok(())
 }
+
+// ---------------------------------------------------------------------------------------
+// Device-pointer variants: same kernels, but the caller owns the buffers, so nothing is
+// uploaded or downloaded per op. This is what the device-resident LLM path in
+// `llm_model` uses (the host wrappers above stay for the parity tests).
+// ---------------------------------------------------------------------------------------
+
+/// y = x * rsqrt(mean(x^2) + eps) * w, and rstd. All pointers are device.
+#[allow(clippy::too_many_arguments)]
+pub fn rmsnorm_fwd_raw(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    w: CUdeviceptr,
+    y: CUdeviceptr,
+    rstd: CUdeviceptr,
+    rows: usize,
+    d: usize,
+    eps: f32,
+) -> Result<(), String> {
+    let module = gpu.module(RMSNORM_FWD_PTX)?;
+    let func = module.function("rmsnorm_fwd")?;
+    let mut px = x;
+    let mut pw = w;
+    let mut py = y;
+    let mut pr = rstd;
+    let mut prows: u32 = rows as u32;
+    let mut pd: u32 = d as u32;
+    let mut peps: f32 = eps;
+    let mut params: [*mut c_void; 7] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut pw as *mut CUdeviceptr as *mut c_void,
+        &mut py as *mut CUdeviceptr as *mut c_void,
+        &mut pr as *mut CUdeviceptr as *mut c_void,
+        &mut prows as *mut u32 as *mut c_void,
+        &mut pd as *mut u32 as *mut c_void,
+        &mut peps as *mut f32 as *mut c_void,
+    ];
+    launch_rows(&func, rows, &mut params)
+}
+
+/// dx and dw (accumulated with atomics: `dw` must start at zero).
+#[allow(clippy::too_many_arguments)]
+pub fn rmsnorm_bwd_raw(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    w: CUdeviceptr,
+    dy: CUdeviceptr,
+    dx: CUdeviceptr,
+    dw: CUdeviceptr,
+    rstd: CUdeviceptr,
+    rows: usize,
+    d: usize,
+) -> Result<(), String> {
+    let module = gpu.module(RMSNORM_BWD_PTX)?;
+    let func = module.function("rmsnorm_bwd")?;
+    let mut px = x;
+    let mut pw = w;
+    let mut pdy = dy;
+    let mut pdx = dx;
+    let mut pdw = dw;
+    let mut pr = rstd;
+    let mut prows: u32 = rows as u32;
+    let mut pd: u32 = d as u32;
+    let mut params: [*mut c_void; 8] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut pw as *mut CUdeviceptr as *mut c_void,
+        &mut pdy as *mut CUdeviceptr as *mut c_void,
+        &mut pdx as *mut CUdeviceptr as *mut c_void,
+        &mut pdw as *mut CUdeviceptr as *mut c_void,
+        &mut pr as *mut CUdeviceptr as *mut c_void,
+        &mut prows as *mut u32 as *mut c_void,
+        &mut pd as *mut u32 as *mut c_void,
+    ];
+    launch_rows(&func, rows, &mut params)
+}
+
+pub fn rope_fwd_raw(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    cos: CUdeviceptr,
+    sin: CUdeviceptr,
+    y: CUdeviceptr,
+    rows: usize,
+    d: usize,
+) -> Result<(), String> {
+    let module = gpu.module(ROPE_FWD_PTX)?;
+    let func = module.function("rope_fwd")?;
+    let mut px = x;
+    let mut pc = cos;
+    let mut ps = sin;
+    let mut py = y;
+    let mut prows: u32 = rows as u32;
+    let mut pd: u32 = d as u32;
+    let mut params: [*mut c_void; 6] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut pc as *mut CUdeviceptr as *mut c_void,
+        &mut ps as *mut CUdeviceptr as *mut c_void,
+        &mut py as *mut CUdeviceptr as *mut c_void,
+        &mut prows as *mut u32 as *mut c_void,
+        &mut pd as *mut u32 as *mut c_void,
+    ];
+    launch_1d_llm(&func, rows * (d / 2), &mut params)
+}
+
+pub fn rope_bwd_raw(
+    gpu: &Gpu,
+    dy: CUdeviceptr,
+    cos: CUdeviceptr,
+    sin: CUdeviceptr,
+    dx: CUdeviceptr,
+    rows: usize,
+    d: usize,
+) -> Result<(), String> {
+    let module = gpu.module(ROPE_BWD_PTX)?;
+    let func = module.function("rope_bwd")?;
+    let mut pdy = dy;
+    let mut pc = cos;
+    let mut ps = sin;
+    let mut pdx = dx;
+    let mut prows: u32 = rows as u32;
+    let mut pd: u32 = d as u32;
+    let mut params: [*mut c_void; 6] = [
+        &mut pdy as *mut CUdeviceptr as *mut c_void,
+        &mut pc as *mut CUdeviceptr as *mut c_void,
+        &mut ps as *mut CUdeviceptr as *mut c_void,
+        &mut pdx as *mut CUdeviceptr as *mut c_void,
+        &mut prows as *mut u32 as *mut c_void,
+        &mut pd as *mut u32 as *mut c_void,
+    ];
+    launch_1d_llm(&func, rows * (d / 2), &mut params)
+}
+
+pub fn swiglu_fwd_raw(
+    gpu: &Gpu,
+    gate: CUdeviceptr,
+    up: CUdeviceptr,
+    y: CUdeviceptr,
+    n: usize,
+) -> Result<(), String> {
+    let module = gpu.module(SWIGLU_FWD_PTX)?;
+    let func = module.function("swiglu_fwd")?;
+    let mut pg = gate;
+    let mut pu = up;
+    let mut py = y;
+    let mut pn: u32 = n as u32;
+    let mut params: [*mut c_void; 4] = [
+        &mut pg as *mut CUdeviceptr as *mut c_void,
+        &mut pu as *mut CUdeviceptr as *mut c_void,
+        &mut py as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+    ];
+    launch_1d_llm(&func, n, &mut params)
+}
+
+pub fn swiglu_bwd_raw(
+    gpu: &Gpu,
+    gate: CUdeviceptr,
+    up: CUdeviceptr,
+    dy: CUdeviceptr,
+    dgate: CUdeviceptr,
+    dup: CUdeviceptr,
+    n: usize,
+) -> Result<(), String> {
+    let module = gpu.module(SWIGLU_BWD_PTX)?;
+    let func = module.function("swiglu_bwd")?;
+    let mut pg = gate;
+    let mut pu = up;
+    let mut pdy = dy;
+    let mut pdg = dgate;
+    let mut pdu = dup;
+    let mut pn: u32 = n as u32;
+    let mut params: [*mut c_void; 6] = [
+        &mut pg as *mut CUdeviceptr as *mut c_void,
+        &mut pu as *mut CUdeviceptr as *mut c_void,
+        &mut pdy as *mut CUdeviceptr as *mut c_void,
+        &mut pdg as *mut CUdeviceptr as *mut c_void,
+        &mut pdu as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+    ];
+    launch_1d_llm(&func, n, &mut params)
+}
+
+pub fn softmax_rows_raw(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    y: CUdeviceptr,
+    rows: usize,
+    d: usize,
+) -> Result<(), String> {
+    let module = gpu.module(SOFTMAX_ROWS_PTX)?;
+    let func = module.function("softmax_rows")?;
+    let mut px = x;
+    let mut py = y;
+    let mut prows: u32 = rows as u32;
+    let mut pd: u32 = d as u32;
+    let mut params: [*mut c_void; 4] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut py as *mut CUdeviceptr as *mut c_void,
+        &mut prows as *mut u32 as *mut c_void,
+        &mut pd as *mut u32 as *mut c_void,
+    ];
+    launch_rows(&func, rows, &mut params)
+}
+
+pub fn softmax_bwd_raw(
+    gpu: &Gpu,
+    p: CUdeviceptr,
+    dp: CUdeviceptr,
+    ds: CUdeviceptr,
+    rows: usize,
+    d: usize,
+) -> Result<(), String> {
+    let module = gpu.module(SOFTMAX_BWD_PTX)?;
+    let func = module.function("softmax_bwd")?;
+    let mut pp = p;
+    let mut pdp = dp;
+    let mut pds = ds;
+    let mut prows: u32 = rows as u32;
+    let mut pd: u32 = d as u32;
+    let mut params: [*mut c_void; 5] = [
+        &mut pp as *mut CUdeviceptr as *mut c_void,
+        &mut pdp as *mut CUdeviceptr as *mut c_void,
+        &mut pds as *mut CUdeviceptr as *mut c_void,
+        &mut prows as *mut u32 as *mut c_void,
+        &mut pd as *mut u32 as *mut c_void,
+    ];
+    launch_rows(&func, rows, &mut params)
+}
+
+/// In place: the strictly upper triangle of every [n, n] block becomes -inf.
+pub fn causal_mask_raw(gpu: &Gpu, scores: CUdeviceptr, rows: usize, n: usize) -> Result<(), String> {
+    let module = gpu.module(CAUSAL_MASK_PTX)?;
+    let func = module.function("causal_mask")?;
+    let mut ps = scores;
+    let mut prows: u32 = rows as u32;
+    let mut pn: u32 = n as u32;
+    let mut params: [*mut c_void; 3] = [
+        &mut ps as *mut CUdeviceptr as *mut c_void,
+        &mut prows as *mut u32 as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+    ];
+    launch_1d_llm(&func, rows * n, &mut params)
+}
+
+/// Writes the per-row loss into `loss` (rows floats) and dlogits into `dlogits`.
+pub fn cross_entropy_raw(
+    gpu: &Gpu,
+    logits: CUdeviceptr,
+    targets: CUdeviceptr,
+    loss: CUdeviceptr,
+    dlogits: CUdeviceptr,
+    rows: usize,
+    v: usize,
+) -> Result<(), String> {
+    let module = gpu.module(CROSS_ENTROPY_PTX)?;
+    let func = module.function("cross_entropy")?;
+    let mut pl = logits;
+    let mut pt = targets;
+    let mut plo = loss;
+    let mut pdl = dlogits;
+    let mut prows: u32 = rows as u32;
+    let mut pv: u32 = v as u32;
+    let mut params: [*mut c_void; 6] = [
+        &mut pl as *mut CUdeviceptr as *mut c_void,
+        &mut pt as *mut CUdeviceptr as *mut c_void,
+        &mut plo as *mut CUdeviceptr as *mut c_void,
+        &mut pdl as *mut CUdeviceptr as *mut c_void,
+        &mut prows as *mut u32 as *mut c_void,
+        &mut pv as *mut u32 as *mut c_void,
+    ];
+    launch_rows(&func, rows, &mut params)
+}
+
+pub fn embed_gather_raw(
+    gpu: &Gpu,
+    table: CUdeviceptr,
+    tokens: CUdeviceptr,
+    out: CUdeviceptr,
+    n: usize,
+    d: usize,
+) -> Result<(), String> {
+    let module = gpu.module(EMBED_GATHER_PTX)?;
+    let func = module.function("embed_gather")?;
+    let mut ptab = table;
+    let mut ptok = tokens;
+    let mut pout = out;
+    let mut pn: u32 = n as u32;
+    let mut pd: u32 = d as u32;
+    let mut params: [*mut c_void; 5] = [
+        &mut ptab as *mut CUdeviceptr as *mut c_void,
+        &mut ptok as *mut CUdeviceptr as *mut c_void,
+        &mut pout as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pd as *mut u32 as *mut c_void,
+    ];
+    launch_1d_llm(&func, n * d, &mut params)
+}
+
+/// table[tokens[t]] += dout[t] (atomics: `table` accumulates).
+pub fn embed_scatter_add_raw(
+    gpu: &Gpu,
+    dtable: CUdeviceptr,
+    tokens: CUdeviceptr,
+    dout: CUdeviceptr,
+    n: usize,
+    d: usize,
+) -> Result<(), String> {
+    let module = gpu.module(EMBED_SCATTER_PTX)?;
+    let func = module.function("embed_scatter_add")?;
+    let mut ptab = dtable;
+    let mut ptok = tokens;
+    let mut pd = dout;
+    let mut pn: u32 = n as u32;
+    let mut pdd: u32 = d as u32;
+    let mut params: [*mut c_void; 5] = [
+        &mut ptab as *mut CUdeviceptr as *mut c_void,
+        &mut ptok as *mut CUdeviceptr as *mut c_void,
+        &mut pd as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pdd as *mut u32 as *mut c_void,
+    ];
+    launch_1d_llm(&func, n * d, &mut params)
+}

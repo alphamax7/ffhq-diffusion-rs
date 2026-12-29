@@ -243,6 +243,8 @@ pub struct Cache {
     pub tokens: Vec<u32>,
     pub x_emb: Vec<f32>,
     pub layers: Vec<LayerCache>,
+    /// input to the final RMSNorm (the pre-norm value, which rmsnorm_bwd needs)
+    pub x_last: Vec<f32>,
     pub hf: Vec<f32>,
     pub rstd_f: Vec<f32>,
     pub logits: Vec<f32>,
@@ -340,6 +342,7 @@ pub fn forward(
         });
     }
 
+    let x_last = x.clone();
     let (hf, rstd_f) = llm::rmsnorm_fwd(gpu, &x, &w.norm_f, t, d, 1e-5).expect("rmsnorm f");
     let wt = transpose(&w.embed, cfg.vocab, d); // [d, vocab]
     let logits = gemm_tc(gpu, &hf, &wt, t, cfg.vocab, d).expect("lm head");
@@ -352,6 +355,7 @@ pub fn forward(
             tokens: tokens.to_vec(),
             x_emb,
             layers,
+            x_last,
             hf,
             rstd_f,
             logits,
@@ -388,8 +392,10 @@ pub fn backward(
     let dl_t = transpose(&dlogits, t, cfg.vocab); // [vocab, t]
     let mut d_embed = gemm_tc(gpu, &dl_t, &cache.hf, cfg.vocab, d, t).expect("d_embed");
 
-    let (mut dx, d_norm_f) = llm::rmsnorm_bwd(gpu, &cache.hf, &w.norm_f, &d_hf, &cache.rstd_f, t, d)
-        .expect("rmsnorm_bwd f");
+    // rmsnorm_bwd takes the pre-norm input (x_last), not the normalised hf
+    let (mut dx, d_norm_f) =
+        llm::rmsnorm_bwd(gpu, &cache.x_last, &w.norm_f, &d_hf, &cache.rstd_f, t, d)
+            .expect("rmsnorm_bwd f");
 
     let mut layer_grads: Vec<Vec<f32>> = vec![Vec::new(); cfg.n_layers];
     for li in (0..cfg.n_layers).rev() {
@@ -716,4 +722,512 @@ pub fn generate_with(
         on_token(1);
     }
     out
+}
+
+// =======================================================================================
+// Device-resident path
+//
+// The host path above uploads and downloads around every op (~330 ops per sequence, each
+// with a device-to-host sync). Here the weights are uploaded once per step, the
+// activations stay in device buffers, and the gradient buffers are accumulated on the
+// device across the batch: one download per step instead of thousands.
+// =======================================================================================
+
+use crate::gpu::{Buffer, CUdeviceptr};
+use crate::kernels as k;
+
+/// Device copy of the weights.
+pub struct LlmDevLayer {
+    pub attn_norm: Buffer,
+    pub wq: Buffer,
+    pub wk: Buffer,
+    pub wv: Buffer,
+    pub wo: Buffer,
+    pub mlp_norm: Buffer,
+    pub wgate: Buffer,
+    pub wup: Buffer,
+    pub wdown: Buffer,
+}
+
+pub struct LlmDev {
+    pub embed: Buffer,   // [vocab, d]
+    pub embed_t: Buffer, // [d, vocab] (lm head)
+    pub norm_f: Buffer,  // [d]
+    pub layers: Vec<LlmDevLayer>,
+}
+
+impl LlmDev {
+    pub fn upload(gpu: &Gpu, cfg: &LlmConfig, w: &LlmWeights) -> Result<LlmDev, String> {
+        let mut layers = Vec::with_capacity(w.layers.len());
+        for l in &w.layers {
+            layers.push(LlmDevLayer {
+                attn_norm: Buffer::from_slice(gpu, &l.attn_norm)?,
+                wq: Buffer::from_slice(gpu, &l.wq)?,
+                wk: Buffer::from_slice(gpu, &l.wk)?,
+                wv: Buffer::from_slice(gpu, &l.wv)?,
+                wo: Buffer::from_slice(gpu, &l.wo)?,
+                mlp_norm: Buffer::from_slice(gpu, &l.mlp_norm)?,
+                wgate: Buffer::from_slice(gpu, &l.wgate)?,
+                wup: Buffer::from_slice(gpu, &l.wup)?,
+                wdown: Buffer::from_slice(gpu, &l.wdown)?,
+            });
+        }
+        let embed = Buffer::from_slice(gpu, &w.embed)?;
+        let embed_t = gpu.alloc(cfg.d_model * cfg.vocab)?;
+        k::transpose_raw(gpu, embed.ptr(), embed_t.ptr(), cfg.vocab, cfg.d_model)?;
+        Ok(LlmDev {
+            embed,
+            embed_t,
+            norm_f: Buffer::from_slice(gpu, &w.norm_f)?,
+            layers,
+        })
+    }
+}
+
+/// Gradient buffers on the device, in the same order as [`LlmWeights::to_flat`].
+pub struct LlmDevGrads {
+    pub embed: Buffer,
+    pub layers: Vec<LlmDevLayerGrads>,
+    pub norm_f: Buffer,
+}
+
+pub struct LlmDevLayerGrads {
+    pub attn_norm: Buffer,
+    pub wq: Buffer,
+    pub wk: Buffer,
+    pub wv: Buffer,
+    pub wo: Buffer,
+    pub mlp_norm: Buffer,
+    pub wgate: Buffer,
+    pub wup: Buffer,
+    pub wdown: Buffer,
+}
+
+impl LlmDevGrads {
+    pub fn zeros(gpu: &Gpu, cfg: &LlmConfig) -> Result<LlmDevGrads, String> {
+        let d = cfg.d_model;
+        let f = cfg.d_ff;
+        let mut layers = Vec::with_capacity(cfg.n_layers);
+        for _ in 0..cfg.n_layers {
+            layers.push(LlmDevLayerGrads {
+                attn_norm: Buffer::zeros(gpu, d)?,
+                wq: Buffer::zeros(gpu, d * d)?,
+                wk: Buffer::zeros(gpu, d * d)?,
+                wv: Buffer::zeros(gpu, d * d)?,
+                wo: Buffer::zeros(gpu, d * d)?,
+                mlp_norm: Buffer::zeros(gpu, d)?,
+                wgate: Buffer::zeros(gpu, d * f)?,
+                wup: Buffer::zeros(gpu, d * f)?,
+                wdown: Buffer::zeros(gpu, f * d)?,
+            });
+        }
+        Ok(LlmDevGrads {
+            embed: Buffer::zeros(gpu, cfg.vocab * d)?,
+            layers,
+            norm_f: Buffer::zeros(gpu, d)?,
+        })
+    }
+
+    /// One download of the whole gradient vector, in `to_flat` order.
+    pub fn download(&self) -> Result<Vec<f32>, String> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&self.embed.to_vec()?);
+        for l in &self.layers {
+            out.extend_from_slice(&l.attn_norm.to_vec()?);
+            out.extend_from_slice(&l.wq.to_vec()?);
+            out.extend_from_slice(&l.wk.to_vec()?);
+            out.extend_from_slice(&l.wv.to_vec()?);
+            out.extend_from_slice(&l.wo.to_vec()?);
+            out.extend_from_slice(&l.mlp_norm.to_vec()?);
+            out.extend_from_slice(&l.wgate.to_vec()?);
+            out.extend_from_slice(&l.wup.to_vec()?);
+            out.extend_from_slice(&l.wdown.to_vec()?);
+        }
+        out.extend_from_slice(&self.norm_f.to_vec()?);
+        Ok(out)
+    }
+}
+
+/// Per-layer activations kept for the backward.
+pub struct DevLayerCache {
+    pub x_in: Buffer,
+    pub h1: Buffer,
+    pub rstd1: Buffer,
+    pub qr: Buffer,
+    pub kr: Buffer,
+    pub v: Buffer,
+    pub qt: Buffer, // [h, t, hd]
+    pub kt: Buffer,
+    pub vt: Buffer,
+    pub p: Vec<Buffer>, // [h] of [t, t]
+    pub attn: Buffer,   // [t, d]
+    pub x_mid: Buffer,
+    pub h2: Buffer,
+    pub rstd2: Buffer,
+    pub gate: Buffer,
+    pub up: Buffer,
+    pub m: Buffer,
+}
+
+pub struct DevCache {
+    pub tokens: Vec<u32>,
+    pub tok: Buffer,
+    pub cos: Buffer,
+    pub sin: Buffer,
+    pub layers: Vec<DevLayerCache>,
+    pub x_final: Buffer,
+    pub hf: Buffer,
+    pub rstd_f: Buffer,
+    pub logits: Buffer,
+    pub dlogits: Buffer,
+}
+
+fn bits_of(tokens: &[u32]) -> Vec<f32> {
+    tokens.iter().map(|&t| f32::from_bits(t)).collect()
+}
+
+fn dup_dev(gpu: &Gpu, b: &Buffer) -> Result<Buffer, String> {
+    let out = gpu.alloc(b.len)?;
+    b.copy_to(&out)?;
+    Ok(out)
+}
+
+/// y = x @ w  ([t, i] @ [i, o])
+fn lin_dev(
+    gpu: &Gpu,
+    x: &Buffer,
+    w: &Buffer,
+    y: &Buffer,
+    t: usize,
+    i: usize,
+    o: usize,
+) -> Result<(), String> {
+    k::gemm_tc_raw(gpu, x.ptr(), w.ptr(), y.ptr(), t, o, i)
+}
+
+/// dx = dy @ w^T, dw_acc += x^T @ dy
+#[allow(clippy::too_many_arguments)]
+fn lin_bwd_dev(
+    gpu: &Gpu,
+    x: &Buffer,
+    w: &Buffer,
+    dy: &Buffer,
+    dx: &Buffer,
+    dw_acc: &Buffer,
+    t: usize,
+    i: usize,
+    o: usize,
+) -> Result<(), String> {
+    let wt = gpu.alloc(o * i)?;
+    k::transpose_raw(gpu, w.ptr(), wt.ptr(), i, o)?;
+    k::gemm_tc_raw(gpu, dy.ptr(), wt.ptr(), dx.ptr(), t, i, o)?;
+    let xt = gpu.alloc(i * t)?;
+    k::transpose_raw(gpu, x.ptr(), xt.ptr(), t, i)?;
+    let dw = gpu.alloc(i * o)?;
+    k::gemm_tc_raw(gpu, xt.ptr(), dy.ptr(), dw.ptr(), i, o, t)?;
+    k::add_f32_raw(gpu, dw_acc.ptr(), dw.ptr(), dw_acc.ptr(), i * o)
+}
+
+/// Forward over one sequence, entirely on the device. Returns the loss and the cache.
+/// One small download (the per-row losses) per call.
+pub fn forward_dev(
+    gpu: &Gpu,
+    cfg: &LlmConfig,
+    w: &LlmDev,
+    tokens: &[u32],
+    targets: &[u32],
+) -> Result<(f32, DevCache), String> {
+    let t = tokens.len();
+    let d = cfg.d_model;
+    let h = cfg.n_heads;
+    let hd = cfg.head_dim();
+    let f = cfg.d_ff;
+    let scale = 1.0 / (hd as f32).sqrt();
+    if targets.len() != t || t == 0 {
+        return Err("forward_dev: bad token/target length".to_string());
+    }
+
+    let tok = Buffer::from_slice(gpu, &bits_of(tokens))?;
+    let tgt = Buffer::from_slice(gpu, &bits_of(targets))?;
+    let mut positions = Vec::with_capacity(t * h);
+    for ti in 0..t {
+        for _ in 0..h {
+            positions.push(ti);
+        }
+    }
+    let (cos_h, sin_h) = llm::rope_tables(&positions, hd, 10000.0);
+    let cos = Buffer::from_slice(gpu, &cos_h)?;
+    let sin = Buffer::from_slice(gpu, &sin_h)?;
+
+    let mut x = gpu.alloc(t * d)?;
+    llm::embed_gather_raw(gpu, w.embed.ptr(), tok.ptr(), x.ptr(), t, d)?;
+
+    let mut layers = Vec::with_capacity(cfg.n_layers);
+    for li in 0..cfg.n_layers {
+        let lw = &w.layers[li];
+        let x_in = dup_dev(gpu, &x)?;
+        let h1 = gpu.alloc(t * d)?;
+        let rstd1 = gpu.alloc(t)?;
+        llm::rmsnorm_fwd_raw(gpu, x_in.ptr(), lw.attn_norm.ptr(), h1.ptr(), rstd1.ptr(), t, d, 1e-5)?;
+        let q = gpu.alloc(t * d)?;
+        lin_dev(gpu, &h1, &lw.wq, &q, t, d, d)?;
+        let kk = gpu.alloc(t * d)?;
+        lin_dev(gpu, &h1, &lw.wk, &kk, t, d, d)?;
+        let v = gpu.alloc(t * d)?;
+        lin_dev(gpu, &h1, &lw.wv, &v, t, d, d)?;
+        let qr = gpu.alloc(t * d)?;
+        llm::rope_fwd_raw(gpu, q.ptr(), cos.ptr(), sin.ptr(), qr.ptr(), t * h, hd)?;
+        let kr = gpu.alloc(t * d)?;
+        llm::rope_fwd_raw(gpu, kk.ptr(), cos.ptr(), sin.ptr(), kr.ptr(), t * h, hd)?;
+
+        // attention: [t, d] -> [h, t, hd], one [t, t] block per head
+        let qt = gpu.alloc(t * d)?;
+        k::nhwc_to_bhnd_raw(gpu, qr.ptr(), qt.ptr(), t * d, d, t, h, hd)?;
+        let kt = gpu.alloc(t * d)?;
+        k::nhwc_to_bhnd_raw(gpu, kr.ptr(), kt.ptr(), t * d, d, t, h, hd)?;
+        let vt = gpu.alloc(t * d)?;
+        k::nhwc_to_bhnd_raw(gpu, v.ptr(), vt.ptr(), t * d, d, t, h, hd)?;
+
+        let mut p_all = Vec::with_capacity(h);
+        let attn_t = gpu.alloc(t * d)?;
+        for hh in 0..h {
+            let off = (hh * t * hd) as CUdeviceptr * 4;
+            let kth = gpu.alloc(hd * t)?;
+            k::transpose_raw(gpu, kt.ptr() + off, kth.ptr(), t, hd)?;
+            let s = gpu.alloc(t * t)?;
+            k::gemm_tc_raw(gpu, qt.ptr() + off, kth.ptr(), s.ptr(), t, t, hd)?;
+            k::scale_f32_raw(gpu, s.ptr(), s.ptr(), t * t, scale)?;
+            llm::causal_mask_raw(gpu, s.ptr(), t, t)?;
+            let p = gpu.alloc(t * t)?;
+            llm::softmax_rows_raw(gpu, s.ptr(), p.ptr(), t, t)?;
+            let oh = gpu.alloc(t * hd)?;
+            k::gemm_tc_raw(gpu, p.ptr(), vt.ptr() + off, oh.ptr(), t, hd, t)?;
+            oh.copy_slice_to(0, &attn_t, hh * t * hd, t * hd)?;
+            p_all.push(p);
+        }
+        let attn = gpu.alloc(t * d)?;
+        k::bhnd_to_nhwc_raw(gpu, attn_t.ptr(), attn.ptr(), t * d, d, t, h, hd)?;
+        let proj = gpu.alloc(t * d)?;
+        lin_dev(gpu, &attn, &lw.wo, &proj, t, d, d)?;
+        let x_mid = gpu.alloc(t * d)?;
+        k::add_f32_raw(gpu, x_in.ptr(), proj.ptr(), x_mid.ptr(), t * d)?;
+
+        let h2 = gpu.alloc(t * d)?;
+        let rstd2 = gpu.alloc(t)?;
+        llm::rmsnorm_fwd_raw(gpu, x_mid.ptr(), lw.mlp_norm.ptr(), h2.ptr(), rstd2.ptr(), t, d, 1e-5)?;
+        let gate = gpu.alloc(t * f)?;
+        lin_dev(gpu, &h2, &lw.wgate, &gate, t, d, f)?;
+        let up = gpu.alloc(t * f)?;
+        lin_dev(gpu, &h2, &lw.wup, &up, t, d, f)?;
+        let m = gpu.alloc(t * f)?;
+        llm::swiglu_fwd_raw(gpu, gate.ptr(), up.ptr(), m.ptr(), t * f)?;
+        let down = gpu.alloc(t * d)?;
+        lin_dev(gpu, &m, &lw.wdown, &down, t, f, d)?;
+        let x_new = gpu.alloc(t * d)?;
+        k::add_f32_raw(gpu, x_mid.ptr(), down.ptr(), x_new.ptr(), t * d)?;
+        x = x_new;
+
+        layers.push(DevLayerCache {
+            x_in,
+            h1,
+            rstd1,
+            qr,
+            kr,
+            v,
+            qt,
+            kt,
+            vt,
+            p: p_all,
+            attn,
+            x_mid,
+            h2,
+            rstd2,
+            gate,
+            up,
+            m,
+        });
+    }
+
+    let hf = gpu.alloc(t * d)?;
+    let rstd_f = gpu.alloc(t)?;
+    llm::rmsnorm_fwd_raw(gpu, x.ptr(), w.norm_f.ptr(), hf.ptr(), rstd_f.ptr(), t, d, 1e-5)?;
+    let logits = gpu.alloc(t * cfg.vocab)?;
+    k::gemm_tc_raw(gpu, hf.ptr(), w.embed_t.ptr(), logits.ptr(), t, cfg.vocab, d)?;
+    let loss_buf = gpu.alloc(t)?;
+    let dlogits = gpu.alloc(t * cfg.vocab)?;
+    llm::cross_entropy_raw(gpu, logits.ptr(), tgt.ptr(), loss_buf.ptr(), dlogits.ptr(), t, cfg.vocab)?;
+    let loss: f32 = loss_buf.to_vec()?.iter().sum();
+
+    Ok((
+        loss,
+        DevCache {
+            tokens: tokens.to_vec(),
+            tok,
+            cos,
+            sin,
+            layers,
+            x_final: x,
+            hf,
+            rstd_f,
+            logits,
+            dlogits,
+        },
+    ))
+}
+
+/// Backward over one sequence on the device; `g` accumulates (call `zeros` once per step).
+pub fn backward_dev(
+    gpu: &Gpu,
+    cfg: &LlmConfig,
+    w: &LlmDev,
+    c: &DevCache,
+    g: &mut LlmDevGrads,
+) -> Result<(), String> {
+    let t = c.tokens.len();
+    let d = cfg.d_model;
+    let h = cfg.n_heads;
+    let hd = cfg.head_dim();
+    let f = cfg.d_ff;
+    let scale = 1.0 / (hd as f32).sqrt();
+
+    // lm head: d_hf = dlogits @ embed, d_embed += dlogits^T @ hf
+    let d_hf = gpu.alloc(t * d)?;
+    k::gemm_tc_raw(gpu, c.dlogits.ptr(), w.embed.ptr(), d_hf.ptr(), t, d, cfg.vocab)?;
+    let dl_t = gpu.alloc(cfg.vocab * t)?;
+    k::transpose_raw(gpu, c.dlogits.ptr(), dl_t.ptr(), t, cfg.vocab)?;
+    let d_embed_h = gpu.alloc(cfg.vocab * d)?;
+    k::gemm_tc_raw(gpu, dl_t.ptr(), c.hf.ptr(), d_embed_h.ptr(), cfg.vocab, d, t)?;
+    k::add_f32_raw(gpu, g.embed.ptr(), d_embed_h.ptr(), g.embed.ptr(), cfg.vocab * d)?;
+
+    let mut dx = gpu.alloc(t * d)?;
+    let d_norm_f = gpu.alloc(d)?;
+    llm::rmsnorm_bwd_raw(
+        gpu,
+        c.x_final.ptr(),
+        w.norm_f.ptr(),
+        d_hf.ptr(),
+        dx.ptr(),
+        d_norm_f.ptr(),
+        c.rstd_f.ptr(),
+        t,
+        d,
+    )?;
+    k::add_f32_raw(gpu, g.norm_f.ptr(), d_norm_f.ptr(), g.norm_f.ptr(), d)?;
+
+    for li in (0..cfg.n_layers).rev() {
+        let lw = &w.layers[li];
+        let lg = &g.layers[li];
+        let lc = &c.layers[li];
+
+        // MLP
+        let dm = gpu.alloc(t * f)?;
+        lin_bwd_dev(gpu, &lc.m, &lw.wdown, &dx, &dm, &lg.wdown, t, f, d)?;
+        let dgate = gpu.alloc(t * f)?;
+        let dup = gpu.alloc(t * f)?;
+        llm::swiglu_bwd_raw(gpu, lc.gate.ptr(), lc.up.ptr(), dm.ptr(), dgate.ptr(), dup.ptr(), t * f)?;
+        let dh2_g = gpu.alloc(t * d)?;
+        lin_bwd_dev(gpu, &lc.h2, &lw.wgate, &dgate, &dh2_g, &lg.wgate, t, d, f)?;
+        let dh2_u = gpu.alloc(t * d)?;
+        lin_bwd_dev(gpu, &lc.h2, &lw.wup, &dup, &dh2_u, &lg.wup, t, d, f)?;
+        let dh2 = gpu.alloc(t * d)?;
+        k::add_f32_raw(gpu, dh2_g.ptr(), dh2_u.ptr(), dh2.ptr(), t * d)?;
+        let dx_mid_mlp = gpu.alloc(t * d)?;
+        let d_mlp_norm = gpu.alloc(d)?;
+        llm::rmsnorm_bwd_raw(
+            gpu,
+            lc.x_mid.ptr(),
+            lw.mlp_norm.ptr(),
+            dh2.ptr(),
+            dx_mid_mlp.ptr(),
+            d_mlp_norm.ptr(),
+            lc.rstd2.ptr(),
+            t,
+            d,
+        )?;
+        k::add_f32_raw(gpu, lg.mlp_norm.ptr(), d_mlp_norm.ptr(), lg.mlp_norm.ptr(), d)?;
+        let dx_mid = gpu.alloc(t * d)?;
+        k::add_f32_raw(gpu, dx.ptr(), dx_mid_mlp.ptr(), dx_mid.ptr(), t * d)?;
+
+        // attention
+        let dattn = gpu.alloc(t * d)?;
+        lin_bwd_dev(gpu, &lc.attn, &lw.wo, &dx_mid, &dattn, &lg.wo, t, d, d)?;
+        let dattn_t = gpu.alloc(t * d)?;
+        k::nhwc_to_bhnd_raw(gpu, dattn.ptr(), dattn_t.ptr(), t * d, d, t, h, hd)?;
+        let dqt = gpu.alloc(t * d)?;
+        let dkt = gpu.alloc(t * d)?;
+        let dvt = gpu.alloc(t * d)?;
+        for hh in 0..h {
+            let off = (hh * t * hd) as CUdeviceptr * 4;
+            let doh = dattn_t.ptr() + off;
+            let ph = lc.p[hh].ptr();
+            // dP = dout @ v^T
+            let vht = gpu.alloc(hd * t)?;
+            k::transpose_raw(gpu, lc.vt.ptr() + off, vht.ptr(), t, hd)?;
+            let dp = gpu.alloc(t * t)?;
+            k::gemm_tc_raw(gpu, doh, vht.ptr(), dp.ptr(), t, t, hd)?;
+            // dV = p^T @ dout
+            let pt = gpu.alloc(t * t)?;
+            k::transpose_raw(gpu, ph, pt.ptr(), t, t)?;
+            let dvh = gpu.alloc(t * hd)?;
+            k::gemm_tc_raw(gpu, pt.ptr(), doh, dvh.ptr(), t, hd, t)?;
+            // dS
+            let ds = gpu.alloc(t * t)?;
+            llm::softmax_bwd_raw(gpu, ph, dp.ptr(), ds.ptr(), t, t)?;
+            // dQ = dS @ K * scale
+            let dqh = gpu.alloc(t * hd)?;
+            k::gemm_tc_raw(gpu, ds.ptr(), lc.kt.ptr() + off, dqh.ptr(), t, hd, t)?;
+            k::scale_f32_raw(gpu, dqh.ptr(), dqh.ptr(), t * hd, scale)?;
+            // dK = dS^T @ Q * scale
+            let dst = gpu.alloc(t * t)?;
+            k::transpose_raw(gpu, ds.ptr(), dst.ptr(), t, t)?;
+            let dkh = gpu.alloc(t * hd)?;
+            k::gemm_tc_raw(gpu, dst.ptr(), lc.qt.ptr() + off, dkh.ptr(), t, hd, t)?;
+            k::scale_f32_raw(gpu, dkh.ptr(), dkh.ptr(), t * hd, scale)?;
+            dqh.copy_slice_to(0, &dqt, hh * t * hd, t * hd)?;
+            dkh.copy_slice_to(0, &dkt, hh * t * hd, t * hd)?;
+            dvh.copy_slice_to(0, &dvt, hh * t * hd, t * hd)?;
+        }
+        let dq = gpu.alloc(t * d)?;
+        k::bhnd_to_nhwc_raw(gpu, dqt.ptr(), dq.ptr(), t * d, d, t, h, hd)?;
+        let dk = gpu.alloc(t * d)?;
+        k::bhnd_to_nhwc_raw(gpu, dkt.ptr(), dk.ptr(), t * d, d, t, h, hd)?;
+        let dv = gpu.alloc(t * d)?;
+        k::bhnd_to_nhwc_raw(gpu, dvt.ptr(), dv.ptr(), t * d, d, t, h, hd)?;
+        let dqr = gpu.alloc(t * d)?;
+        llm::rope_bwd_raw(gpu, dq.ptr(), c.cos.ptr(), c.sin.ptr(), dqr.ptr(), t * h, hd)?;
+        let dkr = gpu.alloc(t * d)?;
+        llm::rope_bwd_raw(gpu, dk.ptr(), c.cos.ptr(), c.sin.ptr(), dkr.ptr(), t * h, hd)?;
+
+        let dh1_q = gpu.alloc(t * d)?;
+        lin_bwd_dev(gpu, &lc.h1, &lw.wq, &dqr, &dh1_q, &lg.wq, t, d, d)?;
+        let dh1_k = gpu.alloc(t * d)?;
+        lin_bwd_dev(gpu, &lc.h1, &lw.wk, &dkr, &dh1_k, &lg.wk, t, d, d)?;
+        let dh1_v = gpu.alloc(t * d)?;
+        lin_bwd_dev(gpu, &lc.h1, &lw.wv, &dv, &dh1_v, &lg.wv, t, d, d)?;
+        let dh1 = gpu.alloc(t * d)?;
+        k::add_f32_raw(gpu, dh1_q.ptr(), dh1_k.ptr(), dh1.ptr(), t * d)?;
+        k::add_f32_raw(gpu, dh1.ptr(), dh1_v.ptr(), dh1.ptr(), t * d)?;
+
+        let dx_in = gpu.alloc(t * d)?;
+        let d_attn_norm = gpu.alloc(d)?;
+        llm::rmsnorm_bwd_raw(
+            gpu,
+            lc.x_in.ptr(),
+            lw.attn_norm.ptr(),
+            dh1.ptr(),
+            dx_in.ptr(),
+            d_attn_norm.ptr(),
+            lc.rstd1.ptr(),
+            t,
+            d,
+        )?;
+        k::add_f32_raw(gpu, lg.attn_norm.ptr(), d_attn_norm.ptr(), lg.attn_norm.ptr(), d)?;
+
+        let dx_new = gpu.alloc(t * d)?;
+        k::add_f32_raw(gpu, dx_mid.ptr(), dx_in.ptr(), dx_new.ptr(), t * d)?;
+        dx = dx_new;
+    }
+
+    llm::embed_scatter_add_raw(gpu, g.embed.ptr(), c.tok.ptr(), dx.ptr(), t, d)?;
+    Ok(())
 }

@@ -551,6 +551,15 @@ Model and training API:
 | `backward(gpu, cfg, w, cache, targets)` -> `Vec<f32>` | gradients, flat, same order as `w.to_flat(&cfg)` |
 | `adamw_step(params, grads, m, v, step, lr, b1, b2, eps, wd)` | one AdamW update |
 | `w.to_flat(&cfg)` / `LlmWeights::from_flat(&cfg, &flat)` | checkpoint <-> weights |
+| `LlmDev::upload(gpu, cfg, w)` | device copy of the weights (uploaded once per step) |
+| `forward_dev(gpu, cfg, dev, tokens, targets)` -> `(loss, DevCache)` | the device-resident forward: activations stay in device buffers, one small download (the per-row losses) per sequence |
+| `backward_dev(gpu, cfg, dev, cache, &mut grads)` | device-resident backward; `LlmDevGrads` accumulates across the batch |
+| `LlmDevGrads::zeros(gpu, cfg)` / `.download()` | zero the device gradient buffers / one download per step, in `to_flat` order |
+
+`llmtrain` uses the device-resident path (`forward_dev` / `backward_dev`): the host path
+above uploads and downloads around every op (~330 ops per sequence, each with a
+device-to-host sync), which is what made the LLM step take ~1 s. The host path is kept
+for the parity tests (`device_path_matches_host` compares loss and gradients).
 
 Dataset (~200 MB of text, byte-level tokens, vocab 256):
 

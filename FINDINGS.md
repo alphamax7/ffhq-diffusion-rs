@@ -137,6 +137,9 @@ Tolerances in the tests: 1e-5 for fp32 forward parity, 1e-4 for the fp32 conv te
 | `bench_ops` raw lines read 0.01 ms after the module cache | a launch is async; timing it alone measures the host call (the old `cuModuleLoadDataEx` had been synchronising) | e578f37 |
 | loss 111 instead of 55 after `--autotune` | the autotuner picked f16 for every shape; activations exceed the f16 range | 003f698 |
 | loss stuck at 1.694–1.697, `corr ≈ 0`, `p_rms ≈ 0.04`, every initial weight ≤ 0 | `next_u32` returned `state >> 33` (31 bits), so `next_f32` (`>> 8` of that, /2²⁴) covered **[0, 0.5)**: the noise had variance 1 + ln 2 = 1.693 (so "predict nothing" scored 1.693) and `vec()` put every weight in [−bound, 0) | b2fa73a |
+| llm: layer gradients wrong but the overfit loss still fell | two transposed `gemm_tc` operands in `backward` (lm head `d_hf` used `embed_t`, attention `dQ` used `kt`); the embedding path was correct, so the loss still went down | 79c6a5a |
+| llm: final-norm gradient wrong | `backward` called `rmsnorm_bwd` with the post-norm `hf` instead of the pre-norm `x` (the kernel needs x) | — |
+| llm trainer ~1 s/step | host-orchestrated path: ~330 ops per sequence, each uploading and downloading (one sync per op, ~2 600 per step at batch 8); fixed by the device-resident `forward_dev`/`backward_dev` + `LlmDev`/`LlmDevGrads` | — |
 | initial loss 55 instead of ~2 (output RMS 7.4) | every weight was a fixed U(−0.05, 0.05) ignoring fan_in; PyTorch uses Kaiming U(−1/√fan_in) and zero-inits the attention `proj` | a008c7f |
 | `error: copy_from: buffer holds 16384 floats, got 0` | after the tp grads became device-computed (sink, empty host vector) the trainer still uploaded `grads[i]` | d309748 |
 | `device_train` showed diff 0 for the tp tensors | the test took an empty host grad as "diff 0"; it now reads the sink buffer | d309748 |

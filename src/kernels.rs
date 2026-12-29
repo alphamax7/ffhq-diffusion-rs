@@ -1810,6 +1810,25 @@ pub fn add_f32_raw(gpu: &Gpu, a: CUdeviceptr, b: CUdeviceptr, out: CUdeviceptr, 
     launch_1d(&func, len, &mut params)
 }
 
+pub const SCALE_F32_PTX: &str = include_str!("../ptx/scale_f32.ptx");
+
+/// y = x * s over `len` floats (in place allowed).
+pub fn scale_f32_raw(gpu: &Gpu, x: CUdeviceptr, y: CUdeviceptr, len: usize, s: f32) -> Result<(), String> {
+    let module = gpu.module(SCALE_F32_PTX)?;
+    let func = module.function("scale_f32")?;
+    let mut px = x;
+    let mut py = y;
+    let mut pn: u32 = len as u32;
+    let mut ps: f32 = s;
+    let mut params: [*mut c_void; 4] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut py as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut ps as *mut f32 as *mut c_void,
+    ];
+    launch_1d(&func, len, &mut params)
+}
+
 /// out[c] = sum over (n, hw) of x[n][c][hw].
 pub fn sum_ch_raw(gpu: &Gpu, x: CUdeviceptr, out: CUdeviceptr, n: usize, c: usize, hw: usize) -> Result<(), String> {
     let module = gpu.module(SUM_CH_PTX)?;
