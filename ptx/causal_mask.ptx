@@ -1,0 +1,40 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry causal_mask(
+    .param .u64 s,
+    .param .u32 rows,
+    .param .u32 n
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<12>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<4>;
+
+    ld.param.u64 %rd1, [s];
+    ld.param.u32 %r1, [rows];
+    ld.param.u32 %r2, [n];
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %ntid.x;
+    mov.u32 %r5, %tid.x;
+    mad.lo.u32 %r6, %r3, %r4, %r5;
+    mul.lo.u32 %r7, %r1, %r2;
+    setp.ge.u32 %p1, %r6, %r7;
+    @%p1 bra cm_end;
+
+    rem.u32 %r8, %r6, %r2;              // col
+    div.u32 %r9, %r6, %r2;              // row
+    rem.u32 %r10, %r9, %r2;             // position in the sequence
+    setp.le.u32 %p1, %r8, %r10;
+    @%p1 bra cm_end;
+    mul.wide.u32 %rd2, %r6, 4;
+    add.u64 %rd3, %rd1, %rd2;
+    mov.f32 %f1, 0fFF800000;
+    st.global.f32 [%rd3], %f1;
+cm_end:
+    ret;
+}

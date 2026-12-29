@@ -1,0 +1,84 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry adamw_step(
+    .param .u64 p,
+    .param .u64 g,
+    .param .u64 m,
+    .param .u64 v,
+    .param .u32 n,
+    .param .f32 lr,
+    .param .f32 b1,
+    .param .f32 b2,
+    .param .f32 eps,
+    .param .f32 wd,
+    .param .f32 bc1,
+    .param .f32 bc2
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<8>;
+    .reg .b64 %rd<10>;
+    .reg .f32 %f<24>;
+
+    ld.param.u32 %r1, [n];
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.u32 %r5, %r2, %r3, %r4;
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra aw_end;
+
+    ld.param.u64 %rd1, [p];
+    ld.param.u64 %rd2, [g];
+    ld.param.u64 %rd3, [m];
+    ld.param.u64 %rd4, [v];
+    ld.param.f32 %f5, [lr];
+    ld.param.f32 %f6, [b1];
+    ld.param.f32 %f7, [b2];
+    ld.param.f32 %f8, [eps];
+    ld.param.f32 %f9, [wd];
+    ld.param.f32 %f10, [bc1];
+    ld.param.f32 %f11, [bc2];
+
+    mul.wide.u32 %rd5, %r5, 4;
+    add.u64 %rd6, %rd1, %rd5;
+    ld.global.f32 %f1, [%rd6];
+    add.u64 %rd7, %rd2, %rd5;
+    ld.global.f32 %f2, [%rd7];
+    add.u64 %rd8, %rd3, %rd5;
+    ld.global.f32 %f3, [%rd8];
+    add.u64 %rd9, %rd4, %rd5;
+    ld.global.f32 %f4, [%rd9];
+
+    sub.f32 %f12, 0f3F800000, %f6;
+    mul.f32 %f13, %f6, %f3;
+    fma.rn.f32 %f13, %f12, %f2, %f13;
+
+    sub.f32 %f14, 0f3F800000, %f7;
+    mul.f32 %f15, %f7, %f4;
+    mul.f32 %f16, %f2, %f2;
+    fma.rn.f32 %f15, %f14, %f16, %f15;
+
+    div.rn.f32 %f17, %f13, %f10;
+    div.rn.f32 %f18, %f15, %f11;
+    sqrt.rn.f32 %f19, %f18;
+    add.f32 %f19, %f19, %f8;
+    div.rn.f32 %f20, %f17, %f19;
+
+    mul.f32 %f21, %f5, %f9;
+    sub.f32 %f21, 0f3F800000, %f21;
+    mul.f32 %f1, %f1, %f21;
+    mul.f32 %f22, %f5, %f20;
+    sub.f32 %f1, %f1, %f22;
+    st.global.f32 [%rd6], %f1;
+
+    st.global.f32 [%rd8], %f13;
+    st.global.f32 [%rd9], %f15;
+
+aw_end:
+    ret;
+}

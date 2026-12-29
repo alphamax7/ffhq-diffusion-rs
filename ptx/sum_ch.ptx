@@ -1,0 +1,60 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry sum_ch(
+    .param .u64 x,
+    .param .u64 out,
+    .param .u32 n,
+    .param .u32 c,
+    .param .u32 hw
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<10>;
+    .reg .f32 %f<4>;
+
+    ld.param.u32 %r1, [n];
+    ld.param.u32 %r2, [c];
+    ld.param.u32 %r3, [hw];
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mad.lo.u32 %r7, %r4, %r5, %r6;
+    setp.ge.u32 %p1, %r7, %r2;
+    @%p1 bra sc_end;
+
+    ld.param.u64 %rd1, [x];
+    ld.param.u64 %rd2, [out];
+
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r9, 0;
+sc_b:
+    setp.ge.u32 %p1, %r9, %r1;
+    @%p1 bra sc_store;
+    mad.lo.u32 %r10, %r9, %r2, %r7;
+    mul.lo.u32 %r10, %r10, %r3;
+    mov.u32 %r11, 0;
+sc_i:
+    setp.ge.u32 %p1, %r11, %r3;
+    @%p1 bra sc_b_next;
+    add.u32 %r12, %r10, %r11;
+    mul.wide.u32 %rd3, %r12, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    add.f32 %f1, %f1, %f2;
+    add.u32 %r11, %r11, 1;
+    bra sc_i;
+sc_b_next:
+    add.u32 %r9, %r9, 1;
+    bra sc_b;
+sc_store:
+    mul.wide.u32 %rd5, %r7, 4;
+    add.u64 %rd6, %rd2, %rd5;
+    st.global.f32 [%rd6], %f1;
+sc_end:
+    ret;
+}

@@ -1,0 +1,55 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry sum_ps_nhwc(
+    .param .u64 dy,
+    .param .u64 out,
+    .param .u32 n,
+    .param .u32 hw,
+    .param .u32 c
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<14>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<4>;
+
+    ld.param.u64 %rd1, [dy];
+    ld.param.u64 %rd2, [out];
+    ld.param.u32 %r1, [n];
+    ld.param.u32 %r3, [hw];
+    ld.param.u32 %r2, [c];
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mad.lo.u32 %r7, %r4, %r5, %r6;      // idx = s*c + co
+    mul.lo.u32 %r13, %r1, %r2;
+    setp.ge.u32 %p1, %r7, %r13;
+    @%p1 bra sps_done;
+
+    rem.u32 %r9, %r7, %r2;              // co
+    div.u32 %r8, %r7, %r2;              // s
+    mul.lo.u32 %r11, %r8, %r3;          // s*hw
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r10, 0;
+sps_loop:
+    setp.ge.u32 %p1, %r10, %r3;
+    @%p1 bra sps_store;
+    add.u32 %r12, %r11, %r10;
+    mad.lo.u32 %r12, %r12, %r2, %r9;
+    mul.wide.u32 %rd3, %r12, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    add.f32 %f1, %f1, %f2;
+    add.u32 %r10, %r10, 1;
+    bra sps_loop;
+sps_store:
+    mul.wide.u32 %rd3, %r7, 4;
+    add.u64 %rd4, %rd2, %rd3;
+    st.global.f32 [%rd4], %f1;
+sps_done:
+    ret;
+}

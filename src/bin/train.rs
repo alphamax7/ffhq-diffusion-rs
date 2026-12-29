@@ -303,6 +303,25 @@ fn run() -> Result<(), String> {
         ema_dev.push(Buffer::from_slice(&gpu, &ema[i])?);
         g_dev.push(Buffer::zeros(&gpu, len)?);
     }
+    // Descriptor arrays for the fused AdamW+EMA launch (one block per tensor): the five
+    // device pointers of each tensor as two f32 words (u64, little endian) plus its length.
+    let mut pack_ptrs = |ptrs: &[Buffer]| -> Vec<f32> {
+        let mut v = Vec::with_capacity(ptrs.len() * 2);
+        for b in ptrs {
+            let p = b.ptr();
+            v.push(f32::from_bits((p & 0xFFFF_FFFF) as u32));
+            v.push(f32::from_bits((p >> 32) as u32));
+        }
+        v
+    };
+    let d_wp = Buffer::from_slice(&gpu, &pack_ptrs(&w_dev))?;
+    let d_gp = Buffer::from_slice(&gpu, &pack_ptrs(&g_dev))?;
+    let d_mp = Buffer::from_slice(&gpu, &pack_ptrs(&m_dev))?;
+    let d_vp = Buffer::from_slice(&gpu, &pack_ptrs(&v_dev))?;
+    let d_ep = Buffer::from_slice(&gpu, &pack_ptrs(&ema_dev))?;
+    let lens_bits: Vec<f32> = weights.iter().map(|w| f32::from_bits(w.len() as u32)).collect();
+    let d_lp = Buffer::from_slice(&gpu, &lens_bits)?;
+
     let mut wc = unet::WeightCache::new();
     // The weights live on the device: point each model tensor at its device buffer so the
     // WeightCache builds the transposed layouts there instead of copying through the host.
@@ -436,30 +455,29 @@ fn run() -> Result<(), String> {
         };
         let t_opt = Instant::now();
         for i in 0..n_tensors {
-            let len = weights[i].len();
-            if len == 0 {
-                continue;
-            }
-            if host_flags.get(i).copied().unwrap_or(false) {
+            if host_flags.get(i).copied().unwrap_or(false) && !weights[i].is_empty() {
                 // only the host-computed gradients (time MLP + tp) still need an upload
                 g_dev[i].copy_from(&grads[i])?;
             }
-            kernels::adamw_step_raw(
-                &gpu,
-                w_dev[i].ptr(),
-                g_dev[i].ptr(),
-                m_dev[i].ptr(),
-                v_dev[i].ptr(),
-                len,
-                lr_now,
-                0.9,
-                0.999,
-                1e-8,
-                a.wd,
-                step,
-            )?;
-            kernels::ema_update_raw(&gpu, ema_dev[i].ptr(), w_dev[i].ptr(), len, a.ema)?;
         }
+        kernels::adamw_ema_multi_raw(
+            &gpu,
+            d_wp.ptr(),
+            d_gp.ptr(),
+            d_mp.ptr(),
+            d_vp.ptr(),
+            d_ep.ptr(),
+            d_lp.ptr(),
+            n_tensors,
+            lr_now,
+            0.9,
+            0.999,
+            1e-8,
+            a.wd,
+            1.0 - 0.9f32.powi(step as i32),
+            1.0 - 0.999f32.powi(step as i32),
+            a.ema,
+        )?;
         let ms_opt = t_opt.elapsed().as_secs_f64() * 1000.0;
         // No per-step weight sync: the WeightCache reads the device weights directly
         // (wt_conv3_dev / wt_dx3_dev / wt_1x1_dev), so the host copy is only refreshed

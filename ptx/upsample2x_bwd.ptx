@@ -1,0 +1,75 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry upsample2x_bwd(
+    .param .u64 dy,
+    .param .u64 dx,
+    .param .u32 n,
+    .param .u32 c,
+    .param .u32 h,
+    .param .u32 wd
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<26>;
+    .reg .b64 %rd<12>;
+    .reg .f32 %f<4>;
+
+    ld.param.u32 %r1, [n];
+    ld.param.u32 %r2, [c];
+    ld.param.u32 %r3, [h];
+    ld.param.u32 %r4, [wd];
+
+    shl.b32 %r5, %r3, 1;
+    shl.b32 %r6, %r4, 1;
+
+    mov.u32 %r7, %ctaid.x;
+    mov.u32 %r8, %ntid.x;
+    mov.u32 %r9, %tid.x;
+    mad.lo.u32 %r10, %r7, %r8, %r9;
+
+    mul.lo.u32 %r11, %r1, %r2;
+    mul.lo.u32 %r12, %r3, %r4;
+    mul.lo.u32 %r13, %r11, %r12;
+    setp.ge.u32 %p1, %r10, %r13;
+    @%p1 bra ub_end;
+
+    rem.u32 %r14, %r10, %r4;
+    div.u32 %r15, %r10, %r4;
+    rem.u32 %r16, %r15, %r3;
+    div.u32 %r17, %r15, %r3;
+    rem.u32 %r18, %r17, %r2;
+    div.u32 %r19, %r17, %r2;
+
+    mad.lo.u32 %r20, %r19, %r2, %r18;
+    shl.b32 %r21, %r16, 1;
+    shl.b32 %r22, %r14, 1;
+    mad.lo.u32 %r20, %r20, %r5, %r21;
+    mad.lo.u32 %r20, %r20, %r6, %r22;
+
+    ld.param.u64 %rd1, [dy];
+    ld.param.u64 %rd2, [dx];
+
+    mul.wide.u32 %rd3, %r20, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f1, [%rd4];
+    mul.wide.u32 %rd5, %r6, 4;
+    add.u64 %rd6, %rd4, %rd5;
+    ld.global.f32 %f2, [%rd6];
+    add.f32 %f1, %f1, %f2;
+    add.u64 %rd7, %rd4, 4;
+    ld.global.f32 %f3, [%rd7];
+    add.f32 %f1, %f1, %f3;
+    add.u64 %rd8, %rd6, 4;
+    ld.global.f32 %f3, [%rd8];
+    add.f32 %f1, %f1, %f3;
+
+    mul.wide.u32 %rd9, %r10, 4;
+    add.u64 %rd10, %rd2, %rd9;
+    st.global.f32 [%rd10], %f1;
+ub_end:
+    ret;
+}

@@ -95,53 +95,68 @@ fn max_reg_used(entry: &str, prefix: &str) -> Option<usize> {
     best
 }
 
+/// Every `include_str!("../ptx/NAME.ptx")` referenced from a Rust source file.
+fn ptx_files_from(src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = src;
+    while let Some(i) = rest.find("include_str!(\"../ptx/") {
+        rest = &rest[i + "include_str!(\"../ptx/".len()..];
+        if let Some(end) = rest.find('"') {
+            out.push(rest[..end].to_string());
+            rest = &rest[end..];
+        }
+    }
+    out
+}
+
 #[test]
 fn every_ptx_kernel_is_well_formed() {
-    let sources = [
-        ("kernels.rs", include_str!("../src/kernels.rs")),
-        ("llm.rs", include_str!("../src/llm.rs")),
-    ];
-    let mut n_consts = 0usize;
+    let root = env!("CARGO_MANIFEST_DIR");
+    let mut files: Vec<String> = Vec::new();
+    for src in ["src/kernels.rs", "src/llm.rs"] {
+        let text = std::fs::read_to_string(format!("{root}/{src}")).expect("read source");
+        files.extend(ptx_files_from(&text));
+    }
+    files.sort();
+    files.dedup();
     let mut n_entries = 0usize;
     let mut errors: Vec<String> = Vec::new();
-    for (file, src) in sources {
-        for (name, body) in ptx_consts(src) {
-            n_consts += 1;
-            for need in [".version", ".target", ".address_size"] {
-                if !body.contains(need) {
-                    errors.push(format!("{file}:{name}: missing {need}"));
+    for f in &files {
+        let body = std::fs::read_to_string(format!("{root}/ptx/{f}")).expect("read ptx");
+        for need in [".version", ".target", ".address_size"] {
+            if !body.contains(need) {
+                errors.push(format!("{f}: missing {need}"));
+            }
+        }
+        let parts: Vec<&str> = body.split(".visible .entry").skip(1).collect();
+        if parts.is_empty() {
+            errors.push(format!("{f}: no .visible .entry"));
+        }
+        for part in parts {
+            n_entries += 1;
+            let entry_name: String =
+                part.trim_start().chars().take_while(|c| !c.is_whitespace() && *c != '(').collect();
+            if !part.contains(".maxntid") {
+                errors.push(format!("{f}/{entry_name}: missing .maxntid"));
+            }
+            let defs = labels(part);
+            for b in branches(part) {
+                if !defs.contains(&b) {
+                    errors.push(format!("{f}/{entry_name}: branch to undefined label {b}"));
                 }
             }
-            let parts: Vec<&str> = body.split(".visible .entry").skip(1).collect();
-            if parts.is_empty() {
-                errors.push(format!("{file}:{name}: no .visible .entry"));
-            }
-            for part in parts {
-                n_entries += 1;
-                let entry_name: String =
-                    part.trim_start().chars().take_while(|c| !c.is_whitespace() && *c != '(').collect();
-                if !part.contains(".maxntid") {
-                    errors.push(format!("{file}:{name}/{entry_name}: missing .maxntid"));
-                }
-                let defs = labels(part);
-                for b in branches(part) {
-                    if !defs.contains(&b) {
-                        errors.push(format!("{file}:{name}/{entry_name}: branch to undefined label {b}"));
-                    }
-                }
-                for (prefix, count) in reg_decls(part) {
-                    if let Some(used) = max_reg_used(part, &prefix) {
-                        if used >= count {
-                            errors.push(format!(
-                                "{file}:{name}/{entry_name}: %{prefix}{used} used but only %{prefix}<{count}> declared"
-                            ));
-                        }
+            for (prefix, count) in reg_decls(part) {
+                if let Some(used) = max_reg_used(part, &prefix) {
+                    if used >= count {
+                        errors.push(format!(
+                            "{f}/{entry_name}: %{prefix}{used} used but only %{prefix}<{count}> declared"
+                        ));
                     }
                 }
             }
         }
     }
-    println!("ptx lint: {n_consts} consts, {n_entries} kernel entries checked");
-    assert!(n_consts >= 80, "expected the PTX consts to be found, got {n_consts}");
+    println!("ptx lint: {} files, {n_entries} kernel entries checked", files.len());
+    assert!(files.len() >= 80, "expected the ptx files to be found, got {}", files.len());
     assert!(errors.is_empty(), "ptx lint failures:\n{}", errors.join("\n"));
 }

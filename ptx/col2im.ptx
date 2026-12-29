@@ -1,0 +1,97 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry col2im(
+    .param .u64 dcol,
+    .param .u64 dx,
+    .param .u32 cin,
+    .param .u32 h,
+    .param .u32 wd,
+    .param .u32 batch
+)
+.maxntid 256
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<30>;
+    .reg .b64 %rd<12>;
+    .reg .f32 %f<4>;
+
+    ld.param.u32 %r1, [cin];
+    ld.param.u32 %r2, [h];
+    ld.param.u32 %r3, [wd];
+    ld.param.u32 %r4, [batch];
+
+    mul.lo.u32 %r5, %r2, %r3;
+    mul.lo.u32 %r6, %r1, %r5;
+
+    mov.u32 %r7, %ctaid.x;
+    mov.u32 %r8, %ntid.x;
+    mov.u32 %r9, %tid.x;
+    mad.lo.u32 %r10, %r7, %r8, %r9;
+    setp.ge.u32 %p1, %r10, %r6;
+    @%p1 bra c2_end;
+
+    rem.u32 %r11, %r10, %r3;
+    div.u32 %r12, %r10, %r3;
+    rem.u32 %r13, %r12, %r2;
+    div.u32 %r14, %r12, %r2;
+
+    ld.param.u64 %rd1, [dcol];
+    ld.param.u64 %rd2, [dx];
+
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r15, 0;
+c2_ky:
+    setp.ge.u32 %p1, %r15, 3;
+    @%p1 bra c2_store;
+
+    add.u32 %r16, %r13, 1;
+    setp.gt.u32 %p2, %r15, %r16;
+    @%p2 bra c2_ky_next;
+    sub.u32 %r16, %r16, %r15;
+    setp.ge.u32 %p2, %r16, %r2;
+    @%p2 bra c2_ky_next;
+
+    mov.u32 %r17, 0;
+c2_kx:
+    setp.ge.u32 %p1, %r17, 3;
+    @%p1 bra c2_ky_next;
+
+    add.u32 %r18, %r11, 1;
+    setp.gt.u32 %p2, %r17, %r18;
+    @%p2 bra c2_kx_next;
+    sub.u32 %r18, %r18, %r17;
+    setp.ge.u32 %p2, %r18, %r3;
+    @%p2 bra c2_kx_next;
+
+    mad.lo.u32 %r19, %r14, 9, 0;
+    mad.lo.u32 %r19, %r15, 3, %r19;
+    add.u32 %r19, %r19, %r17;
+
+    mad.lo.u32 %r20, %r16, %r3, %r18;
+    mad.lo.u32 %r21, %r19, %r5, %r20;
+
+    mul.wide.u32 %rd3, %r21, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    add.f32 %f1, %f1, %f2;
+
+c2_kx_next:
+    add.u32 %r17, %r17, 1;
+    bra c2_kx;
+c2_ky_next:
+    add.u32 %r15, %r15, 1;
+    bra c2_ky;
+
+c2_store:
+    mad.lo.u32 %r22, %r4, %r1, %r14;
+    mad.lo.u32 %r22, %r22, %r2, %r13;
+    mad.lo.u32 %r22, %r22, %r3, %r11;
+    mul.wide.u32 %rd5, %r22, 4;
+    add.u64 %rd6, %rd2, %rd5;
+    st.global.f32 [%rd6], %f1;
+c2_end:
+    ret;
+}

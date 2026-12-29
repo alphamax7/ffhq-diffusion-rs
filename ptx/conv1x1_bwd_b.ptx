@@ -1,0 +1,56 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry conv1x1_bwd_b(
+    .param .u64 dy,
+    .param .u64 db,
+    .param .u32 n,
+    .param .u32 hw,
+    .param .u32 cout
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<10>;
+    .reg .f32 %f<4>;
+
+    ld.param.u32 %r1, [n];
+    ld.param.u32 %r2, [hw];
+    ld.param.u32 %r3, [cout];
+
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mad.lo.u32 %r7, %r4, %r5, %r6;
+    setp.ge.u32 %p1, %r7, %r3;
+    @%p1 bra c1db_end;
+
+    ld.param.u64 %rd1, [dy];
+    ld.param.u64 %rd2, [db];
+
+    mul.lo.u32 %r8, %r1, %r2;
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r9, 0;
+c1db_loop:
+    setp.ge.u32 %p1, %r9, %r8;
+    @%p1 bra c1db_store;
+    div.u32 %r10, %r9, %r2;
+    rem.u32 %r11, %r9, %r2;
+    mad.lo.u32 %r12, %r10, %r3, %r7;
+    mad.lo.u32 %r12, %r12, %r2, %r11;
+    mul.wide.u32 %rd3, %r12, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    add.f32 %f1, %f1, %f2;
+    add.u32 %r9, %r9, 1;
+    bra c1db_loop;
+c1db_store:
+    mul.wide.u32 %rd5, %r7, 4;
+    add.u64 %rd6, %rd2, %rd5;
+    st.global.f32 [%rd6], %f1;
+c1db_end:
+    ret;
+}

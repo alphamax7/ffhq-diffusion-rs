@@ -1,0 +1,51 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry silu_bwd(
+    .param .u64 x,
+    .param .u64 dy,
+    .param .u64 dx,
+    .param .u32 n
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<6>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<8>;
+
+    ld.param.u32 %r1, [n];
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.u32 %r5, %r2, %r3, %r4;
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra sb_end;
+
+    ld.param.u64 %rd1, [x];
+    ld.param.u64 %rd2, [dy];
+    ld.param.u64 %rd3, [dx];
+    mul.wide.u32 %rd4, %r5, 4;
+    add.u64 %rd5, %rd1, %rd4;
+    ld.global.f32 %f1, [%rd5];
+    add.u64 %rd6, %rd2, %rd4;
+    ld.global.f32 %f4, [%rd6];
+
+    mul.f32 %f2, %f1, 0fBFB8AA3B;
+    ex2.approx.f32 %f2, %f2;
+    add.f32 %f2, %f2, 0f3F800000;
+    rcp.rn.f32 %f2, %f2;
+    sub.f32 %f3, 0f3F800000, %f2;
+    mul.f32 %f5, %f1, %f3;
+    add.f32 %f5, %f5, 0f3F800000;
+    mul.f32 %f5, %f5, %f2;
+    mul.f32 %f6, %f4, %f5;
+
+    add.u64 %rd7, %rd3, %rd4;
+    st.global.f32 [%rd7], %f6;
+
+sb_end:
+    ret;
+}

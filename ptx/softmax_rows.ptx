@@ -1,0 +1,141 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry softmax_rows(
+    .param .u64 x,
+    .param .u64 y,
+    .param .u32 rows,
+    .param .u32 d
+)
+.maxntid 256
+{
+    .shared .align 4 .f32 red[256];
+    .reg .pred %p<4>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<12>;
+    .reg .f32 %f<12>;
+
+    ld.param.u64 %rd1, [x];
+    ld.param.u64 %rd2, [y];
+    ld.param.u32 %r1, [rows];
+    ld.param.u32 %r2, [d];
+
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %tid.x;
+    mov.u32 %r5, %ntid.x;
+    setp.ge.u32 %p1, %r3, %r1;
+    @%p1 bra sm_end;
+
+    mul.lo.u32 %r6, %r3, %r2;
+
+    // ---- row max
+    mov.f32 %f1, 0fFF7FFFFF;            // -3.4e38
+    mov.u32 %r7, %r4;
+sm_max:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra sm_max_done;
+    add.u32 %r8, %r6, %r7;
+    mul.wide.u32 %rd3, %r8, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    max.f32 %f1, %f1, %f2;
+    add.u32 %r7, %r7, %r5;
+    bra sm_max;
+sm_max_done:
+    shl.b32 %r9, %r4, 2;
+    mov.u64 %rd5, red;
+    cvt.u64.u32 %rd6, %r9;
+    add.u64 %rd7, %rd5, %rd6;
+    st.shared.f32 [%rd7], %f1;
+    bar.sync 0;
+
+    setp.ne.u32 %p3, %r4, 0;
+    @%p3 bra sm_max_bcast;
+    mov.f32 %f3, 0fFF7FFFFF;
+    mov.u32 %r10, 0;
+sm_max_red:
+    setp.ge.u32 %p3, %r10, 256;
+    @%p3 bra sm_max_red_done;
+    shl.b32 %r11, %r10, 2;
+    mov.u64 %rd5, red;
+    cvt.u64.u32 %rd6, %r11;
+    add.u64 %rd7, %rd5, %rd6;
+    ld.shared.f32 %f4, [%rd7];
+    max.f32 %f3, %f3, %f4;
+    add.u32 %r10, %r10, 1;
+    bra sm_max_red;
+sm_max_red_done:
+    st.shared.f32 [%rd5], %f3;
+sm_max_bcast:
+    bar.sync 0;
+    mov.u64 %rd5, red;
+    ld.shared.f32 %f3, [%rd5];          // row max
+
+    // ---- sum of exp(x - max)
+    mov.f32 %f5, 0f00000000;
+    mov.u32 %r7, %r4;
+sm_exp:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra sm_exp_done;
+    add.u32 %r8, %r6, %r7;
+    mul.wide.u32 %rd3, %r8, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    sub.f32 %f2, %f2, %f3;
+    mul.f32 %f2, %f2, 0f3FB8AA3B;       // log2(e)
+    ex2.approx.f32 %f2, %f2;
+    add.f32 %f5, %f5, %f2;
+    add.u32 %r7, %r7, %r5;
+    bra sm_exp;
+sm_exp_done:
+    shl.b32 %r9, %r4, 2;
+    mov.u64 %rd5, red;
+    cvt.u64.u32 %rd6, %r9;
+    add.u64 %rd7, %rd5, %rd6;
+    st.shared.f32 [%rd7], %f5;
+    bar.sync 0;
+
+    setp.ne.u32 %p3, %r4, 0;
+    @%p3 bra sm_sum_bcast;
+    mov.f32 %f6, 0f00000000;
+    mov.u32 %r10, 0;
+sm_sum_red:
+    setp.ge.u32 %p3, %r10, 256;
+    @%p3 bra sm_sum_red_done;
+    shl.b32 %r11, %r10, 2;
+    mov.u64 %rd5, red;
+    cvt.u64.u32 %rd6, %r11;
+    add.u64 %rd7, %rd5, %rd6;
+    ld.shared.f32 %f4, [%rd7];
+    add.f32 %f6, %f6, %f4;
+    add.u32 %r10, %r10, 1;
+    bra sm_sum_red;
+sm_sum_red_done:
+    st.shared.f32 [%rd5], %f6;
+sm_sum_bcast:
+    bar.sync 0;
+    mov.u64 %rd5, red;
+    ld.shared.f32 %f6, [%rd5];          // sum
+
+    // ---- normalise
+    mov.u32 %r7, %r4;
+sm_norm:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra sm_end;
+    add.u32 %r8, %r6, %r7;
+    mul.wide.u32 %rd3, %r8, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    sub.f32 %f2, %f2, %f3;
+    mul.f32 %f2, %f2, 0f3FB8AA3B;
+    ex2.approx.f32 %f2, %f2;
+    div.rn.f32 %f2, %f2, %f6;
+    add.u64 %rd4, %rd2, %rd3;
+    st.global.f32 [%rd4], %f2;
+    add.u32 %r7, %r7, %r5;
+    bra sm_norm;
+sm_end:
+    ret;
+}

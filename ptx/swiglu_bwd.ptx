@@ -1,0 +1,60 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry swiglu_bwd(
+    .param .u64 g,
+    .param .u64 u,
+    .param .u64 dy,
+    .param .u64 dg,
+    .param .u64 du,
+    .param .u32 n
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<8>;
+    .reg .b64 %rd<10>;
+    .reg .f32 %f<12>;
+
+    ld.param.u64 %rd1, [g];
+    ld.param.u64 %rd2, [u];
+    ld.param.u64 %rd3, [dy];
+    ld.param.u64 %rd4, [dg];
+    ld.param.u64 %rd5, [du];
+    ld.param.u32 %r1, [n];
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.u32 %r5, %r2, %r3, %r4;
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra sgb_end;
+
+    mul.wide.u32 %rd6, %r5, 4;
+    add.u64 %rd7, %rd1, %rd6;
+    ld.global.f32 %f1, [%rd7];          // gate
+    add.u64 %rd7, %rd2, %rd6;
+    ld.global.f32 %f2, [%rd7];          // up
+    add.u64 %rd7, %rd3, %rd6;
+    ld.global.f32 %f3, [%rd7];          // dy
+
+    mul.f32 %f4, %f1, 0fBFB8AA3B;
+    ex2.approx.f32 %f4, %f4;
+    add.f32 %f4, %f4, 0f3F800000;
+    rcp.rn.f32 %f4, %f4;                // s = sigmoid(g)
+    mul.f32 %f5, %f1, %f4;              // silu
+    sub.f32 %f6, 0f3F800000, %f4;       // 1 - s
+    fma.rn.f32 %f7, %f1, %f6, 0f3F800000;  // 1 + g*(1-s)
+    mul.f32 %f8, %f4, %f7;              // silu'
+    mul.f32 %f9, %f3, %f2;
+    mul.f32 %f9, %f9, %f8;              // dg = dy * u * silu'
+    mul.f32 %f10, %f3, %f5;             // du = dy * silu
+
+    add.u64 %rd7, %rd4, %rd6;
+    st.global.f32 [%rd7], %f9;
+    add.u64 %rd7, %rd5, %rd6;
+    st.global.f32 [%rd7], %f10;
+sgb_end:
+    ret;
+}

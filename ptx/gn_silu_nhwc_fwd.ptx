@@ -1,0 +1,161 @@
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry gn_silu_nhwc_fwd(
+    .param .u64 x,
+    .param .u64 gamma,
+    .param .u64 beta,
+    .param .u64 y,
+    .param .u64 mean,
+    .param .u64 rstd,
+    .param .u32 c,
+    .param .u32 hw,
+    .param .u32 groups,
+    .param .f32 eps,
+    .param .u32 silu
+)
+.maxntid 256
+{
+    .shared .align 4 .f32 s1[256];
+    .shared .align 4 .f32 s2[256];
+
+    .reg .pred %p<3>;
+    .reg .b32 %r<26>;
+    .reg .b64 %rd<12>;
+    .reg .f32 %f<16>;
+
+    ld.param.u64 %rd1, [x];
+    ld.param.u64 %rd2, [gamma];
+    ld.param.u64 %rd3, [beta];
+    ld.param.u64 %rd4, [y];
+    ld.param.u64 %rd5, [mean];
+    ld.param.u64 %rd6, [rstd];
+    ld.param.u32 %r2, [c];
+    ld.param.u32 %r3, [hw];
+    ld.param.u32 %r4, [groups];
+    ld.param.f32 %f15, [eps];
+    ld.param.u32 %r20, [silu];
+
+    mov.u32 %r5, %ctaid.x;
+    mov.u32 %r6, %tid.x;
+    div.u32 %r7, %r5, %r4;
+    rem.u32 %r8, %r5, %r4;
+    div.u32 %r9, %r2, %r4;
+    mul.lo.u32 %r10, %r3, %r9;
+    mul.lo.u32 %r11, %r7, %r3;
+    mul.lo.u32 %r11, %r11, %r2;
+    mad.lo.u32 %r11, %r8, %r9, %r11;
+
+    mov.f32 %f1, 0f00000000;
+    mov.f32 %f2, 0f00000000;
+    mov.u32 %r12, %r6;
+gf_p1:
+    setp.ge.u32 %p1, %r12, %r10;
+    @%p1 bra gf_p1_done;
+    div.u32 %r13, %r12, %r9;
+    rem.u32 %r14, %r12, %r9;
+    mad.lo.u32 %r15, %r13, %r2, %r14;
+    add.u32 %r15, %r15, %r11;
+    mul.wide.u32 %rd7, %r15, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f3, [%rd8];
+    add.f32 %f1, %f1, %f3;
+    fma.rn.f32 %f2, %f3, %f3, %f2;
+    add.u32 %r12, %r12, 256;
+    bra gf_p1;
+gf_p1_done:
+
+    mov.u64 %rd9, s1;
+    mov.u64 %rd10, s2;
+    mul.wide.u32 %rd7, %r6, 4;
+    add.u64 %rd8, %rd9, %rd7;
+    st.shared.f32 [%rd8], %f1;
+    add.u64 %rd8, %rd10, %rd7;
+    st.shared.f32 [%rd8], %f2;
+    bar.sync 0;
+
+    mov.u32 %r16, 128;
+gf_red:
+    setp.eq.u32 %p1, %r16, 0;
+    @%p1 bra gf_red_done;
+    setp.lt.u32 %p2, %r6, %r16;
+    @!%p2 bra gf_red_skip;
+    mul.wide.u32 %rd7, %r6, 4;
+    add.u64 %rd8, %rd9, %rd7;
+    ld.shared.f32 %f3, [%rd8];
+    add.u32 %r17, %r6, %r16;
+    mul.wide.u32 %rd11, %r17, 4;
+    add.u64 %rd8, %rd9, %rd11;
+    ld.shared.f32 %f4, [%rd8];
+    add.f32 %f3, %f3, %f4;
+    mul.wide.u32 %rd7, %r6, 4;
+    add.u64 %rd8, %rd9, %rd7;
+    st.shared.f32 [%rd8], %f3;
+    add.u64 %rd8, %rd10, %rd7;
+    ld.shared.f32 %f3, [%rd8];
+    add.u64 %rd8, %rd10, %rd11;
+    ld.shared.f32 %f4, [%rd8];
+    add.f32 %f3, %f3, %f4;
+    add.u64 %rd8, %rd10, %rd7;
+    st.shared.f32 [%rd8], %f3;
+gf_red_skip:
+    bar.sync 0;
+    shr.u32 %r16, %r16, 1;
+    bra gf_red;
+gf_red_done:
+
+    ld.shared.f32 %f1, [%rd9];
+    ld.shared.f32 %f2, [%rd10];
+    cvt.rn.f32.u32 %f3, %r10;
+    div.rn.f32 %f4, %f1, %f3;
+    div.rn.f32 %f5, %f2, %f3;
+    mul.f32 %f6, %f4, %f4;
+    sub.f32 %f5, %f5, %f6;
+    add.f32 %f5, %f5, %f15;
+    rsqrt.approx.f32 %f5, %f5;
+
+    setp.eq.u32 %p1, %r6, 0;
+    @!%p1 bra gf_store_skip;
+    mul.wide.u32 %rd7, %r5, 4;
+    add.u64 %rd8, %rd5, %rd7;
+    st.global.f32 [%rd8], %f4;
+    add.u64 %rd8, %rd6, %rd7;
+    st.global.f32 [%rd8], %f5;
+gf_store_skip:
+
+    mov.u32 %r12, %r6;
+gf_p2:
+    setp.ge.u32 %p1, %r12, %r10;
+    @%p1 bra gf_end;
+    div.u32 %r13, %r12, %r9;
+    rem.u32 %r14, %r12, %r9;
+    mad.lo.u32 %r15, %r13, %r2, %r14;
+    add.u32 %r15, %r15, %r11;
+    mul.wide.u32 %rd7, %r15, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f3, [%rd8];
+    sub.f32 %f3, %f3, %f4;
+    mul.f32 %f3, %f3, %f5;
+    mad.lo.u32 %r17, %r8, %r9, %r14;
+    mul.wide.u32 %rd11, %r17, 4;
+    add.u64 %rd8, %rd2, %rd11;
+    ld.global.f32 %f8, [%rd8];
+    add.u64 %rd8, %rd3, %rd11;
+    ld.global.f32 %f9, [%rd8];
+    fma.rn.f32 %f3, %f3, %f8, %f9;
+    mov.f32 %f7, %f3;
+    setp.eq.u32 %p1, %r20, 0;
+    @%p1 bra gf_nosilu;
+    mul.f32 %f7, %f3, 0fBFB8AA3B;
+    ex2.approx.f32 %f7, %f7;
+    add.f32 %f7, %f7, 0f3F800000;
+    div.rn.f32 %f7, %f3, %f7;
+gf_nosilu:
+    add.u64 %rd8, %rd4, %rd7;
+    st.global.f32 [%rd8], %f7;
+    add.u32 %r12, %r12, 256;
+    bra gf_p2;
+gf_end:
+    ret;
+}

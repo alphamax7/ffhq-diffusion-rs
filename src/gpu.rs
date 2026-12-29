@@ -6,7 +6,7 @@
 
 #![allow(non_snake_case)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{c_void, CStr, CString};
 use std::rc::Rc;
@@ -159,28 +159,31 @@ pub struct Cuda {
     cuLaunchKernel: FnCuLaunchKernel,
     cuCtxSynchronize: FnCuCtxSynchronize,
     cuGetErrorString: FnCuGetErrorString,
-    /// Freed device blocks kept for reuse: (pointer, length in floats).
-    pool: RefCell<Vec<(CUdeviceptr, usize)>>,
+    /// Freed device blocks kept for reuse, indexed by their length in floats.
+    pool: RefCell<HashMap<usize, Vec<CUdeviceptr>>>,
+    /// Total floats currently sitting in the pool.
+    pool_floats: Cell<usize>,
 }
 
 impl Cuda {
-    /// A cached block of exactly `floats` floats, if one is free.
+    /// A cached block of exactly `floats` floats, if one is free (O(1): the pool is
+    /// indexed by size).
     fn pool_take(&self, floats: usize) -> Option<CUdeviceptr> {
         let mut pool = self.pool.borrow_mut();
-        let pos = pool.iter().position(|&(_, n)| n == floats)?;
-        Some(pool.swap_remove(pos).0)
+        let ptr = pool.get_mut(&floats)?.pop()?;
+        self.pool_floats.set(self.pool_floats.get().saturating_sub(floats));
+        Some(ptr)
     }
 
     /// Return a block to the pool (or really free it when the pool is full).
     fn pool_give(&self, ptr: CUdeviceptr, floats: usize) {
         const POOL_FLOATS: usize = 64 * 1024 * 1024; // 256 MB
-        let mut pool = self.pool.borrow_mut();
-        let cached: usize = pool.iter().map(|&(_, n)| n).sum();
-        if cached + floats > POOL_FLOATS {
+        if self.pool_floats.get() + floats > POOL_FLOATS {
             unsafe { (self.cuMemFree)(ptr) };
-        } else {
-            pool.push((ptr, floats));
+            return;
         }
+        self.pool.borrow_mut().entry(floats).or_default().push(ptr);
+        self.pool_floats.set(self.pool_floats.get() + floats);
     }
 
     fn load() -> Result<Cuda, String> {
@@ -213,7 +216,8 @@ impl Cuda {
             cuLaunchKernel: load_fn!(lib, FnCuLaunchKernel, ["cuLaunchKernel"]),
             cuCtxSynchronize: load_fn!(lib, FnCuCtxSynchronize, ["cuCtxSynchronize"]),
             cuGetErrorString: load_fn!(lib, FnCuGetErrorString, ["cuGetErrorString"]),
-            pool: RefCell::new(Vec::new()),
+            pool: RefCell::new(HashMap::new()),
+            pool_floats: Cell::new(0),
         })
     }
 

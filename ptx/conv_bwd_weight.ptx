@@ -1,0 +1,115 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry conv_bwd_weight(
+    .param .u64 x,
+    .param .u64 dy,
+    .param .u64 dw,
+    .param .u32 n,
+    .param .u32 c,
+    .param .u32 h,
+    .param .u32 wd,
+    .param .u32 oc
+)
+.maxntid 256
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<34>;
+    .reg .b64 %rd<14>;
+    .reg .f32 %f<4>;
+
+    ld.param.u32 %r1, [n];
+    ld.param.u32 %r2, [c];
+    ld.param.u32 %r3, [h];
+    ld.param.u32 %r4, [wd];
+    ld.param.u32 %r5, [oc];
+
+    mov.u32 %r6, %ctaid.x;
+    mov.u32 %r7, %ntid.x;
+    mov.u32 %r8, %tid.x;
+    mad.lo.u32 %r9, %r6, %r7, %r8;
+
+    mul.lo.u32 %r10, %r5, %r2;
+    mul.lo.u32 %r11, %r10, 9;
+    setp.ge.u32 %p1, %r9, %r11;
+    @%p1 bra cw_end;
+
+    rem.u32 %r23, %r9, 3;
+    div.u32 %r12, %r9, 3;
+    rem.u32 %r21, %r12, 3;
+    div.u32 %r13, %r12, 3;
+    rem.u32 %r17, %r13, %r2;
+    div.u32 %r18, %r13, %r2;
+
+    ld.param.u64 %rd1, [x];
+    ld.param.u64 %rd2, [dy];
+    ld.param.u64 %rd3, [dw];
+
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r19, 0;
+cw_n:
+    setp.ge.u32 %p1, %r19, %r1;
+    @%p1 bra cw_store;
+
+    mov.u32 %r15, 0;
+cw_y:
+    setp.ge.u32 %p1, %r15, %r3;
+    @%p1 bra cw_n_next;
+
+    add.u32 %r22, %r15, %r21;
+    setp.lt.u32 %p2, %r22, 1;
+    @%p2 bra cw_y_next;
+    sub.u32 %r22, %r22, 1;
+    setp.ge.u32 %p2, %r22, %r3;
+    @%p2 bra cw_y_next;
+
+    mov.u32 %r16, 0;
+cw_x:
+    setp.ge.u32 %p1, %r16, %r4;
+    @%p1 bra cw_y_next;
+
+    add.u32 %r24, %r16, %r23;
+    setp.lt.u32 %p2, %r24, 1;
+    @%p2 bra cw_x_next;
+    sub.u32 %r24, %r24, 1;
+    setp.ge.u32 %p2, %r24, %r4;
+    @%p2 bra cw_x_next;
+
+    mad.lo.u32 %r25, %r19, %r5, %r18;
+    mad.lo.u32 %r26, %r25, %r3, %r15;
+    mad.lo.u32 %r27, %r26, %r4, %r16;
+    mul.wide.u32 %rd4, %r27, 4;
+    add.u64 %rd5, %rd2, %rd4;
+    ld.global.f32 %f2, [%rd5];
+
+    mad.lo.u32 %r28, %r19, %r2, %r17;
+    mad.lo.u32 %r29, %r28, %r3, %r22;
+    mad.lo.u32 %r30, %r29, %r4, %r24;
+    mul.wide.u32 %rd6, %r30, 4;
+    add.u64 %rd7, %rd1, %rd6;
+    ld.global.f32 %f3, [%rd7];
+
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+
+cw_x_next:
+    add.u32 %r16, %r16, 1;
+    bra cw_x;
+
+cw_y_next:
+    add.u32 %r15, %r15, 1;
+    bra cw_y;
+
+cw_n_next:
+    add.u32 %r19, %r19, 1;
+    bra cw_n;
+
+cw_store:
+    mul.wide.u32 %rd8, %r9, 4;
+    add.u64 %rd9, %rd3, %rd8;
+    st.global.f32 [%rd9], %f1;
+
+cw_end:
+    ret;
+}

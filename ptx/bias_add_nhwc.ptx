@@ -1,0 +1,38 @@
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry bias_add_nhwc(
+    .param .u64 y,
+    .param .u64 bias,
+    .param .u32 total,
+    .param .u32 c
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<12>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<4>;
+
+    ld.param.u64 %rd1, [y];
+    ld.param.u64 %rd2, [bias];
+    ld.param.u32 %r1, [total];
+    ld.param.u32 %r2, [c];
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.u32 %r5, %r3, 256, %r4;
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra ba_end;
+    rem.u32 %r6, %r5, %r2;
+    mul.wide.u32 %rd3, %r5, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f1, [%rd4];
+    mul.wide.u32 %rd5, %r6, 4;
+    add.u64 %rd6, %rd2, %rd5;
+    ld.global.f32 %f2, [%rd6];
+    add.f32 %f1, %f1, %f2;
+    st.global.f32 [%rd4], %f1;
+ba_end:
+    ret;
+}

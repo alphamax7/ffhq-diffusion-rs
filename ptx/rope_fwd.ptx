@@ -1,0 +1,70 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry rope_fwd(
+    .param .u64 x,
+    .param .u64 cos,
+    .param .u64 sin,
+    .param .u64 y,
+    .param .u32 rows,
+    .param .u32 d
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<14>;
+    .reg .b64 %rd<12>;
+    .reg .f32 %f<8>;
+
+    ld.param.u64 %rd1, [x];
+    ld.param.u64 %rd2, [cos];
+    ld.param.u64 %rd3, [sin];
+    ld.param.u64 %rd4, [y];
+    ld.param.u32 %r1, [rows];
+    ld.param.u32 %r2, [d];
+
+    shr.u32 %r3, %r2, 1;                // half
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %ntid.x;
+    mov.u32 %r6, %tid.x;
+    mad.lo.u32 %r7, %r4, %r5, %r6;      // idx
+    mul.lo.u32 %r8, %r1, %r3;           // rows * half
+    setp.ge.u32 %p1, %r7, %r8;
+    @%p1 bra rp_end;
+
+    div.u32 %r9, %r7, %r3;              // row
+    rem.u32 %r10, %r7, %r3;             // i
+    mul.lo.u32 %r11, %r9, %r2;          // row * d
+    add.u32 %r12, %r11, %r10;           // pos of a
+    add.u32 %r13, %r12, %r3;            // pos of b
+
+    mul.wide.u32 %rd5, %r12, 4;
+    add.u64 %rd6, %rd1, %rd5;
+    ld.global.f32 %f1, [%rd6];          // a
+    mul.wide.u32 %rd5, %r13, 4;
+    add.u64 %rd6, %rd1, %rd5;
+    ld.global.f32 %f2, [%rd6];          // b
+
+    mul.wide.u32 %rd5, %r7, 4;
+    add.u64 %rd6, %rd2, %rd5;
+    ld.global.f32 %f3, [%rd6];          // c
+    add.u64 %rd6, %rd3, %rd5;
+    ld.global.f32 %f4, [%rd6];          // s
+
+    mul.f32 %f5, %f1, %f3;
+    mul.f32 %f6, %f2, %f4;
+    sub.f32 %f5, %f5, %f6;              // a*c - b*s
+    mul.f32 %f7, %f1, %f4;
+    fma.rn.f32 %f7, %f2, %f3, %f7;      // a*s + b*c
+
+    mul.wide.u32 %rd5, %r12, 4;
+    add.u64 %rd6, %rd4, %rd5;
+    st.global.f32 [%rd6], %f5;
+    mul.wide.u32 %rd5, %r13, 4;
+    add.u64 %rd6, %rd4, %rd5;
+    st.global.f32 [%rd6], %f7;
+rp_end:
+    ret;
+}

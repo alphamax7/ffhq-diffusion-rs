@@ -1,0 +1,123 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry conv3x3_s2(
+    .param .u64 x,
+    .param .u64 w,
+    .param .u64 b,
+    .param .u64 y,
+    .param .u32 n,
+    .param .u32 cin,
+    .param .u32 h,
+    .param .u32 wd,
+    .param .u32 cout
+)
+.maxntid 256
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<40>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<6>;
+
+    ld.param.u32 %r1, [n];
+    ld.param.u32 %r2, [cin];
+    ld.param.u32 %r3, [h];
+    ld.param.u32 %r4, [wd];
+    ld.param.u32 %r5, [cout];
+
+    shr.u32 %r6, %r3, 1;
+    shr.u32 %r7, %r4, 1;
+
+    mov.u32 %r8, %ctaid.x;
+    mov.u32 %r9, %ntid.x;
+    mov.u32 %r10, %tid.x;
+    mad.lo.u32 %r11, %r8, %r9, %r10;
+
+    mul.lo.u32 %r12, %r1, %r5;
+    mul.lo.u32 %r13, %r6, %r7;
+    mul.lo.u32 %r14, %r12, %r13;
+    setp.ge.u32 %p1, %r11, %r14;
+    @%p1 bra cs_end;
+
+    rem.u32 %r15, %r11, %r7;
+    div.u32 %r16, %r11, %r7;
+    rem.u32 %r17, %r16, %r6;
+    div.u32 %r18, %r16, %r6;
+    rem.u32 %r19, %r18, %r5;
+    div.u32 %r20, %r18, %r5;
+
+    ld.param.u64 %rd1, [x];
+    ld.param.u64 %rd2, [w];
+    ld.param.u64 %rd3, [b];
+    ld.param.u64 %rd4, [y];
+
+    mul.wide.u32 %rd5, %r19, 4;
+    add.u64 %rd6, %rd3, %rd5;
+    ld.global.f32 %f1, [%rd6];
+
+    mov.u32 %r21, 0;
+cs_ic:
+    setp.ge.u32 %p1, %r21, %r2;
+    @%p1 bra cs_store;
+
+    mov.u32 %r22, 0;
+cs_ky:
+    setp.ge.u32 %p1, %r22, 3;
+    @%p1 bra cs_ic_next;
+
+    shl.b32 %r23, %r17, 1;
+    add.u32 %r23, %r23, %r22;
+    setp.lt.u32 %p2, %r23, 1;
+    @%p2 bra cs_ky_next;
+    sub.u32 %r23, %r23, 1;
+    setp.ge.u32 %p2, %r23, %r3;
+    @%p2 bra cs_ky_next;
+
+    mov.u32 %r24, 0;
+cs_kx:
+    setp.ge.u32 %p1, %r24, 3;
+    @%p1 bra cs_ky_next;
+
+    shl.b32 %r25, %r15, 1;
+    add.u32 %r25, %r25, %r24;
+    setp.lt.u32 %p2, %r25, 1;
+    @%p2 bra cs_kx_next;
+    sub.u32 %r25, %r25, 1;
+    setp.ge.u32 %p2, %r25, %r4;
+    @%p2 bra cs_kx_next;
+
+    mad.lo.u32 %r26, %r20, %r2, %r21;
+    mad.lo.u32 %r27, %r26, %r3, %r23;
+    mad.lo.u32 %r28, %r27, %r4, %r25;
+    mul.wide.u32 %rd7, %r28, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f2, [%rd8];
+
+    mad.lo.u32 %r29, %r19, %r2, %r21;
+    mad.lo.u32 %r30, %r29, 3, %r22;
+    mad.lo.u32 %r31, %r30, 3, %r24;
+    mul.wide.u32 %rd9, %r31, 4;
+    add.u64 %rd10, %rd2, %rd9;
+    ld.global.f32 %f3, [%rd10];
+
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+
+cs_kx_next:
+    add.u32 %r24, %r24, 1;
+    bra cs_kx;
+cs_ky_next:
+    add.u32 %r22, %r22, 1;
+    bra cs_ky;
+cs_ic_next:
+    add.u32 %r21, %r21, 1;
+    bra cs_ic;
+
+cs_store:
+    mul.wide.u32 %rd11, %r11, 4;
+    add.u64 %rd12, %rd4, %rd11;
+    st.global.f32 [%rd12], %f1;
+cs_end:
+    ret;
+}

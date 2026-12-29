@@ -1,0 +1,125 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry rmsnorm_bwd(
+    .param .u64 x,
+    .param .u64 w,
+    .param .u64 dy,
+    .param .u64 dx,
+    .param .u64 dw,
+    .param .u64 rstd,
+    .param .u32 rows,
+    .param .u32 d
+)
+.maxntid 256
+{
+    .shared .align 4 .f32 red[256];
+    .reg .pred %p<4>;
+    .reg .b32 %r<18>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<14>;
+
+    ld.param.u64 %rd1, [x];
+    ld.param.u64 %rd2, [w];
+    ld.param.u64 %rd3, [dy];
+    ld.param.u64 %rd4, [dx];
+    ld.param.u64 %rd5, [dw];
+    ld.param.u64 %rd6, [rstd];
+    ld.param.u32 %r1, [rows];
+    ld.param.u32 %r2, [d];
+
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %tid.x;
+    mov.u32 %r5, %ntid.x;
+    setp.ge.u32 %p1, %r3, %r1;
+    @%p1 bra rmb_end;
+
+    mul.lo.u32 %r6, %r3, %r2;
+    mul.wide.u32 %rd7, %r3, 4;
+    add.u64 %rd8, %rd6, %rd7;
+    ld.global.f32 %f1, [%rd8];          // rstd
+
+    mov.f32 %f2, 0f00000000;            // sum_i x_i * dy_i * w_i
+    mov.u32 %r7, %r4;
+rmb_sum:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra rmb_sum_done;
+    add.u32 %r8, %r6, %r7;
+    mul.wide.u32 %rd7, %r8, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f3, [%rd8];          // x
+    add.u64 %rd8, %rd3, %rd7;
+    ld.global.f32 %f4, [%rd8];          // dy
+    mul.wide.u32 %rd7, %r7, 4;
+    add.u64 %rd8, %rd2, %rd7;
+    ld.global.f32 %f5, [%rd8];          // w
+    mul.f32 %f6, %f3, %f4;
+    fma.rn.f32 %f2, %f6, %f5, %f2;
+    add.u32 %r7, %r7, %r5;
+    bra rmb_sum;
+rmb_sum_done:
+    shl.b32 %r9, %r4, 2;
+    mov.u64 %rd9, red;
+    cvt.u64.u32 %rd10, %r9;
+    add.u64 %rd11, %rd9, %rd10;
+    st.shared.f32 [%rd11], %f2;
+    bar.sync 0;
+
+    setp.ne.u32 %p3, %r4, 0;
+    @%p3 bra rmb_bcast;
+    mov.f32 %f7, 0f00000000;
+    mov.u32 %r10, 0;
+rmb_red:
+    setp.ge.u32 %p3, %r10, 256;
+    @%p3 bra rmb_red_done;
+    shl.b32 %r11, %r10, 2;
+    mov.u64 %rd9, red;
+    cvt.u64.u32 %rd10, %r11;
+    add.u64 %rd11, %rd9, %rd10;
+    ld.shared.f32 %f8, [%rd11];
+    add.f32 %f7, %f7, %f8;
+    add.u32 %r10, %r10, 1;
+    bra rmb_red;
+rmb_red_done:
+    // c = rstd^2 * s / d
+    mul.f32 %f8, %f1, %f1;
+    mul.f32 %f8, %f8, %f7;
+    cvt.rn.f32.u32 %f9, %r2;
+    div.rn.f32 %f8, %f8, %f9;
+    st.shared.f32 [%rd9], %f8;
+rmb_bcast:
+    bar.sync 0;
+    mov.u64 %rd9, red;
+    ld.shared.f32 %f8, [%rd9];          // c
+
+    mov.u32 %r7, %r4;
+rmb_apply:
+    setp.ge.u32 %p2, %r7, %r2;
+    @%p2 bra rmb_end;
+    add.u32 %r8, %r6, %r7;
+    mul.wide.u32 %rd7, %r8, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f3, [%rd8];          // x
+    add.u64 %rd8, %rd3, %rd7;
+    ld.global.f32 %f4, [%rd8];          // dy
+    mul.wide.u32 %rd12, %r7, 4;
+    add.u64 %rd8, %rd2, %rd12;
+    ld.global.f32 %f5, [%rd8];          // w
+    mul.f32 %f6, %f4, %f5;              // g = dy * w
+    mul.f32 %f10, %f3, %f8;             // x * c
+    sub.f32 %f11, %f6, %f10;
+    mul.f32 %f11, %f11, %f1;            // dx = rstd * (g - x*c)
+    add.u64 %rd8, %rd4, %rd7;
+    st.global.f32 [%rd8], %f11;
+    // dw += dy * x * rstd
+    mul.f32 %f12, %f4, %f3;
+    mul.f32 %f12, %f12, %f1;
+    add.u64 %rd8, %rd5, %rd12;
+    atom.global.add.f32 %f13, [%rd8], %f12;
+    add.u32 %r7, %r7, %r5;
+    bra rmb_apply;
+rmb_end:
+    ret;
+}

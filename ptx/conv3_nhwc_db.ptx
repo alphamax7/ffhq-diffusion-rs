@@ -1,0 +1,47 @@
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry conv3_nhwc_db(
+    .param .u64 dy,
+    .param .u64 db,
+    .param .u32 p,
+    .param .u32 cout
+)
+.maxntid 128
+{
+    .reg .pred %p<3>;
+    .reg .b32 %r<14>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<4>;
+
+    ld.param.u64 %rd1, [dy];
+    ld.param.u64 %rd2, [db];
+    ld.param.u32 %r1, [p];
+    ld.param.u32 %r2, [cout];
+
+    mov.u32 %r3, %ctaid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.u32 %r5, %r3, 128, %r4;
+    setp.lt.u32 %p1, %r5, %r2;
+    @!%p1 bra db_end;
+
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r6, 0;
+db_loop:
+    setp.ge.u32 %p1, %r6, %r1;
+    @%p1 bra db_done;
+    mad.lo.u32 %r7, %r6, %r2, %r5;
+    mul.wide.u32 %rd3, %r7, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    add.f32 %f1, %f1, %f2;
+    add.u32 %r6, %r6, 1;
+    bra db_loop;
+db_done:
+    mul.wide.u32 %rd5, %r5, 4;
+    add.u64 %rd6, %rd2, %rd5;
+    st.global.f32 [%rd6], %f1;
+db_end:
+    ret;
+}

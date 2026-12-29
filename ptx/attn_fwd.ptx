@@ -1,0 +1,199 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry attn_fwd(
+    .param .u64 q,
+    .param .u64 k,
+    .param .u64 v,
+    .param .u64 out,
+    .param .u32 bh,
+    .param .u32 n,
+    .param .u32 d,
+    .param .f32 scale
+)
+.maxntid 128
+{
+    .shared .align 4 .f32 srow[256];
+    .shared .align 4 .f32 sred[128];
+
+    .reg .pred %p<4>;
+    .reg .b32 %r<24>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<14>;
+
+    ld.param.u32 %r1, [bh];
+    ld.param.u32 %r2, [n];
+    ld.param.u32 %r3, [d];
+    ld.param.f32 %f11, [scale];
+    ld.param.u64 %rd1, [q];
+    ld.param.u64 %rd2, [k];
+    ld.param.u64 %rd3, [v];
+    ld.param.u64 %rd4, [out];
+
+    mov.u32 %r4, %ctaid.x;
+    mov.u32 %r5, %tid.x;
+
+    mul.lo.u32 %r7, %r1, %r2;
+    setp.ge.u32 %p1, %r4, %r7;
+    @%p1 bra af_end;
+
+    rem.u32 %r8, %r4, %r2;
+    div.u32 %r9, %r4, %r2;
+
+    mad.lo.u32 %r10, %r9, %r2, %r8;
+    mul.lo.u32 %r10, %r10, %r3;
+    mul.lo.u32 %r11, %r9, %r2;
+    mul.lo.u32 %r11, %r11, %r3;
+
+    mov.u64 %rd5, srow;
+    mov.u64 %rd6, sred;
+
+    mov.f32 %f10, 0fFF800000;
+    mov.u32 %r12, %r5;
+af_sj:
+    setp.ge.u32 %p1, %r12, %r2;
+    @%p1 bra af_sj_done;
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r13, 0;
+af_se:
+    setp.ge.u32 %p1, %r13, %r3;
+    @%p1 bra af_se_done;
+    add.u32 %r14, %r10, %r13;
+    mul.wide.u32 %rd7, %r14, 4;
+    add.u64 %rd8, %rd1, %rd7;
+    ld.global.f32 %f2, [%rd8];
+    mad.lo.u32 %r15, %r12, %r3, %r13;
+    add.u32 %r16, %r11, %r15;
+    mul.wide.u32 %rd9, %r16, 4;
+    add.u64 %rd10, %rd2, %rd9;
+    ld.global.f32 %f3, [%rd10];
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+    add.u32 %r13, %r13, 1;
+    bra af_se;
+af_se_done:
+    mul.f32 %f1, %f1, %f11;
+    mul.wide.u32 %rd11, %r12, 4;
+    add.u64 %rd12, %rd5, %rd11;
+    st.shared.f32 [%rd12], %f1;
+    max.f32 %f10, %f10, %f1;
+    add.u32 %r12, %r12, 128;
+    bra af_sj;
+af_sj_done:
+
+    mul.wide.u32 %rd11, %r5, 4;
+    add.u64 %rd12, %rd6, %rd11;
+    st.shared.f32 [%rd12], %f10;
+    bar.sync 0;
+    mov.u32 %r17, 64;
+af_mx:
+    setp.eq.u32 %p1, %r17, 0;
+    @%p1 bra af_mx_done;
+    setp.lt.u32 %p2, %r5, %r17;
+    @!%p2 bra af_mx_skip;
+    mul.wide.u32 %rd11, %r5, 4;
+    add.u64 %rd12, %rd6, %rd11;
+    ld.shared.f32 %f2, [%rd12];
+    add.u32 %r18, %r5, %r17;
+    mul.wide.u32 %rd13, %r18, 4;
+    add.u64 %rd14, %rd6, %rd13;
+    ld.shared.f32 %f3, [%rd14];
+    max.f32 %f2, %f2, %f3;
+    st.shared.f32 [%rd12], %f2;
+af_mx_skip:
+    bar.sync 0;
+    shr.u32 %r17, %r17, 1;
+    bra af_mx;
+af_mx_done:
+    ld.shared.f32 %f10, [%rd6];
+    bar.sync 0;
+
+    mov.f32 %f9, 0f00000000;
+    mov.u32 %r12, %r5;
+af_ej:
+    setp.ge.u32 %p1, %r12, %r2;
+    @%p1 bra af_ej_done;
+    mul.wide.u32 %rd11, %r12, 4;
+    add.u64 %rd12, %rd5, %rd11;
+    ld.shared.f32 %f1, [%rd12];
+    sub.f32 %f1, %f1, %f10;
+    mul.f32 %f1, %f1, 0f3FB8AA3B;
+    ex2.approx.f32 %f1, %f1;
+    st.shared.f32 [%rd12], %f1;
+    add.f32 %f9, %f9, %f1;
+    add.u32 %r12, %r12, 128;
+    bra af_ej;
+af_ej_done:
+
+    mul.wide.u32 %rd11, %r5, 4;
+    add.u64 %rd12, %rd6, %rd11;
+    st.shared.f32 [%rd12], %f9;
+    bar.sync 0;
+    mov.u32 %r17, 64;
+af_sm:
+    setp.eq.u32 %p1, %r17, 0;
+    @%p1 bra af_sm_done;
+    setp.lt.u32 %p2, %r5, %r17;
+    @!%p2 bra af_sm_skip;
+    mul.wide.u32 %rd11, %r5, 4;
+    add.u64 %rd12, %rd6, %rd11;
+    ld.shared.f32 %f2, [%rd12];
+    add.u32 %r18, %r5, %r17;
+    mul.wide.u32 %rd13, %r18, 4;
+    add.u64 %rd14, %rd6, %rd13;
+    ld.shared.f32 %f3, [%rd14];
+    add.f32 %f2, %f2, %f3;
+    st.shared.f32 [%rd12], %f2;
+af_sm_skip:
+    bar.sync 0;
+    shr.u32 %r17, %r17, 1;
+    bra af_sm;
+af_sm_done:
+    ld.shared.f32 %f9, [%rd6];
+    bar.sync 0;
+
+    mov.u32 %r12, %r5;
+af_nj:
+    setp.ge.u32 %p1, %r12, %r2;
+    @%p1 bra af_nj_done;
+    mul.wide.u32 %rd11, %r12, 4;
+    add.u64 %rd12, %rd5, %rd11;
+    ld.shared.f32 %f1, [%rd12];
+    div.rn.f32 %f1, %f1, %f9;
+    st.shared.f32 [%rd12], %f1;
+    add.u32 %r12, %r12, 128;
+    bra af_nj;
+af_nj_done:
+    bar.sync 0;
+
+    mov.u32 %r13, %r5;
+af_oe:
+    setp.ge.u32 %p1, %r13, %r3;
+    @%p1 bra af_end;
+    mov.f32 %f1, 0f00000000;
+    mov.u32 %r12, 0;
+af_oj:
+    setp.ge.u32 %p1, %r12, %r2;
+    @%p1 bra af_oj_done;
+    mul.wide.u32 %rd11, %r12, 4;
+    add.u64 %rd12, %rd5, %rd11;
+    ld.shared.f32 %f2, [%rd12];
+    mad.lo.u32 %r15, %r12, %r3, %r13;
+    add.u32 %r16, %r11, %r15;
+    mul.wide.u32 %rd9, %r16, 4;
+    add.u64 %rd10, %rd3, %rd9;
+    ld.global.f32 %f3, [%rd10];
+    fma.rn.f32 %f1, %f2, %f3, %f1;
+    add.u32 %r12, %r12, 1;
+    bra af_oj;
+af_oj_done:
+    add.u32 %r14, %r10, %r13;
+    mul.wide.u32 %rd7, %r14, 4;
+    add.u64 %rd8, %rd4, %rd7;
+    st.global.f32 [%rd8], %f1;
+    add.u32 %r13, %r13, 128;
+    bra af_oe;
+af_end:
+    ret;
+}

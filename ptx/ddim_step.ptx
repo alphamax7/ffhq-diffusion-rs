@@ -1,0 +1,65 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry ddim_step(
+    .param .u64 x,
+    .param .u64 eps,
+    .param .u64 out,
+    .param .u32 n,
+    .param .f32 s_one_minus_at,
+    .param .f32 s_inv_sqrt_at,
+    .param .f32 s_sqrt_ap,
+    .param .f32 s_one_minus_ap,
+    .param .u32 clip
+)
+.maxntid 256
+{
+    .reg .pred %p<3>;
+    .reg .b32 %r<10>;
+    .reg .b64 %rd<10>;
+    .reg .f32 %f<12>;
+
+    ld.param.u32 %r1, [n];
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.u32 %r5, %r2, %r3, %r4;
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra dd_end;
+
+    ld.param.u64 %rd1, [x];
+    ld.param.u64 %rd2, [eps];
+    ld.param.u64 %rd3, [out];
+    ld.param.f32 %f1, [s_one_minus_at];
+    ld.param.f32 %f2, [s_inv_sqrt_at];
+    ld.param.f32 %f3, [s_sqrt_ap];
+    ld.param.f32 %f4, [s_one_minus_ap];
+    ld.param.u32 %r6, [clip];
+
+    mul.wide.u32 %rd4, %r5, 4;
+    add.u64 %rd5, %rd1, %rd4;
+    ld.global.f32 %f5, [%rd5];
+    add.u64 %rd6, %rd2, %rd4;
+    ld.global.f32 %f6, [%rd6];
+
+    mul.f32 %f9, %f1, %f6;
+    sub.f32 %f7, %f5, %f9;
+    mul.f32 %f7, %f7, %f2;
+
+    setp.eq.u32 %p2, %r6, 0;
+    @%p2 bra dd_noclip;
+    max.f32 %f7, %f7, 0fBF800000;
+    min.f32 %f7, %f7, 0f3F800000;
+dd_noclip:
+
+    mul.f32 %f8, %f3, %f7;
+    fma.rn.f32 %f8, %f4, %f6, %f8;
+
+    add.u64 %rd7, %rd3, %rd4;
+    st.global.f32 [%rd7], %f8;
+
+dd_end:
+    ret;
+}

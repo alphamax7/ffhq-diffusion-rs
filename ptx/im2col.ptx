@@ -1,0 +1,83 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry im2col(
+    .param .u64 x,
+    .param .u64 col,
+    .param .u32 cin,
+    .param .u32 h,
+    .param .u32 wd,
+    .param .u32 batch
+)
+.maxntid 256
+{
+    .reg .pred %p<4>;
+    .reg .b32 %r<24>;
+    .reg .b64 %rd<10>;
+    .reg .f32 %f<2>;
+
+    ld.param.u32 %r1, [cin];
+    ld.param.u32 %r2, [h];
+    ld.param.u32 %r3, [wd];
+    ld.param.u32 %r4, [batch];
+
+    mul.lo.u32 %r5, %r1, 9;
+    mul.lo.u32 %r6, %r2, %r3;
+
+    mov.u32 %r7, %ctaid.x;
+    mov.u32 %r8, %ntid.x;
+    mov.u32 %r9, %tid.x;
+    mad.lo.u32 %r10, %r7, %r8, %r9;
+
+    mul.lo.u32 %r11, %r5, %r6;
+    setp.ge.u32 %p1, %r10, %r11;
+    @%p1 bra ic_end;
+
+    rem.u32 %r12, %r10, %r6;
+    div.u32 %r13, %r10, %r6;
+
+    rem.u32 %r14, %r13, 9;
+    div.u32 %r15, %r13, 9;
+    div.u32 %r16, %r14, 3;
+    rem.u32 %r17, %r14, 3;
+
+    div.u32 %r18, %r12, %r3;
+    rem.u32 %r19, %r12, %r3;
+
+    add.u32 %r20, %r18, %r16;
+    setp.lt.u32 %p2, %r20, 1;
+    @%p2 bra ic_zero;
+    sub.u32 %r20, %r20, 1;
+    setp.ge.u32 %p2, %r20, %r2;
+    @%p2 bra ic_zero;
+
+    add.u32 %r21, %r19, %r17;
+    setp.lt.u32 %p2, %r21, 1;
+    @%p2 bra ic_zero;
+    sub.u32 %r21, %r21, 1;
+    setp.ge.u32 %p2, %r21, %r3;
+    @%p2 bra ic_zero;
+
+    mad.lo.u32 %r22, %r4, %r1, %r15;
+    mad.lo.u32 %r22, %r22, %r2, %r20;
+    mad.lo.u32 %r22, %r22, %r3, %r21;
+
+    ld.param.u64 %rd1, [x];
+    mul.wide.u32 %rd2, %r22, 4;
+    add.u64 %rd3, %rd1, %rd2;
+    ld.global.f32 %f1, [%rd3];
+    bra ic_store;
+
+ic_zero:
+    mov.f32 %f1, 0f00000000;
+
+ic_store:
+    ld.param.u64 %rd4, [col];
+    mul.wide.u32 %rd5, %r10, 4;
+    add.u64 %rd6, %rd4, %rd5;
+    st.global.f32 [%rd6], %f1;
+ic_end:
+    ret;
+}

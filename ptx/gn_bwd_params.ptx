@@ -1,0 +1,116 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+.visible .entry gn_bwd_params(
+    .param .u64 dy,
+    .param .u64 x,
+    .param .u64 mean_in,
+    .param .u64 rstd_in,
+    .param .u64 dgamma,
+    .param .u64 dbeta,
+    .param .u32 n,
+    .param .u32 c,
+    .param .u32 h,
+    .param .u32 wd,
+    .param .u32 groups
+)
+.maxntid 256
+{
+    .shared .align 4 .f32 sbuf[512];
+
+    .reg .pred %p<4>;
+    .reg .b32 %r<26>;
+    .reg .b64 %rd<26>;
+    .reg .f32 %f<14>;
+
+    ld.param.u32 %r1, [n];
+    ld.param.u32 %r2, [c];
+    ld.param.u32 %r3, [h];
+    ld.param.u32 %r4, [wd];
+    ld.param.u32 %r5, [groups];
+
+    mov.u32 %r6, %ctaid.x;
+    mov.u32 %r7, %tid.x;
+
+    div.u32 %r10, %r2, %r5;
+    div.u32 %r9, %r6, %r10;
+    mul.lo.u32 %r11, %r3, %r4;
+    mul.lo.u32 %r12, %r1, %r11;
+
+    ld.param.u64 %rd1, [dy];
+    ld.param.u64 %rd2, [x];
+    ld.param.u64 %rd3, [mean_in];
+    ld.param.u64 %rd4, [rstd_in];
+
+    mov.f32 %f1, 0f00000000;
+    mov.f32 %f2, 0f00000000;
+    mov.u32 %r16, %r7;
+gp_loop:
+    setp.ge.u32 %p1, %r16, %r12;
+    @%p1 bra gp_done;
+
+    div.u32 %r17, %r16, %r11;
+    rem.u32 %r18, %r16, %r11;
+    mad.lo.u32 %r19, %r17, %r2, %r6;
+    mad.lo.u32 %r20, %r19, %r11, %r18;
+
+    mul.wide.u32 %rd5, %r20, 4;
+    add.u64 %rd6, %rd1, %rd5;
+    ld.global.f32 %f3, [%rd6];
+    add.u64 %rd7, %rd2, %rd5;
+    ld.global.f32 %f4, [%rd7];
+
+    mad.lo.u32 %r21, %r17, %r5, %r9;
+    mul.wide.u32 %rd8, %r21, 4;
+    add.u64 %rd9, %rd3, %rd8;
+    ld.global.f32 %f5, [%rd9];
+    add.u64 %rd10, %rd4, %rd8;
+    ld.global.f32 %f6, [%rd10];
+
+    sub.f32 %f7, %f4, %f5;
+    mul.f32 %f7, %f7, %f6;
+    fma.rn.f32 %f1, %f3, %f7, %f1;
+    add.f32 %f2, %f2, %f3;
+
+    add.u32 %r16, %r16, 256;
+    bra gp_loop;
+gp_done:
+
+    mov.u64 %rd15, sbuf;
+    mul.wide.u32 %rd16, %r7, 4;
+    add.u64 %rd17, %rd15, %rd16;
+    st.shared.f32 [%rd17], %f1;
+    add.u64 %rd18, %rd17, 1024;
+    st.shared.f32 [%rd18], %f2;
+    bar.sync 0;
+
+    setp.ne.u32 %p1, %r7, 0;
+    @%p1 bra gp_reduce_done;
+    mov.f32 %f10, 0f00000000;
+    mov.f32 %f11, 0f00000000;
+    mov.u32 %r22, 0;
+gp_red_loop:
+    setp.ge.u32 %p2, %r22, 256;
+    @%p2 bra gp_red_done;
+    mul.wide.u32 %rd19, %r22, 4;
+    add.u64 %rd20, %rd15, %rd19;
+    ld.shared.f32 %f3, [%rd20];
+    add.f32 %f10, %f10, %f3;
+    add.u64 %rd21, %rd20, 1024;
+    ld.shared.f32 %f4, [%rd21];
+    add.f32 %f11, %f11, %f4;
+    add.u32 %r22, %r22, 1;
+    bra gp_red_loop;
+gp_red_done:
+    ld.param.u64 %rd22, [dgamma];
+    ld.param.u64 %rd23, [dbeta];
+    mul.wide.u32 %rd24, %r6, 4;
+    add.u64 %rd25, %rd22, %rd24;
+    st.global.f32 [%rd25], %f10;
+    add.u64 %rd25, %rd23, %rd24;
+    st.global.f32 [%rd25], %f11;
+gp_reduce_done:
+    ret;
+}
