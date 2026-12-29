@@ -854,22 +854,48 @@ fn launch_conv3_variant(
     }
 }
 
-/// Time every variant on each shape (one 64x64 image) and keep the fastest.
+/// Time every variant on each shape (one 64x64 image) and keep the fastest that is also
+/// numerically sound: each candidate must match the fp32 reference on data whose
+/// magnitude spans the range the real activations reach (f16 saturates past 65504).
 pub fn autotune_conv3(gpu: &Gpu, shapes: &[(usize, usize)]) -> Result<KernelPlan, String> {
     let (n, h, wd) = (1usize, 64usize, 64usize);
     let mut plan = KernelPlan::default();
+    let mut seed: u32 = 0x1234_5678;
+    let mut next = move || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 8) as f32 / 16_777_216.0 - 0.5
+    };
     for &(cin, cout) in shapes {
         if plan.conv3.contains_key(&(cin, cout)) {
             continue;
         }
-        let x = Buffer::zeros(gpu, n * h * wd * cin)?;
-        let wt = Buffer::zeros(gpu, 9 * cin * cout)?;
-        let b = Buffer::zeros(gpu, cout)?;
+        let xv: Vec<f32> = (0..n * h * wd * cin).map(|_| next() * 400_000.0).collect();
+        let wv: Vec<f32> = (0..9 * cin * cout).map(|_| next() * 0.1).collect();
+        let bv: Vec<f32> = (0..cout).map(|_| next() * 0.01).collect();
+        let x = Buffer::from_slice(gpu, &xv)?;
+        let wt = Buffer::from_slice(gpu, &wv)?;
+        let b = Buffer::from_slice(gpu, &bv)?;
         let y = Buffer::zeros(gpu, n * h * wd * cout)?;
+
+        // fp32 reference
+        launch_conv3_variant(gpu, Conv3Variant::Fp32, x.ptr(), wt.ptr(), b.ptr(), y.ptr(), n, h, wd, cin, cout)?;
+        gpu.synchronize()?;
+        let y_ref = y.to_vec()?;
+        let scale = y_ref.iter().fold(0f32, |a, v| a.max(v.abs())).max(1e-6);
+
         let mut best = (f64::MAX, Conv3Variant::Tc);
         for v in Conv3Variant::ALL {
             launch_conv3_variant(gpu, v, x.ptr(), wt.ptr(), b.ptr(), y.ptr(), n, h, wd, cin, cout)?;
             gpu.synchronize()?;
+            let yv = y.to_vec()?;
+            let err = yv
+                .iter()
+                .zip(&y_ref)
+                .fold(0f32, |a, (p, q)| a.max((p - q).abs()))
+                / scale;
+            if err > 2e-2 {
+                continue; // numerically unusable for this range
+            }
             let t0 = std::time::Instant::now();
             for _ in 0..3 {
                 launch_conv3_variant(gpu, v, x.ptr(), wt.ptr(), b.ptr(), y.ptr(), n, h, wd, cin, cout)?;
