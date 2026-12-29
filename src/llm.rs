@@ -26,6 +26,10 @@ fn launch_1d_llm(func: &Function, total: usize, params: &mut [*mut c_void]) -> R
 
 
 pub const RMSNORM_FWD_PTX: &str = r#"
+.version 8.0
+.target sm_86
+.address_size 64
+
 .visible .entry rmsnorm_fwd(
     .param .u64 x,
     .param .u64 w,
@@ -130,6 +134,10 @@ rms_end:
 }
 "#;
 pub const RMSNORM_BWD_PTX: &str = r#"
+.version 8.0
+.target sm_86
+.address_size 64
+
 .visible .entry rmsnorm_bwd(
     .param .u64 x,
     .param .u64 w,
@@ -252,6 +260,10 @@ rmb_end:
 }
 "#;
 pub const ROPE_FWD_PTX: &str = r#"
+.version 8.0
+.target sm_86
+.address_size 64
+
 .visible .entry rope_fwd(
     .param .u64 x,
     .param .u64 cos,
@@ -319,6 +331,10 @@ rp_end:
 }
 "#;
 pub const ROPE_BWD_PTX: &str = r#"
+.version 8.0
+.target sm_86
+.address_size 64
+
 .visible .entry rope_bwd(
     .param .u64 dy,
     .param .u64 cos,
@@ -386,6 +402,10 @@ rpb_end:
 }
 "#;
 pub const SWIGLU_FWD_PTX: &str = r#"
+.version 8.0
+.target sm_86
+.address_size 64
+
 .visible .entry swiglu_fwd(
     .param .u64 g,
     .param .u64 u,
@@ -429,6 +449,10 @@ sg_end:
 }
 "#;
 pub const SWIGLU_BWD_PTX: &str = r#"
+.version 8.0
+.target sm_86
+.address_size 64
+
 .visible .entry swiglu_bwd(
     .param .u64 g,
     .param .u64 u,
@@ -486,6 +510,10 @@ sgb_end:
 }
 "#;
 pub const SOFTMAX_ROWS_PTX: &str = r#"
+.version 8.0
+.target sm_86
+.address_size 64
+
 .visible .entry softmax_rows(
     .param .u64 x,
     .param .u64 y,
@@ -624,6 +652,10 @@ sm_end:
 }
 "#;
 pub const CROSS_ENTROPY_PTX: &str = r#"
+.version 8.0
+.target sm_86
+.address_size 64
+
 .visible .entry cross_entropy(
     .param .u64 logits,
     .param .u64 targets,
@@ -1102,6 +1134,10 @@ pub fn rope_tables(positions: &[usize], d: usize, base: f32) -> (Vec<f32>, Vec<f
 
 
 pub const CAUSAL_MASK_PTX: &str = r#"
+.version 8.0
+.target sm_86
+.address_size 64
+
 .visible .entry causal_mask(
     .param .u64 s,
     .param .u32 rows,
@@ -1139,6 +1175,10 @@ cm_end:
 }
 "#;
 pub const SOFTMAX_BWD_PTX: &str = r#"
+.version 8.0
+.target sm_86
+.address_size 64
+
 .visible .entry softmax_bwd(
     .param .u64 p,
     .param .u64 dp,
@@ -1233,6 +1273,10 @@ sb_end:
 }
 "#;
 pub const EMBED_GATHER_PTX: &str = r#"
+.version 8.0
+.target sm_86
+.address_size 64
+
 .visible .entry embed_gather(
     .param .u64 table,
     .param .u64 tokens,
@@ -1278,6 +1322,10 @@ eg_end:
 }
 "#;
 pub const EMBED_SCATTER_PTX: &str = r#"
+.version 8.0
+.target sm_86
+.address_size 64
+
 .visible .entry embed_scatter_add(
     .param .u64 table,
     .param .u64 tokens,
