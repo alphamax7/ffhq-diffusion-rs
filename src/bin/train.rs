@@ -493,14 +493,34 @@ fn run() -> Result<(), String> {
             let ms = ms_step;
             let t_lo = *ts.iter().min().unwrap_or(&0);
             let t_hi = *ts.iter().max().unwrap_or(&0);
+            // gradient / weight RMS of a few tensors: if the conv weights stop moving
+            // while the loss is flat, the gradients are not reaching them
+            let rms = |v: &[f32]| -> f64 {
+                if v.is_empty() {
+                    return 0.0;
+                }
+                (v.iter().map(|x| (*x as f64) * (*x as f64)).sum::<f64>() / v.len() as f64).sqrt()
+            };
+            let mut g_rms = Vec::new();
+            let mut w_rms = Vec::new();
+            for i in [6usize, 8, 20, 100] {
+                if i >= n_tensors || weights[i].is_empty() {
+                    continue;
+                }
+                g_rms.push(rms(&g_dev[i].to_vec()?));
+                w_rms.push(rms(&w_dev[i].to_vec()?));
+            }
             bar.println(&format!(
                 "step {step:>6}  loss {:8.4}  {ms:7.1} ms/step  t={t_lo}..{t_hi} (per image)  \
                  by t: low {:7.3} | mid {:7.3} | high {:7.3}  \
-                 [fwd {ms_fwd:6.1} bwd {ms_bwd:6.1} opt {ms_opt:5.1} sync {ms_sync:5.1}]",
+                 [fwd {ms_fwd:6.1} bwd {ms_bwd:6.1} opt {ms_opt:5.1} sync {ms_sync:5.1}]  \
+                 g {} | w {}",
                 loss_acc / loss_n as f64,
                 t_bins[0] / t_bin_n[0].max(1) as f64,
                 t_bins[1] / t_bin_n[1].max(1) as f64,
                 t_bins[2] / t_bin_n[2].max(1) as f64,
+                g_rms.iter().map(|v| format!("{v:.2e}")).collect::<Vec<_>>().join(","),
+                w_rms.iter().map(|v| format!("{v:.2e}")).collect::<Vec<_>>().join(","),
             ));
             loss_acc = 0.0;
             loss_n = 0;
