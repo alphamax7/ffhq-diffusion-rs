@@ -618,6 +618,7 @@ itself when stderr is not a terminal or `NO_PROGRESS` is set in the environment.
 | `src/bin/train.rs` | the trainer |
 | `src/bin/sample.rs` | DDIM sampling from a checkpoint |
 | `tests/milestones.rs` | the 11 parity tests |
+| `tests/{conv,norm,attn,optim,sampler,unet,milestones}.rs` | the 11 milestone tests, split per topic; shared helpers in `tests/common/mod.rs` |
 | `tests/bench.rs` | `#[ignore]`d timing harness + `diag_occupancy` / `diag_f16` / `diag_shapes` |
 | `tests/llm.rs` | 5 LLM kernel parity tests |
 | `tests/llm_model.rs` | tiny LLM forward/backward + overfit test |

@@ -233,8 +233,10 @@ History of the big steps:
 
 ## 8. Test suite
 
-11 milestones in `tests/milestones.rs`: `m0`, `m3`, `m6`, `m7`, `m8`, `m9`, `m10`, `m11`,
-`m12`, `gemm_tf32_matches_fp32`, `unet_tc_matches_fp32`. `tests/bench.rs` (`--ignored`)
+11 milestones, split per topic: `tests/milestones.rs` (`m0`, `m3`), `tests/conv.rs` (m6),
+`tests/norm.rs` (m7), `tests/attn.rs` (m8), `tests/optim.rs` (m10), `tests/sampler.rs`
+(m11), `tests/unet.rs` (m9, m12, `gemm_tf32_matches_fp32`, `unet_tc_matches_fp32`), with
+`tests/common/mod.rs` holding `announce`, `gpu_or_skip`, `max_diff` and `BinReader`. `tests/bench.rs` (`--ignored`)
 keeps the op-level timing harness, `bench_sweep`, `diag_shapes`, `diag_occupancy`
 (regs / shared / blocks per SM from the driver) and `diag_f16`. `tests/llm.rs` (5 kernel
 parity tests) and `tests/llm_model.rs` (overfit on one batch) cover the LLM stack.
