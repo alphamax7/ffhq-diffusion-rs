@@ -2427,6 +2427,14 @@ impl Rng {
     }
 }
 
+/// PyTorch's default Conv2d / Linear init: U(-1/sqrt(fan_in), 1/sqrt(fan_in)).
+/// The fixed +-0.05 used before ignores fan_in, so the 512-channel convs started 3.4x
+/// too large and the initial output RMS was ~7.4 (initial loss 55 instead of ~2).
+fn rand_kaiming(rng: &mut Rng, n: usize, fan_in: usize) -> Vec<f32> {
+    let bound = 1.0 / (fan_in.max(1) as f32).sqrt();
+    rng.vec(n, 2.0 * bound)
+}
+
 fn rand_res(rng: &mut Rng, in_ch: usize, out_ch: usize, time_dim: usize) -> ResBlockW {
     let identity_skip = in_ch == out_ch;
     ResBlockW {
@@ -2434,15 +2442,15 @@ fn rand_res(rng: &mut Rng, in_ch: usize, out_ch: usize, time_dim: usize) -> ResB
         out_ch,
         norm1_w: vec![1.0; in_ch],
         norm1_b: vec![0.0; in_ch],
-        conv1_w: rng.vec(out_ch * in_ch * 9, 0.1),
+        conv1_w: rand_kaiming(rng, out_ch * in_ch * 9, in_ch * 9),
         conv1_b: vec![0.0; out_ch],
-        tp_w: rng.vec(out_ch * time_dim, 0.1),
+        tp_w: rand_kaiming(rng, out_ch * time_dim, time_dim),
         tp_b: vec![0.0; out_ch],
         norm2_w: vec![1.0; out_ch],
         norm2_b: vec![0.0; out_ch],
-        conv2_w: rng.vec(out_ch * out_ch * 9, 0.1),
+        conv2_w: rand_kaiming(rng, out_ch * out_ch * 9, out_ch * 9),
         conv2_b: vec![0.0; out_ch],
-        skip_w: if identity_skip { vec![] } else { rng.vec(out_ch * in_ch, 0.1) },
+        skip_w: if identity_skip { vec![] } else { rand_kaiming(rng, out_ch * in_ch, in_ch) },
         skip_b: if identity_skip { vec![] } else { vec![0.0; out_ch] },
     }
 }
@@ -2452,9 +2460,9 @@ fn rand_attn(rng: &mut Rng, ch: usize) -> AttnW {
         ch,
         norm_w: vec![1.0; ch],
         norm_b: vec![0.0; ch],
-        qkv_w: rng.vec(3 * ch * ch, 0.1),
+        qkv_w: rand_kaiming(rng, 3 * ch * ch, ch),
         qkv_b: vec![0.0; 3 * ch],
-        proj_w: rng.vec(ch * ch, 0.1),
+        proj_w: vec![0.0; ch * ch],   // zero-init, as the PyTorch reference does
         proj_b: vec![0.0; ch],
     }
 }
@@ -2481,7 +2489,7 @@ pub fn random_unet(cfg: UnetConfig, seed: u64) -> Unet {
         down.push(blocks);
         if i < nl - 1 {
             let c = cfg.level_ch(i);
-            down_conv.push(Some((rng.vec(c * c * 9, 0.1), vec![0.0; c])));
+            down_conv.push(Some((rand_kaiming(rng, c * c * 9, c * 9), vec![0.0; c])));
         } else {
             down_conv.push(None);
         }
@@ -2507,7 +2515,7 @@ pub fn random_unet(cfg: UnetConfig, seed: u64) -> Unet {
         }
         up.push(blocks);
         if i > 0 {
-            up_conv.push(Some((rng.vec(skip * skip * 9, 0.1), vec![0.0; skip])));
+            up_conv.push(Some((rand_kaiming(rng, skip * skip * 9, skip * 9), vec![0.0; skip])));
         } else {
             up_conv.push(None);
         }
@@ -2516,11 +2524,11 @@ pub fn random_unet(cfg: UnetConfig, seed: u64) -> Unet {
 
     let base_ch = cfg.level_ch(0);
     Unet {
-        time_w1: rng.vec(td * 4 * td, 0.1),
+        time_w1: rand_kaiming(rng, td * 4 * td, td),
         time_b1: vec![0.0; td * 4],
-        time_w2: rng.vec(td * td * 4, 0.1),
+        time_w2: rand_kaiming(rng, td * td * 4, td * 4),
         time_b2: vec![0.0; td],
-        init_w: rng.vec(cfg.base_channels * cfg.in_ch * 9, 0.1),
+        init_w: rand_kaiming(rng, cfg.base_channels * cfg.in_ch * 9, cfg.in_ch * 9),
         init_b: vec![0.0; cfg.base_channels],
         down,
         down_conv,
@@ -2531,7 +2539,7 @@ pub fn random_unet(cfg: UnetConfig, seed: u64) -> Unet {
         up_conv,
         final_norm_w: vec![1.0; base_ch],
         final_norm_b: vec![0.0; base_ch],
-        final_w: rng.vec(cfg.out_ch * base_ch * 9, 0.1),
+        final_w: rand_kaiming(rng, cfg.out_ch * base_ch * 9, base_ch * 9),
         final_b: vec![0.0; cfg.out_ch],
         cfg,
     }

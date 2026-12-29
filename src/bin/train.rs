@@ -510,6 +510,17 @@ fn run() -> Result<(), String> {
                 }
                 (v.iter().map(|x| (*x as f64) * (*x as f64)).sum::<f64>() / v.len() as f64).sqrt()
             };
+            // is the prediction actually correlated with the target? corr ~ 0 with
+            // loss = 1 + rms^2 means the model output is a constant (collapse)
+            let (mut pn, mut pp, mut nn) = (0f64, 0f64, 0f64);
+            for (p, q) in pred.iter().zip(&noise) {
+                let (p, q) = (*p as f64, *q as f64);
+                pn += p * q;
+                pp += p * p;
+                nn += q * q;
+            }
+            let corr = if pp > 0.0 && nn > 0.0 { pn / (pp * nn).sqrt() } else { 0.0 };
+            let p_rms = (pp / pred.len().max(1) as f64).sqrt();
             let mut g_rms = Vec::new();
             let mut w_rms = Vec::new();
             for i in [6usize, 8, 20, 100] {
@@ -523,7 +534,7 @@ fn run() -> Result<(), String> {
                 "step {step:>6}  loss {:8.4}  {ms:7.1} ms/step  t={t_lo}..{t_hi} (per image)  \
                  by t: low {:7.3} | mid {:7.3} | high {:7.3}  \
                  [fwd {ms_fwd:6.1} bwd {ms_bwd:6.1} opt {ms_opt:5.1} sync {ms_sync:5.1}]  \
-                 g {} | w {}",
+                 corr {corr:6.3} p_rms {p_rms:5.2}  g {} | w {}",
                 loss_acc / loss_n as f64,
                 t_bins[0] / t_bin_n[0].max(1) as f64,
                 t_bins[1] / t_bin_n[1].max(1) as f64,
