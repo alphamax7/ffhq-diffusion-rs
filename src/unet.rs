@@ -2406,7 +2406,8 @@ impl Rng {
             .0
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
-        (self.0 >> 33) as u32
+        // the top 32 bits: >> 33 left only 31, so next_f32 (>> 8) gave [0, 0.5)
+        (self.0 >> 32) as u32
     }
     /// Uniform in [0, 1).
     pub fn next_f32(&mut self) -> f32 {
@@ -2807,5 +2808,30 @@ impl WeightCache {
 impl Default for WeightCache {
     fn default() -> Self {
         WeightCache::new()
+    }
+}
+
+#[cfg(test)]
+mod rng_tests {
+    use super::Rng;
+
+    #[test]
+    fn next_f32_covers_the_unit_interval() {
+        let mut r = Rng::new(1);
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+        for _ in 0..10_000 {
+            let v = r.next_f32();
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        assert!(lo < 0.01 && hi > 0.99, "next_f32 range {lo}..{hi}");
+    }
+
+    #[test]
+    fn normal_has_unit_variance() {
+        let mut r = Rng::new(1);
+        let n = 200_000;
+        let var = (0..n).map(|_| (r.normal() as f64).powi(2)).sum::<f64>() / n as f64;
+        assert!((var - 1.0).abs() < 0.02, "var = {var}");
     }
 }
