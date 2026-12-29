@@ -250,7 +250,6 @@ The PTX kernels themselves live in `ptx/*.ptx` and are pulled in with `include_s
 
 - Multi-output backward conv (dX and dW in one kernel): estimated 1.05–1.08× on the
   backward, which is 200 of the 311 ms.
-- Epilogue fusion (bias + residual into the conv epilogue): ~1 %.
 - Remove the global `--f16` / `--db` / `--wino` switches now that `KernelPlan` exists
   (`bench_sweep` still drives them).
 - A real error type instead of `Result<T, String>` (the CUDA code is lost at the call site).

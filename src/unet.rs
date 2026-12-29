@@ -989,6 +989,37 @@ fn conv3_fwd_dispatch(
     }
 }
 
+/// Like [`conv3_fwd_dispatch`], but the residual add is fused into the conv epilogue
+/// (`y = conv(x) + bias + res`) when the chosen kernel has such a variant (the tf32 tc
+/// one); otherwise it falls back to the conv plus a separate `add_f32`.
+#[allow(clippy::too_many_arguments)]
+fn conv3_fwd_dispatch_res(
+    gpu: &Gpu,
+    w: &[f32],
+    x: CUdeviceptr,
+    wt: CUdeviceptr,
+    b: CUdeviceptr,
+    y: CUdeviceptr,
+    res: CUdeviceptr,
+    n: usize,
+    h: usize,
+    wd: usize,
+    cin: usize,
+    cout: usize,
+    tc: bool,
+    wc: &mut WeightCache,
+) -> Result<(), String> {
+    let plain_tc = match plan_variant(cin, cout) {
+        Some(v) => v == Conv3Variant::Tc,
+        None => !db_enabled() && !f16_enabled() && wino_mode() == 0,
+    };
+    if tc && plain_tc {
+        return kernels::conv3_nhwc_fwd_tc_res_raw(gpu, x, wt, b, y, res, n, h, wd, cin, cout);
+    }
+    conv3_fwd_dispatch(gpu, w, x, wt, b, y, n, h, wd, cin, cout, tc, wc)?;
+    kernels::add_f32_raw(gpu, y, res, y, n * h * wd * cout)
+}
+
 /// 3x3 conv backward: fp32 implicit GEMM (`w` in the model layout) or tf32 tensor cores
 /// (`wdx` in the (9, cout, cin) layout).
 #[allow(clippy::too_many_arguments)]
@@ -1162,11 +1193,16 @@ fn resblock_fwd_cache(
     )?;
 
     let y = gpu.alloc(len_out)?;
-    conv3_fwd_dispatch(gpu, &rb.conv2_w, f.ptr(), c2w, c2b, y.ptr(), n, h, wd, rb.out_ch, rb.out_ch, tc, wc)?;
-
     if rb.skip_w.is_empty() {
-        kernels::add_f32_raw(gpu, y.ptr(), x.ptr(), y.ptr(), len_out)?;
+        // same channels: the residual add rides along in the conv epilogue
+        conv3_fwd_dispatch_res(
+            gpu, &rb.conv2_w, f.ptr(), c2w, c2b, y.ptr(), x.ptr(), n, h, wd, rb.out_ch, rb.out_ch,
+            tc, wc,
+        )?;
     } else {
+        conv3_fwd_dispatch(
+            gpu, &rb.conv2_w, f.ptr(), c2w, c2b, y.ptr(), n, h, wd, rb.out_ch, rb.out_ch, tc, wc,
+        )?;
         let sw = wc.wt_1x1(gpu, &rb.skip_w, rb.in_ch, rb.out_ch)?;
         let sb = wc.ptr(gpu, &rb.skip_b)?;
         let skip = gpu.alloc(len_out)?;
