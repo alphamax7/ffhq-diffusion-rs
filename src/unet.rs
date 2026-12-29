@@ -1299,7 +1299,7 @@ fn resblock_fwd_cache(
     let t_silu: Vec<f32> = temb.iter().map(|v| silu_scalar(*v)).collect();
     // time projection on the device (was a host loop over n * out_ch * td)
     let btp = time_proj_forward(gpu, rb, &t_silu, n, td, tc, wc)?;
-    kernels::bias_add_nhwc_ps_raw(gpu, d.ptr(), btp.ptr(), len_out, rb.out_ch, hw)?;
+    prof::timed(gpu, "bias_add", || kernels::bias_add_nhwc_ps_raw(gpu, d.ptr(), btp.ptr(), len_out, rb.out_ch, hw))?;
 
     let f = gpu.alloc(len_out)?;
     let mean2 = gpu.alloc(n * g_out)?;
@@ -1480,7 +1480,7 @@ pub fn forward_with_cache_ts(
         down_cache.push(bc);
         // keep a copy of the skip tensor; the downsample conv reads h directly
         let sk = gpu.alloc(h.len)?;
-        kernels::copy_f32_raw(gpu, h.ptr(), sk.ptr(), h.len)?;
+        prof::timed(gpu, "copy_f32", || kernels::copy_f32_raw(gpu, h.ptr(), sk.ptr(), h.len))?;
         skips.push(sk);
         if let Some((w, b)) = &m.down_conv[level] {
             let c = cfg.level_ch(level);
@@ -1710,9 +1710,9 @@ fn time_proj_forward(
     let tpw_t = wc.wt_1x1(gpu, &rb.tp_w, td, rb.out_ch)?;
     let out = gpu.alloc(n * rb.out_ch)?;
     if tc {
-        kernels::gemm_tc_raw(gpu, ts.ptr(), tpw_t, out.ptr(), n, rb.out_ch, td)?;
+        prof::timed(gpu, "tp_gemm", || kernels::gemm_tc_raw(gpu, ts.ptr(), tpw_t, out.ptr(), n, rb.out_ch, td))?;
     } else {
-        kernels::gemm_fp32_raw(gpu, ts.ptr(), tpw_t, out.ptr(), n, rb.out_ch, td)?;
+        prof::timed(gpu, "tp_gemm", || kernels::gemm_fp32_raw(gpu, ts.ptr(), tpw_t, out.ptr(), n, rb.out_ch, td))?;
     }
     // bias_add_nhwc_ps reads bias[sample * c + channel], so replicate tp_b over the batch
     let mut rep = Vec::with_capacity(n * rb.out_ch);
@@ -1720,7 +1720,7 @@ fn time_proj_forward(
         rep.extend_from_slice(&rb.tp_b);
     }
     let tpb = Buffer::from_slice(gpu, &rep)?;
-    kernels::bias_add_nhwc_ps_raw(gpu, out.ptr(), tpb.ptr(), n * rb.out_ch, rb.out_ch, 1)?;
+    prof::timed(gpu, "bias_add", || kernels::bias_add_nhwc_ps_raw(gpu, out.ptr(), tpb.ptr(), n * rb.out_ch, rb.out_ch, 1))?;
     Ok(out)
 }
 
@@ -1774,26 +1774,26 @@ fn resblock_backward(
     ))?;
 
     let d_tp_buf = gpu.alloc(n * rb.out_ch)?;
-    kernels::sum_ps_nhwc_raw(gpu, d_d.ptr(), d_tp_buf.ptr(), n, hw, rb.out_ch)?;
+    prof::timed(gpu, "sum_ps", || kernels::sum_ps_nhwc_raw(gpu, d_d.ptr(), d_tp_buf.ptr(), n, hw, rb.out_ch))?;
 
     // time-projection gradients on the device (no host loop, no per-resblock download):
     //   g_tpw = d_tp^T @ t_silu     g_tpb = column sums of d_tp
     //   d_silu_temb += d_tp @ tp_w  (accumulated in d_silu_acc across the whole backward)
     let ts_buf = Buffer::from_slice(gpu, t_silu)?;
     let dtp_t = gpu.alloc(rb.out_ch * n)?;
-    kernels::transpose_raw(gpu, d_tp_buf.ptr(), dtp_t.ptr(), n, rb.out_ch)?;
+    prof::timed(gpu, "transpose", || kernels::transpose_raw(gpu, d_tp_buf.ptr(), dtp_t.ptr(), n, rb.out_ch))?;
     let g_tpw_dev = gpu.alloc(rb.out_ch * td)?;
     let g_tpb_dev = gpu.alloc(rb.out_ch)?;
     let d_silu_dev = gpu.alloc(n * td)?;
     let tpw = wc.ptr(gpu, &rb.tp_w)?;
     if tc {
-        kernels::gemm_tc_raw(gpu, dtp_t.ptr(), ts_buf.ptr(), g_tpw_dev.ptr(), rb.out_ch, td, n)?;
-        kernels::gemm_tc_raw(gpu, d_tp_buf.ptr(), tpw, d_silu_dev.ptr(), n, td, rb.out_ch)?;
+        prof::timed(gpu, "tp_gemm", || kernels::gemm_tc_raw(gpu, dtp_t.ptr(), ts_buf.ptr(), g_tpw_dev.ptr(), rb.out_ch, td, n))?;
+        prof::timed(gpu, "tp_gemm", || kernels::gemm_tc_raw(gpu, d_tp_buf.ptr(), tpw, d_silu_dev.ptr(), n, td, rb.out_ch))?;
     } else {
-        kernels::gemm_fp32_raw(gpu, dtp_t.ptr(), ts_buf.ptr(), g_tpw_dev.ptr(), rb.out_ch, td, n)?;
-        kernels::gemm_fp32_raw(gpu, d_tp_buf.ptr(), tpw, d_silu_dev.ptr(), n, td, rb.out_ch)?;
+        prof::timed(gpu, "tp_gemm", || kernels::gemm_fp32_raw(gpu, dtp_t.ptr(), ts_buf.ptr(), g_tpw_dev.ptr(), rb.out_ch, td, n))?;
+        prof::timed(gpu, "tp_gemm", || kernels::gemm_fp32_raw(gpu, d_tp_buf.ptr(), tpw, d_silu_dev.ptr(), n, td, rb.out_ch))?;
     }
-    kernels::colsum_rows_raw(gpu, d_tp_buf.ptr(), g_tpb_dev.ptr(), n, rb.out_ch)?;
+    prof::timed(gpu, "colsum", || kernels::colsum_rows_raw(gpu, d_tp_buf.ptr(), g_tpb_dev.ptr(), n, rb.out_ch))?;
     prof::timed(gpu, "add_f32", || kernels::add_f32_raw(gpu, d_silu_acc, d_silu_dev.ptr(), d_silu_acc, n * td))?;
 
     let d_b = gpu.alloc(len_in)?;
