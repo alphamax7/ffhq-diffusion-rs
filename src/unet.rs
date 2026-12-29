@@ -780,6 +780,147 @@ pub fn wino_name() -> &'static str {
 
 /// 3x3 conv forward: fp32 implicit GEMM, tf32 tensor cores, or Winograd on tensor cores.
 #[allow(clippy::too_many_arguments)]
+/// Per-shape choice for the stride-1 3x3 conv forward.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conv3Variant {
+    Fp32,
+    Tc,
+    F16,
+    Db,
+}
+
+impl Conv3Variant {
+    pub const ALL: [Conv3Variant; 4] = [
+        Conv3Variant::Fp32,
+        Conv3Variant::Tc,
+        Conv3Variant::F16,
+        Conv3Variant::Db,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Conv3Variant::Fp32 => "fp32",
+            Conv3Variant::Tc => "tc",
+            Conv3Variant::F16 => "f16",
+            Conv3Variant::Db => "tc-db",
+        }
+    }
+}
+
+/// A per-shape dispatch table: (cin, cout) -> variant. When set it overrides the global
+/// switches (tc / f16 / db) for the stride-1 3x3 convs.
+#[derive(Clone, Default)]
+pub struct KernelPlan {
+    pub conv3: HashMap<(usize, usize), Conv3Variant>,
+}
+
+static PLAN: std::sync::OnceLock<std::sync::RwLock<Option<KernelPlan>>> = std::sync::OnceLock::new();
+
+pub fn set_kernel_plan(plan: KernelPlan) {
+    let lock = PLAN.get_or_init(|| std::sync::RwLock::new(None));
+    *lock.write().unwrap() = Some(plan);
+}
+
+pub fn clear_kernel_plan() {
+    let lock = PLAN.get_or_init(|| std::sync::RwLock::new(None));
+    *lock.write().unwrap() = None;
+}
+
+/// The variant chosen for this (cin, cout), if a plan is installed.
+pub fn plan_variant(cin: usize, cout: usize) -> Option<Conv3Variant> {
+    let lock = PLAN.get()?;
+    let g = lock.read().unwrap();
+    g.as_ref().and_then(|p| p.conv3.get(&(cin, cout)).copied())
+}
+
+fn launch_conv3_variant(
+    gpu: &Gpu,
+    v: Conv3Variant,
+    x: CUdeviceptr,
+    wt: CUdeviceptr,
+    b: CUdeviceptr,
+    y: CUdeviceptr,
+    n: usize,
+    h: usize,
+    wd: usize,
+    cin: usize,
+    cout: usize,
+) -> Result<(), String> {
+    match v {
+        Conv3Variant::Fp32 => kernels::conv3_nhwc_fwd_raw(gpu, x, wt, b, y, n, h, wd, cin, cout),
+        Conv3Variant::Tc => kernels::conv3_nhwc_fwd_tc_raw(gpu, x, wt, b, y, n, h, wd, cin, cout),
+        Conv3Variant::F16 => kernels::conv3_nhwc_fwd_f16_raw(gpu, x, wt, b, y, n, h, wd, cin, cout),
+        Conv3Variant::Db => kernels::conv3_nhwc_fwd_tc_db_raw(gpu, x, wt, b, y, n, h, wd, cin, cout),
+    }
+}
+
+/// Time every variant on each shape (one 64x64 image) and keep the fastest.
+pub fn autotune_conv3(gpu: &Gpu, shapes: &[(usize, usize)]) -> Result<KernelPlan, String> {
+    let (n, h, wd) = (1usize, 64usize, 64usize);
+    let mut plan = KernelPlan::default();
+    for &(cin, cout) in shapes {
+        if plan.conv3.contains_key(&(cin, cout)) {
+            continue;
+        }
+        let x = Buffer::zeros(gpu, n * h * wd * cin)?;
+        let wt = Buffer::zeros(gpu, 9 * cin * cout)?;
+        let b = Buffer::zeros(gpu, cout)?;
+        let y = Buffer::zeros(gpu, n * h * wd * cout)?;
+        let mut best = (f64::MAX, Conv3Variant::Tc);
+        for v in Conv3Variant::ALL {
+            launch_conv3_variant(gpu, v, x.ptr(), wt.ptr(), b.ptr(), y.ptr(), n, h, wd, cin, cout)?;
+            gpu.synchronize()?;
+            let t0 = std::time::Instant::now();
+            for _ in 0..3 {
+                launch_conv3_variant(gpu, v, x.ptr(), wt.ptr(), b.ptr(), y.ptr(), n, h, wd, cin, cout)?;
+            }
+            gpu.synchronize()?;
+            let ms = t0.elapsed().as_secs_f64() * 1000.0 / 3.0;
+            if ms < best.0 {
+                best = (ms, v);
+            }
+        }
+        plan.conv3.insert((cin, cout), best.1);
+    }
+    Ok(plan)
+}
+
+/// The distinct (cin, cout) pairs of the stride-1 3x3 convs in this model.
+pub fn conv3_shapes(m: &Unet) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut push = |a: usize, b: usize| {
+        if !out.contains(&(a, b)) {
+            out.push((a, b));
+        }
+    };
+    push(m.cfg.in_ch, m.cfg.base_channels);
+    for level in &m.down {
+        for blk in level {
+            if let Block::Res(rb) = blk {
+                push(rb.in_ch, rb.out_ch);
+                push(rb.out_ch, rb.out_ch);
+            }
+        }
+    }
+    push(m.mid1.in_ch, m.mid1.out_ch);
+    push(m.mid1.out_ch, m.mid1.out_ch);
+    push(m.mid2.in_ch, m.mid2.out_ch);
+    push(m.mid2.out_ch, m.mid2.out_ch);
+    for level in &m.up {
+        for blk in level {
+            if let Block::Res(rb) = blk {
+                push(rb.in_ch, rb.out_ch);
+                push(rb.out_ch, rb.out_ch);
+            }
+        }
+    }
+    let out_ch = m.cfg.out_ch;
+    if m.final_w.len() % (9 * out_ch) == 0 {
+        push(m.final_w.len() / (9 * out_ch), out_ch);
+    }
+    out
+}
+
 fn conv3_fwd_dispatch(
     gpu: &Gpu,
     w: &[f32],
@@ -795,6 +936,9 @@ fn conv3_fwd_dispatch(
     tc: bool,
     wc: &mut WeightCache,
 ) -> Result<(), String> {
+    if let Some(v) = plan_variant(cin, cout) {
+        return launch_conv3_variant(gpu, v, x, wt, b, y, n, h, wd, cin, cout);
+    }
     if tc && db_enabled() {
         return kernels::conv3_nhwc_fwd_tc_db_raw(gpu, x, wt, b, y, n, h, wd, cin, cout);
     }

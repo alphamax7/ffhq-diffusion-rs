@@ -28,6 +28,7 @@ struct Args {
     wino: u8,
     f16: u8,
     db: u8,
+    autotune: bool,
     wd: f32,
     ema: f32,
     log_every: usize,
@@ -51,6 +52,7 @@ fn default_args() -> Args {
         wino: 255,
         f16: 255,
         db: 255,
+        autotune: false,
         wd: 0.0,
         ema: 0.9999,
         log_every: 10,
@@ -80,6 +82,7 @@ fn parse_args() -> Result<Args, String> {
                 | "--no-f16"
                 | "--db"
                 | "--no-db"
+                | "--autotune"
                 | "--wino"
                 | "--wino2"
                 | "--no-wino"
@@ -111,6 +114,7 @@ fn parse_args() -> Result<Args, String> {
             "--warmup" => a.warmup = num(&val, "--warmup")?,
             "--tc" => a.tc = true,
             "--no-tc" => a.tc = false,
+            "--autotune" => a.autotune = true,
             "--db" => a.db = 1,
             "--no-db" => a.db = 0,
             "--f16" => a.f16 = 1,
@@ -126,7 +130,7 @@ fn parse_args() -> Result<Args, String> {
                     "train --data <file.bin> --out <dir> [--steps N] [--batch N] [--lr F] [--wd F]\n\
                      \x20     [--ema F] [--log-every N] [--save-every N] [--sample-every N]\n\
                      \x20     [--sample-steps N] [--sample-count N] [--seed N] [--resume]\n\
-                     \x20     [--warmup N] [--no-tc] [--f16|--no-f16] [--db|--no-db] [--wino|--wino2|--no-wino]\n\
+                     \x20     [--warmup N] [--no-tc] [--f16|--no-f16] [--db|--no-db] [--autotune] [--wino|--wino2|--no-wino]\n\
                      \x20     (tensor cores on by default; f16: m16n8k16 convs; wino: Winograd)"
                 );
                 std::process::exit(0);
@@ -256,6 +260,26 @@ fn run() -> Result<(), String> {
         a.tc && unet::f16_enabled(),
         a.tc && unet::db_enabled()
     );
+
+    if a.autotune {
+        let shapes = unet::conv3_shapes(&model);
+        let t0 = Instant::now();
+        let plan = unet::autotune_conv3(&gpu, &shapes)?;
+        let parts: Vec<String> = shapes
+            .iter()
+            .filter_map(|&(cin, cout)| {
+                plan.conv3
+                    .get(&(cin, cout))
+                    .map(|v| format!("{cin}->{cout}:{}", v.name()))
+            })
+            .collect();
+        println!(
+            "autotune ({:.1} s): {}",
+            t0.elapsed().as_secs_f64(),
+            parts.join("  ")
+        );
+        unet::set_kernel_plan(plan);
+    }
 
     // device-resident optimiser state: weights, AdamW moments, EMA shadow, grad staging
     let mut w_dev: Vec<Buffer> = Vec::with_capacity(n_tensors);
