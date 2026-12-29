@@ -439,8 +439,13 @@ fn run() -> Result<(), String> {
         };
         let t_opt = Instant::now();
         for i in 0..n_tensors {
-            if host_flags.get(i).copied().unwrap_or(false) && !weights[i].is_empty() {
-                // only the host-computed gradients (time MLP + tp) still need an upload
+            // only the host-computed gradients still need an upload (the time MLP); the
+            // tp_w / tp_b gradients are device-computed and already in g_dev via the sink,
+            // so their host vector is empty
+            if host_flags.get(i).copied().unwrap_or(false)
+                && !weights[i].is_empty()
+                && grads[i].len() == weights[i].len()
+            {
                 g_dev[i].copy_from(&grads[i])?;
             }
         }

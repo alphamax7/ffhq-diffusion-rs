@@ -54,7 +54,6 @@ fn device_training_path_matches_host() {
         g_dev.push(Buffer::zeros(&gpu, len).unwrap());
     }
     let addrs = unet::weight_addrs(&mut m);
-    let flags = unet::host_read_flags(&mut m);
     let mut wc = unet::WeightCache::new();
     for i in 0..n_t {
         if !weights[i].is_empty() {
@@ -90,8 +89,9 @@ fn device_training_path_matches_host() {
         if weights[i].is_empty() {
             continue;
         }
-        // host-read tensors come back in the returned grads; the rest were copied into g_dev
-        let got: Vec<f32> = if flags.get(i).copied().unwrap_or(false) {
+        // host-computed grads come back in the returned vector; device-computed ones
+        // (including tp_w / tp_b now) are in g_dev via the sink, with an empty host vector
+        let got: Vec<f32> = if !grads_d[i].is_empty() {
             grads_d[i].clone()
         } else {
             g_dev[i].to_vec().unwrap()
