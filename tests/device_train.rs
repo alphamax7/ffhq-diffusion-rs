@@ -70,6 +70,15 @@ fn device_training_path_matches_host() {
             .flatten()
     };
 
+    // the tensor-core path on the same device weights: the fused bias+residual conv
+    // epilogue (conv3_nhwc_fwd_tc_res) only runs here, never on the host path
+    let (pred_tc, _cache_tc) =
+        unet::forward_with_cache_ts(&gpu, &m, &x, &ts, true, &mut wc).unwrap();
+    let scale = pred_d.iter().map(|v| v.abs()).fold(0f32, f32::max).max(1e-6);
+    let tc_diff = max_abs(&pred_d, &pred_tc) / scale;
+    println!("device tc fwd vs fp32 fwd: worst rel diff {tc_diff:.2e}");
+    assert!(tc_diff < 2e-3, "tc device forward rel {tc_diff}");
+
     let mut diffs: Vec<(f32, usize)> = Vec::new();
     for i in 0..n_t {
         if weights[i].is_empty() {
