@@ -2489,7 +2489,7 @@ pub fn random_unet(cfg: UnetConfig, seed: u64) -> Unet {
         down.push(blocks);
         if i < nl - 1 {
             let c = cfg.level_ch(i);
-            down_conv.push(Some((rand_kaiming(rng, c * c * 9, c * 9), vec![0.0; c])));
+            down_conv.push(Some((rand_kaiming(&mut rng, c * c * 9, c * 9), vec![0.0; c])));
         } else {
             down_conv.push(None);
         }
@@ -2515,7 +2515,7 @@ pub fn random_unet(cfg: UnetConfig, seed: u64) -> Unet {
         }
         up.push(blocks);
         if i > 0 {
-            up_conv.push(Some((rand_kaiming(rng, skip * skip * 9, skip * 9), vec![0.0; skip])));
+            up_conv.push(Some((rand_kaiming(&mut rng, skip * skip * 9, skip * 9), vec![0.0; skip])));
         } else {
             up_conv.push(None);
         }
@@ -2524,11 +2524,11 @@ pub fn random_unet(cfg: UnetConfig, seed: u64) -> Unet {
 
     let base_ch = cfg.level_ch(0);
     Unet {
-        time_w1: rand_kaiming(rng, td * 4 * td, td),
+        time_w1: rand_kaiming(&mut rng, td * 4 * td, td),
         time_b1: vec![0.0; td * 4],
-        time_w2: rand_kaiming(rng, td * td * 4, td * 4),
+        time_w2: rand_kaiming(&mut rng, td * td * 4, td * 4),
         time_b2: vec![0.0; td],
-        init_w: rand_kaiming(rng, cfg.base_channels * cfg.in_ch * 9, cfg.in_ch * 9),
+        init_w: rand_kaiming(&mut rng, cfg.base_channels * cfg.in_ch * 9, cfg.in_ch * 9),
         init_b: vec![0.0; cfg.base_channels],
         down,
         down_conv,
@@ -2539,7 +2539,7 @@ pub fn random_unet(cfg: UnetConfig, seed: u64) -> Unet {
         up_conv,
         final_norm_w: vec![1.0; base_ch],
         final_norm_b: vec![0.0; base_ch],
-        final_w: rand_kaiming(rng, cfg.out_ch * base_ch * 9, base_ch * 9),
+        final_w: rand_kaiming(&mut rng, cfg.out_ch * base_ch * 9, base_ch * 9),
         final_b: vec![0.0; cfg.out_ch],
         cfg,
     }
