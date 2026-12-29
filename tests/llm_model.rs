@@ -23,7 +23,7 @@ fn llm_model_forward_backward_and_overfit() {
         return;
     };
     let cfg = tiny_cfg();
-    let w = LlmWeights::init(&cfg, 7);
+    let mut w = LlmWeights::init(&cfg, 7);
     let tokens: Vec<u32> = (0..cfg.seq).map(|i| ((i * 7) % cfg.vocab) as u32).collect();
     let targets: Vec<u32> = (0..cfg.seq)
         .map(|i| ((i * 7 + 1) % cfg.vocab) as u32)
@@ -48,8 +48,9 @@ fn llm_model_forward_backward_and_overfit() {
         let o = forward(&gpu, &cfg, &w, &tokens, &targets);
         let gr = backward(&gpu, &cfg, &w, &o.cache, &targets);
         adamw_step(&mut flat, &gr, &mut m, &mut v, step, 3e-3, 0.9, 0.999, 1e-8, 0.0);
-        let w2 = LlmWeights::from_flat(&cfg, &flat);
-        loss = forward(&gpu, &cfg, &w2, &tokens, &targets).loss;
+        // the next step must start from the updated weights
+        w = LlmWeights::from_flat(&cfg, &flat);
+        loss = forward(&gpu, &cfg, &w, &tokens, &targets).loss;
         println!("step {step:2}  loss {loss:.4}");
     }
     assert!(loss < out.loss, "loss did not go down: {} -> {}", out.loss, loss);
