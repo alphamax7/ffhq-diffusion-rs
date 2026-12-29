@@ -2,8 +2,9 @@
 
 A zero-dependency Rust crate that trains and samples the FFHQ-64 DDPM on the GPU through
 the NVIDIA driver API only (no crates, no CUDA toolkit, no PyTorch). Everything below is
-for the crate as it stands: 11 milestone tests, `train` and `sample` binaries, and a
-library you can call from your own Rust code.
+for the crate as it stands: 11 milestone tests plus the llm, llm_model and ptx_lint
+suites, `train` and `sample` binaries, the tiny LLM trainer/sampler, and a library you can
+call from your own Rust code.
 
 ---
 
@@ -25,11 +26,13 @@ on a machine without a GPU.
 ## 2. Quick start
 
 ```bash
-cargo test --release -- --nocapture          # 11 tests, prints the build line
+cargo test --release -- --nocapture          # milestones + llm + llm_model + ptx_lint
 python tools/export_bin.py --src data/ffhq64 --dst data/ffhq64.bin
-cargo run --release --bin train  -- --data data/ffhq64.bin --out runs/ffhq64 --steps 2000
-cargo run --release --bin sample -- --ckpt runs/ffhq64/last.bin --out runs/ffhq64/samples
+cargo run --release --bin train  -- --data data/ffhq64.bin --out runs/ffhq64 --steps 10000 --autotune
+cargo run --release --bin sample -- --ckpt runs/ffhq64/last.bin --out runs/ffhq64/samples --steps 100
 ```
+
+A 10 000-step run at batch 8 takes about 52 minutes (311 ms/step).
 
 The benches are `#[ignore]`d:
 
@@ -44,6 +47,13 @@ tc+wino2) on the real UNet shape and prints a ranking:
 cargo test --release --test bench -- --ignored --nocapture --test-threads=1 bench_sweep
 ```
 
+`diag_occupancy` prints what the driver reports for each kernel — registers, shared
+memory, blocks per SM and occupancy:
+
+```bash
+cargo test --release --test bench -- --ignored --nocapture --test-threads=1 diag_occupancy
+```
+
 ---
 
 ## 3. The `train` binary
@@ -54,7 +64,8 @@ cargo run --release --bin train -- --data data/ffhq64.bin --out runs/ffhq64 --st
 
 One step: draw `--batch` images, draw **one timestep per image**, noise them with
 `q_sample`, run the UNet (tensor cores by default), MSE loss against the noise, backward,
-AdamW, EMA shadow update.
+AdamW + EMA shadow update — the optimiser is a single `adamw_ema_multi` launch over all
+268 tensors (descriptor arrays are built once at startup).
 
 | flag | default | meaning |
 | --- | --- | --- |
@@ -67,8 +78,10 @@ AdamW, EMA shadow update.
 | `--wd F` | 0.0 | AdamW weight decay |
 | `--ema F` | 0.9999 | EMA decay of the shadow weights |
 | `--no-tc` | off | use the fp32 conv kernels instead of tf32 tensor cores |
-| `--db` | off | double-buffered `cp.async` conv forward (shared tiles 2 x 1056 floats) |
+| `--tc` | on | tf32 tensor-core convs (the default) |
+| `--db` | off | double-buffered `cp.async` conv forward (shared tiles 2 x 1152 floats) |
 | `--no-db` | | force the double-buffered kernel off (overrides `FFHQ_DB`) |
+| `--autotune` | off | time the conv3 variants per (cin, cout) shape at startup and install the winning `KernelPlan`; a variant is rejected when it differs from fp32 by more than 2e-2 on data scaled to 4e5 (that is what keeps f16 out) |
 | `--f16` | off | f16 tensor-core convs (`mma.m16n8k16`, f32 accumulate) for the stride-1 3x3 convs |
 | `--no-f16` | | force f16 off (overrides `FFHQ_F16`) |
 | `--wino` | off | Winograd F(2x2, 3x3) forward, input transform fused into the GEMM |
@@ -94,8 +107,13 @@ Outputs:
 Log line:
 
 ```
-step     10  loss  55.3427   1731.2 ms/step  t=188..983 (per image)  by t: low 12.345 | mid 48.678 | high 91.234
+step     10  loss  56.7514    311.5 ms/step  t=188..983 (per image)  by t: low 59.232 | mid 58.708 | high 52.247  [fwd   66.6 bwd  205.3 opt   1.4 sync   9.0]
 ```
+
+`[fwd bwd opt sync]` splits the step: forward, backward, optimiser (AdamW + EMA) and the
+host refresh of the 40 host-read tensors. The healthy profile is fwd ~65, bwd ~200,
+opt ~1.5, sync ~9 ms. With `--autotune` the startup line also prints the plan, e.g.
+`autotune (0.5 s): 3->64:tc 64->64:tc ... 384->128:tc-db`.
 
 `t=lo..hi` is the range of the batch's timesteps, `by t:` is the per-sample loss split into
 `t < 333`, `333..666`, `>= 666` (reset each log). On a non-finite loss the trainer stops
@@ -136,8 +154,12 @@ one. `--ppm` writes the older P6 files (a header + raw RGB bytes).
 reads (no image codec on the Rust side):
 
 ```bash
-python tools/export_bin.py --src data/ffhq64 --dst data/ffhq64.bin
+python tools/export_bin.py --src data/ffhq64 --dst data/ffhq64.bin --size 64 --jobs 8
 ```
+
+`--jobs` (default 4 x cores, capped at 32) runs decode/resize on a thread pool; images
+already at the target size skip the resize. The output is byte-identical to the
+single-threaded version. Needs Pillow (`pip install pillow`).
 
 File layout (`src/data.rs`):
 
@@ -176,8 +198,9 @@ let p = a.ptr();                       // CUdeviceptr for *_raw kernels
 - `Gpu::alloc(floats)` hands out recycled memory from a pool (256 MB chunk); a `Buffer`
   returns its memory to the pool when dropped. Buffers written with atomics must start
   from `Buffer::zeros`.
-- `gpu.module(ptx)` loads a PTX module (JIT error log is printed on failure),
-  `module.function("name")` looks up an entry point, and
+- `gpu.module(ptx)` loads a PTX module **once** and caches it by (string address, length)
+  — the PTX constants are `&'static str`, so call it per launch; `module.function("name")`
+  is cached the same way (a load costs ~0.36 ms, the conv kernel itself 0.12 ms), and
   `func.launch((gx, gy, gz), (bx, by, bz), shared_bytes, &mut params)` calls
   `cuLaunchKernel` on the default stream. `params` is an array of pointers to the
   parameter values.
@@ -214,7 +237,7 @@ use ffhq_diffusion_rs::unet::{self, WeightCache};
 
 let cfg = unet::ffhq64_config();               // 64x64, base 64, 4 levels, attention at 16 and 8
 let mut m = unet::random_unet(cfg, 0);         // seeded init
-let w = unet::flatten_weights(&m);             // Vec<Vec<f32>>, the same order as UnetGrads
+let w = unet::flatten_weights(&mut m);         // Vec<Vec<f32>>, the same order as UnetGrads
 unet::set_weights(&mut m, &w)?;                // write weights back in
 ```
 
@@ -239,6 +262,16 @@ wc.clear();                                    // after the weights change (afte
   arena) — slower, used by the parity test and by `sample`.
 - `unet::load_with_io(bytes)` reads the parity blob used by `tests/milestones.rs`.
 - `unet::Rng::new(seed)` is a small xorshift RNG with `.normal()` and `.below(n)`.
+- Per-shape kernel choice:
+
+```rust
+let shapes = unet::conv3_shapes(&model);        // distinct (cin, cout) of the 3x3 convs
+let plan = unet::autotune_conv3(&gpu, &shapes)?; // times fp32 / tc / f16 / tc-db per shape
+unet::set_kernel_plan(plan);                    // consulted before the global switches
+```
+
+- `flatten_weights`, `weight_addrs`, `host_read_flags` and `refresh_host_tensors` all walk
+  the model through one `walk_tensors()`; they take `&mut Unet`.
 
 ### `diffusion` — the schedule
 
@@ -281,7 +314,7 @@ fn main() -> Result<(), String> {
     let gpu = Gpu::new()?;
     let cfg = unet::ffhq64_config();
     let mut m = unet::random_unet(cfg.clone(), 0);
-    let mut weights = unet::flatten_weights(&m);
+    let mut weights = unet::flatten_weights(&mut m);
     let n_params: usize = weights.iter().map(|t| t.len()).sum();
     let mut mm: Vec<Vec<f32>> = weights.iter().map(|t| vec![0.0; t.len()]).collect();
     let mut vv: Vec<Vec<f32>> = weights.iter().map(|t| vec![0.0; t.len()]).collect();
@@ -380,7 +413,7 @@ The parity tests are the contract; the numbers they print are in `FINDINGS.md`.
   produced by the Python reference; `unet::load_with_io` reads the first one.
 
 ```bash
-cargo test --release -- --nocapture        # 11 tests
+cargo test --release -- --nocapture        # 11 milestones + llm + llm_model + ptx_lint + doctest
 ```
 
 ---
@@ -407,7 +440,14 @@ cargo test --release -- --nocapture        # 11 tests
 
 - Tensor cores are the default (`--no-tc` for fp32). The convs are implicit GEMM on
   channels-last tensors, 32-pixel flattened tiles, 32-channel k-chunks (4 `mma` per
-  `bar.sync`), shared tiles padded to 33 columns to avoid bank conflicts.
+  `bar.sync`), shared tiles with a 36-float stride (conflict-free for the 8 rows x 4
+  columns an mma fragment reads).
+- The conv forward kernel is 56 registers -> 9 blocks/SM -> 75 % occupancy (it was 96
+  registers, 5 blocks, 41.7 %); `diag_occupancy` prints the live numbers. The packed
+  per-pixel coordinates (x0 and y0 in one word, `base = rowbase + x0`) and the epilogue
+  pointer loads bought that.
+- Every PTX module is loaded once per process (`gpu.module` caches), and the bench
+  synchronises (`bench_sync`) so the kernel-only lines are real kernel time.
 - Winograd F(2x2, 3x3) forward is available for the stride-1 3x3 convs and is **opt-in**:
   `--wino` (fused input transform) or `--wino2` (two-pass) on the trainer, or the
   `FFHQ_WINO` env var (`"1"` fused, `"2"` two-pass) as a fallback. The startup line prints
@@ -423,8 +463,11 @@ cargo test --release -- --nocapture        # 11 tests
 - Weights are uploaded once per weight change (`WeightCache`, cleared after AdamW).
 - `gpu.alloc` recycles buffers from a pool; the UNet forward/backward keeps its
   activations on device.
-- Bench (`--ignored`): `bench_ops` (per-op) and `bench_unet_64` (whole UNet, n=1).
+- Bench (`--ignored`): `bench_ops` (per-op), `bench_unet_64` (whole UNet, n=1),
+  `diag_occupancy` (regs / shared / blocks per SM) and `diag_f16`.
   GPU clocks drift between runs, so compare ratios inside one run.
+- Current numbers: 311 ms/step at batch 8 (fwd 62-72, bwd 200, opt 1.4, sync 9); conv3
+  kernel-only 0.12 ms; see `FINDINGS.md` §6 for the full table.
 
 ---
 
@@ -434,6 +477,8 @@ cargo test --release -- --nocapture        # 11 tests
 | --- | --- |
 | `SKIP m6: no CUDA driver here (...)` | no `nvcuda.dll` / `libcuda.so.1` on the machine; GPU tests skip, CPU tests still run |
 | `cuModuleLoadDataEx failed (code 218)` | PTX rejected by the JIT — the message includes the ptxas line; check `.reg` declarations cover the highest index used and that the target is sm_75+ |
+| `cuModuleLoadDataEx failed (code 200) Can't load this binary kind` | the module has no `.version` / `.target` / `.address_size` header; `tests/ptx_lint.rs` checks every `ptx/*.ptx` for this |
+| `Modifier '.satfinite' on 'cvt.f16.f32' requires PTX ISA .version 8.1` | the f16 kernels need `.version 8.1` (the rest are 8.0) |
 | `cuLaunchKernel failed: invalid argument (code 1)` | block size larger than the kernel's `.maxntid`, or a zero grid dimension |
 | `illegal memory access (code 700)` | an out-of-bounds index in a kernel; the context is dead afterwards, rerun |
 | `cuMemAlloc failed` | pool exhausted (or the context already faulted); free buffers or raise the pool size in `gpu.rs` |
@@ -564,6 +609,7 @@ itself when stderr is not a terminal or `NO_PROGRESS` is set in the environment.
 | `src/ckpt.rs` | checkpoint format |
 | `ptx/` | one `.ptx` file per kernel (89), loaded with `include_str!` from `src/kernels.rs` / `src/llm.rs` |
 | `src/progress.rs` | zero-dependency tqdm-style progress bar (`Progress`, `fmt_secs`, `fmt_bytes`) |
+| `src/cli.rs` | shared argument scanner for the four binaries (`Scanner`, `usize_arg`/`u64_arg`/`f32_arg`) |
 | `src/llm.rs` | LLM ops: RMSNorm, RoPE, SwiGLU, softmax rows, fused cross-entropy, causal mask, softmax bwd, embedding gather/scatter |
 | `src/llm_model.rs` | tiny decoder-only LLM: config, weights, forward, backward, AdamW |
 | `src/bin/llmtrain.rs` | LLM trainer (byte-level tokens, warmup+cosine LR, grad clip, validation, checkpoints) |
@@ -572,7 +618,11 @@ itself when stderr is not a terminal or `NO_PROGRESS` is set in the environment.
 | `src/bin/train.rs` | the trainer |
 | `src/bin/sample.rs` | DDIM sampling from a checkpoint |
 | `tests/milestones.rs` | the 11 parity tests |
-| `tests/bench.rs` | `#[ignore]`d timing harness |
-| `tools/export_bin.py` | image folder → `ffhq64.bin` |
+| `tests/bench.rs` | `#[ignore]`d timing harness + `diag_occupancy` / `diag_f16` / `diag_shapes` |
+| `tests/llm.rs` | 5 LLM kernel parity tests |
+| `tests/llm_model.rs` | tiny LLM forward/backward + overfit test |
+| `tests/ptx_lint.rs` | static checks on every `ptx/*.ptx` (header, entry, `.maxntid`, labels, register bounds) |
+| `AUDIT.md` | the architecture/performance audit and its ranked roadmap |
+| `tools/export_bin.py` | image folder → `ffhq64.bin` (thread pool, `--jobs`) |
 | `README.md` | project overview, layout, performance |
 | `FINDINGS.md` | confirmed numbers, PTX rules, bug root causes |
