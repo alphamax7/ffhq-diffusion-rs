@@ -1340,6 +1340,7 @@ pub fn group_norm_silu_bwd(
 // ---------------------------------------------------------------- tensor-core GEMM (tf32)
 
 pub const GEMM_TC_PTX: &str = include_str!("../ptx/gemm_tc.ptx");
+pub const GEMM_TC_SPLIT_PTX: &str = include_str!("../ptx/gemm_tc_split.ptx");
 
 
 /// C = A @ B on tensor cores: mma.sync.m16n8k8 with tf32 inputs, fp32 accumulate.
@@ -1541,6 +1542,42 @@ pub fn gemm_tc_raw(
         &mut pk as *mut u32 as *mut c_void,
     ];
     let grid = (((n as u32) + 31) / 32, ((m as u32) + 31) / 32, 1);
+    func.launch(grid, (128, 1, 1), 0, &mut params)
+}
+
+/// gemm_tc with the k loop split over `nsplit` blocks that accumulate into `c` with
+/// atomics (so `c` must start at zero). The plain kernel's grid is only
+/// (ceil(n/32), ceil(m/32)) blocks — 4 for a 64x64 dW with k = 32768 pixels.
+#[allow(clippy::too_many_arguments)]
+pub fn gemm_tc_split_raw(
+    gpu: &Gpu,
+    a: CUdeviceptr,
+    b: CUdeviceptr,
+    c: CUdeviceptr,
+    m: usize,
+    n: usize,
+    k: usize,
+    nsplit: usize,
+) -> Result<(), String> {
+    let module = gpu.module(GEMM_TC_SPLIT_PTX)?;
+    let func = module.function("gemm_tc_split")?;
+    let mut pa = a;
+    let mut pb = b;
+    let mut pc = c;
+    let mut pm: u32 = m as u32;
+    let mut pn: u32 = n as u32;
+    let mut pk: u32 = k as u32;
+    let mut pns: u32 = nsplit as u32;
+    let mut params: [*mut c_void; 7] = [
+        &mut pa as *mut CUdeviceptr as *mut c_void,
+        &mut pb as *mut CUdeviceptr as *mut c_void,
+        &mut pc as *mut CUdeviceptr as *mut c_void,
+        &mut pm as *mut u32 as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pk as *mut u32 as *mut c_void,
+        &mut pns as *mut u32 as *mut c_void,
+    ];
+    let grid = (((n as u32) + 31) / 32, ((m as u32) + 31) / 32, nsplit as u32);
     func.launch(grid, (128, 1, 1), 0, &mut params)
 }
 
@@ -4224,6 +4261,7 @@ pub const CONV3_NHWC_FWD_TC_RES_PTX: &str = include_str!("../ptx/conv3_nhwc_fwd_
 pub const CONV3_NHWC_DX_TC_PTX: &str = include_str!("../ptx/conv3_nhwc_dx_tc.ptx");
 
 pub const CONV3_NHWC_DW_TC_PTX: &str = include_str!("../ptx/conv3_nhwc_dw_tc.ptx");
+pub const CONV3_NHWC_DW_TC_SPLIT_PTX: &str = include_str!("../ptx/conv3_nhwc_dw_tc_split.ptx");
 
 
 /// 3x3 conv forward on NHWC tensors, tf32 tensor cores (mma.sync.m16n8k8).
@@ -4402,6 +4440,53 @@ pub fn conv3_nhwc_dw_tc_raw(
     )
 }
 
+/// 3x3 conv weight gradient on tf32 tensor cores, split over the pixel dimension: the grid
+/// is (ceil(cout/32), ceil(cin/32), 9 * nsplit) and every block accumulates its partial into
+/// `dw` with atomics, so `dw` must start at zero. The unsplit kernel launches only
+/// 9 * ceil(cout/32) * ceil(cin/32) blocks (36 for 64->64), which starves the 14 SMs.
+#[allow(clippy::too_many_arguments)]
+pub fn conv3_nhwc_dw_tc_split_raw(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    dy: CUdeviceptr,
+    dw: CUdeviceptr,
+    n: usize,
+    h: usize,
+    wd: usize,
+    cin: usize,
+    cout: usize,
+    nsplit: usize,
+) -> Result<(), String> {
+    let module = gpu.module(CONV3_NHWC_DW_TC_SPLIT_PTX)?;
+    let func = module.function("conv3_nhwc_dw_tc_split")?;
+    let mut p_x = x;
+    let mut p_dy = dy;
+    let mut p_dw = dw;
+    let mut p_n: u32 = n as u32;
+    let mut p_h: u32 = h as u32;
+    let mut p_wd: u32 = wd as u32;
+    let mut p_cin: u32 = cin as u32;
+    let mut p_cout: u32 = cout as u32;
+    let mut p_ns: u32 = nsplit as u32;
+    let mut params: [*mut c_void; 9] = [
+        &mut p_x as *mut CUdeviceptr as *mut c_void,
+        &mut p_dy as *mut CUdeviceptr as *mut c_void,
+        &mut p_dw as *mut CUdeviceptr as *mut c_void,
+        &mut p_n as *mut u32 as *mut c_void,
+        &mut p_h as *mut u32 as *mut c_void,
+        &mut p_wd as *mut u32 as *mut c_void,
+        &mut p_cin as *mut u32 as *mut c_void,
+        &mut p_cout as *mut u32 as *mut c_void,
+        &mut p_ns as *mut u32 as *mut c_void,
+    ];
+    func.launch(
+        (((cout + 31) / 32) as u32, ((cin + 31) / 32) as u32, 9 * nsplit as u32),
+        (128, 1, 1),
+        0,
+        &mut params,
+    )
+}
+
 /// 3x3 conv backward with tf32 tensor cores: dX, dW and dB.
 #[allow(clippy::too_many_arguments)]
 pub fn conv3_nhwc_bwd_tc_raw(
@@ -4419,7 +4504,15 @@ pub fn conv3_nhwc_bwd_tc_raw(
     cout: usize,
 ) -> Result<(), String> {
     conv3_nhwc_dx_tc_raw(gpu, dy, wdx, dx, n, h, wd, cin, cout)?;
-    conv3_nhwc_dw_tc_raw(gpu, x, dy, dw, n, h, wd, cin, cout)?;
+    // split the pixel loop until the grid is wide enough for the SMs
+    let base = ((cout + 31) / 32) * ((cin + 31) / 32) * 9;
+    let tiles = ((n * h * wd) / 32).max(1);
+    let nsplit = ((128 + base - 1) / base).clamp(1, 16).min(tiles);
+    if nsplit > 1 {
+        conv3_nhwc_dw_tc_split_raw(gpu, x, dy, dw, n, h, wd, cin, cout, nsplit)?;
+    } else {
+        conv3_nhwc_dw_tc_raw(gpu, x, dy, dw, n, h, wd, cin, cout)?;
+    }
     conv3_nhwc_db_raw(gpu, dy, db, n * h * wd, cout)
 }
 
@@ -4536,7 +4629,15 @@ pub fn conv1x1_nhwc_dw_tc_raw(
 ) -> Result<(), String> {
     let dyt = gpu.alloc(cout * p)?;
     transpose_raw(gpu, dy, dyt.ptr(), p, cout)?;
-    gemm_tc_raw(gpu, dyt.ptr(), x, dw, cout, cin, p)
+    // split the k (pixel) loop until the grid is wide enough for the SMs
+    let base = ((cin + 31) / 32) * ((cout + 31) / 32);
+    let chunks = (p / 32).max(1);
+    let nsplit = ((128 + base - 1) / base).clamp(1, 16).min(chunks);
+    if nsplit > 1 {
+        gemm_tc_split_raw(gpu, dyt.ptr(), x, dw, cout, cin, p, nsplit)
+    } else {
+        gemm_tc_raw(gpu, dyt.ptr(), x, dw, cout, cin, p)
+    }
 }
 
 /// 1x1 conv backward with tf32 tensor cores: dX, dW and dB.

@@ -1799,7 +1799,7 @@ fn resblock_backward(
     } else {
         let sw = wc.ptr(gpu, &rb.skip_w)?;
         let d_xs = gpu.alloc(len_in)?;
-        let gsw = gpu.alloc(rb.skip_w.len())?;
+        let gsw = Buffer::zeros(gpu, rb.skip_w.len())?;
         let gsb = gpu.alloc(rb.out_ch)?;
         conv1x1_bwd_dispatch(
             gpu, c.x.ptr(), sw, dout.ptr(), d_xs.ptr(), gsw.ptr(), gsb.ptr(),
@@ -1850,7 +1850,7 @@ fn attn_backward(
 
     let pw = wc.ptr(gpu, &aw.proj_w)?;
     let d_o = gpu.alloc(len)?;
-    let g_pw = gpu.alloc(aw.proj_w.len())?;
+    let g_pw = Buffer::zeros(gpu, aw.proj_w.len())?;
     let g_pb = gpu.alloc(ch)?;
     conv1x1_bwd_dispatch(gpu, c.o.ptr(), pw, dout.ptr(), d_o.ptr(), g_pw.ptr(), g_pb.ptr(), n * hw, ch, ch, tc)?;
 
@@ -1875,7 +1875,7 @@ fn attn_backward(
     let qkvw = wc.ptr(gpu, &aw.qkv_w)?;
     let woff = (ch * ch * 4) as CUdeviceptr;
     let boff = (ch * 4) as CUdeviceptr;
-    let g_qkvw = gpu.alloc(3 * ch * ch)?;
+    let g_qkvw = Buffer::zeros(gpu, 3 * ch * ch)?;
     let g_qkvb = gpu.alloc(3 * ch)?;
     let d_n = gpu.alloc(len)?;
     let d_tmp = gpu.alloc(len)?;
