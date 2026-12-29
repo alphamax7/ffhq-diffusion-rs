@@ -7,6 +7,7 @@
 #![allow(non_snake_case)]
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::{c_void, CStr, CString};
 use std::rc::Rc;
 
@@ -237,6 +238,11 @@ pub struct Gpu {
     ctx: CUcontext,
     pub dev: CUdevice,
     pub name: String,
+    /// Loaded PTX modules, keyed by (PTX string address, length). The PTX constants are
+    /// `&'static str`, so the key is stable and the module is loaded once per process.
+    modules: Rc<RefCell<HashMap<(usize, usize), Module>>>,
+    /// Kernel entry points, keyed by (CUmodule, name).
+    functions: Rc<RefCell<HashMap<(usize, String), Function>>>,
 }
 
 impl Gpu {
@@ -276,7 +282,14 @@ impl Gpu {
         let mut ctx: CUcontext = std::ptr::null_mut();
         cuda.check(unsafe { (cuda.cuCtxCreate)(&mut ctx, 0, dev) }, "cuCtxCreate")?;
 
-        Ok(Gpu { cuda: Rc::new(cuda), ctx, dev, name })
+        Ok(Gpu {
+            cuda: Rc::new(cuda),
+            ctx,
+            dev,
+            name,
+            modules: Rc::new(RefCell::new(HashMap::new())),
+            functions: Rc::new(RefCell::new(HashMap::new())),
+        })
     }
 
     pub fn alloc(&self, floats: usize) -> Result<Buffer, String> {
@@ -292,6 +305,13 @@ impl Gpu {
     }
 
     pub fn module(&self, ptx: &str) -> Result<Module, String> {
+        // Load each PTX blob once: cuModuleLoadDataEx is a per-launch cost otherwise.
+        // The key is the string's address and length; callers pass `&'static str`
+        // constants, so it is stable for the life of the process.
+        let key = (ptx.as_ptr() as usize, ptx.len());
+        if let Some(m) = self.modules.borrow().get(&key) {
+            return Ok(m.clone());
+        }
         let c = CString::new(ptx).map_err(|_| "PTX source contains a NUL byte".to_string())?;
         let mut m: CUmodule = std::ptr::null_mut();
         // cuModuleLoadDataEx with a JIT error-log buffer: without it the driver only says
@@ -316,7 +336,12 @@ impl Gpu {
             let log = log.trim_matches(char::from(0)).trim();
             return Err(format!("cuModuleLoadDataEx failed (code {r}): {log}"));
         }
-        Ok(Module { cuda: self.cuda.clone(), m })
+        let m = Module {
+            inner: Rc::new(ModuleInner { cuda: self.cuda.clone(), m }),
+            functions: self.functions.clone(),
+        };
+        self.modules.borrow_mut().insert(key, m.clone());
+        Ok(m)
     }
 
     pub fn synchronize(&self) -> Result<(), String> {
@@ -326,6 +351,9 @@ impl Gpu {
 
 impl Drop for Gpu {
     fn drop(&mut self) {
+        // unload the cached modules while the context is still alive
+        self.modules.borrow_mut().clear();
+        self.functions.borrow_mut().clear();
         unsafe { (self.cuda.cuCtxDestroy)(self.ctx) };
     }
 }
@@ -403,31 +431,50 @@ impl Drop for Buffer {
     }
 }
 
-/// A loaded PTX module.
+/// A loaded PTX module (shared: the Gpu keeps every module alive, so cloning a handle
+/// never unloads it).
 pub struct Module {
+    inner: Rc<ModuleInner>,
+    functions: Rc<RefCell<HashMap<(usize, String), Function>>>,
+}
+
+impl Clone for Module {
+    fn clone(&self) -> Module {
+        Module { inner: self.inner.clone(), functions: self.functions.clone() }
+    }
+}
+
+struct ModuleInner {
     cuda: Rc<Cuda>,
     m: CUmodule,
 }
 
-impl Module {
-    pub fn function(&self, name: &str) -> Result<Function, String> {
-        let c = CString::new(name).map_err(|_| "kernel name contains a NUL byte".to_string())?;
-        let mut f: CUfunction = std::ptr::null_mut();
-        self.cuda.check(
-            unsafe { (self.cuda.cuModuleGetFunction)(&mut f, self.m, c.as_ptr()) },
-            "cuModuleGetFunction",
-        )?;
-        Ok(Function { cuda: self.cuda.clone(), f })
-    }
-}
-
-impl Drop for Module {
+impl Drop for ModuleInner {
     fn drop(&mut self) {
         unsafe { (self.cuda.cuModuleUnload)(self.m) };
     }
 }
 
+impl Module {
+    pub fn function(&self, name: &str) -> Result<Function, String> {
+        let key = (self.inner.m as usize, name.to_string());
+        if let Some(f) = self.functions.borrow().get(&key) {
+            return Ok(f.clone());
+        }
+        let c = CString::new(name).map_err(|_| "kernel name contains a NUL byte".to_string())?;
+        let mut f: CUfunction = std::ptr::null_mut();
+        self.inner.cuda.check(
+            unsafe { (self.inner.cuda.cuModuleGetFunction)(&mut f, self.inner.m, c.as_ptr()) },
+            "cuModuleGetFunction",
+        )?;
+        let func = Function { cuda: self.inner.cuda.clone(), f };
+        self.functions.borrow_mut().insert(key, func.clone());
+        Ok(func)
+    }
+}
+
 /// One kernel entry point.
+#[derive(Clone)]
 pub struct Function {
     cuda: Rc<Cuda>,
     f: CUfunction,
