@@ -55,23 +55,29 @@ ce_max_done:
     st.shared.f32 [%rd9], %f1;
     bar.sync 0;
 
-    setp.ne.u32 %p3, %r4, 0;
-    @%p3 bra ce_max_bcast;
-    mov.f32 %f3, 0fFF7FFFFF;
-    mov.u32 %r10, 0;
-ce_max_red:
-    setp.ge.u32 %p3, %r10, 256;
-    @%p3 bra ce_max_red_done;
-    shl.b32 %r11, %r10, 2;
+    mov.u32 %r10, 128;
+ce_max_red_tree:
+    setp.eq.u32 %p3, %r10, 0;
+    @%p3 bra ce_max_red_tree_done;
+    setp.ge.u32 %p3, %r4, %r10;
+    @%p3 bra ce_max_red_tree_next;
+    add.u32 %r11, %r4, %r10;
+    shl.b32 %r12, %r4, 2;
+    shl.b32 %r13, %r11, 2;
     mov.u64 %rd7, red;
-    cvt.u64.u32 %rd8, %r11;
+    cvt.u64.u32 %rd8, %r12;
     add.u64 %rd9, %rd7, %rd8;
     ld.shared.f32 %f4, [%rd9];
-    max.f32 %f3, %f3, %f4;
-    add.u32 %r10, %r10, 1;
-    bra ce_max_red;
-ce_max_red_done:
-    st.shared.f32 [%rd7], %f3;
+    cvt.u64.u32 %rd8, %r13;
+    add.u64 %rd8, %rd7, %rd8;
+    ld.shared.f32 %f5, [%rd8];
+    max.f32 %f4, %f4, %f5;
+    st.shared.f32 [%rd9], %f4;
+ce_max_red_tree_next:
+    bar.sync 0;
+    shr.u32 %r10, %r10, 1;
+    bra ce_max_red_tree;
+ce_max_red_tree_done:
 ce_max_bcast:
     bar.sync 0;
     mov.u64 %rd7, red;
@@ -101,22 +107,32 @@ ce_exp_done:
     st.shared.f32 [%rd9], %f5;
     bar.sync 0;
 
-    setp.ne.u32 %p3, %r4, 0;
-    @%p3 bra ce_sum_bcast;
-    mov.f32 %f6, 0f00000000;
-    mov.u32 %r10, 0;
-ce_sum_red:
-    setp.ge.u32 %p3, %r10, 256;
-    @%p3 bra ce_sum_red_done;
-    shl.b32 %r11, %r10, 2;
+    mov.u32 %r10, 128;
+ce_sum_red_tree:
+    setp.eq.u32 %p3, %r10, 0;
+    @%p3 bra ce_sum_red_tree_done;
+    setp.ge.u32 %p3, %r4, %r10;
+    @%p3 bra ce_sum_red_tree_next;
+    add.u32 %r11, %r4, %r10;
+    shl.b32 %r12, %r4, 2;
+    shl.b32 %r13, %r11, 2;
     mov.u64 %rd7, red;
-    cvt.u64.u32 %rd8, %r11;
+    cvt.u64.u32 %rd8, %r12;
     add.u64 %rd9, %rd7, %rd8;
     ld.shared.f32 %f4, [%rd9];
-    add.f32 %f6, %f6, %f4;
-    add.u32 %r10, %r10, 1;
-    bra ce_sum_red;
+    cvt.u64.u32 %rd8, %r13;
+    add.u64 %rd8, %rd7, %rd8;
+    ld.shared.f32 %f5, [%rd8];
+    add.f32 %f4, %f4, %f5;
+    st.shared.f32 [%rd9], %f4;
+ce_sum_red_tree_next:
+    bar.sync 0;
+    shr.u32 %r10, %r10, 1;
+    bra ce_sum_red_tree;
+ce_sum_red_tree_done:
 ce_sum_red_done:
+    mov.u64 %rd7, red;
+    ld.shared.f32 %f6, [%rd7];
     // loss_row = log(sum) + max - logit[target]
     mul.wide.u32 %rd10, %r3, 4;
     add.u64 %rd11, %rd2, %rd10;
