@@ -5540,3 +5540,85 @@ pub fn adamw_ema_multi_raw(
     ];
     func.launch((nt as u32, 1, 1), (256, 1, 1), 0, &mut params)
 }
+
+// ---------------------------------------------------------------------------------------
+// JEPA side-loss kernels (device-resident predictor)
+// ---------------------------------------------------------------------------------------
+
+pub const COSINE_ROWS_PTX: &str = include_str!("../ptx/cosine_rows.ptx");
+
+/// Per-row cosine loss `loss[r] = 1 - cos(pred[r], target[r])` and the gradient wrt
+/// `pred` (`grad`, not divided by rows — the caller scales). One block of 256 threads per
+/// row; `loss` holds `rows` floats.
+#[allow(clippy::too_many_arguments)]
+pub fn cosine_rows_raw(
+    gpu: &Gpu,
+    pred: CUdeviceptr,
+    target: CUdeviceptr,
+    loss: CUdeviceptr,
+    grad: CUdeviceptr,
+    rows: usize,
+    d: usize,
+) -> Result<(), String> {
+    let module = gpu.module(COSINE_ROWS_PTX)?;
+    let func = module.function("cosine_rows")?;
+    let mut pp = pred;
+    let mut pt = target;
+    let mut pl = loss;
+    let mut pg = grad;
+    let mut prows: u32 = rows as u32;
+    let mut pd: u32 = d as u32;
+    let mut params: [*mut c_void; 6] = [
+        &mut pp as *mut CUdeviceptr as *mut c_void,
+        &mut pt as *mut CUdeviceptr as *mut c_void,
+        &mut pl as *mut CUdeviceptr as *mut c_void,
+        &mut pg as *mut CUdeviceptr as *mut c_void,
+        &mut prows as *mut u32 as *mut c_void,
+        &mut pd as *mut u32 as *mut c_void,
+    ];
+    func.launch((rows as u32, 1, 1), (256, 1, 1), 0, &mut params)
+}
+
+/// Device-pointer SiLU forward: `y = x * sigmoid(x)` over `n` floats.
+pub fn silu_fwd_raw(gpu: &Gpu, x: CUdeviceptr, y: CUdeviceptr, n: usize) -> Result<(), String> {
+    if n == 0 {
+        return Ok(());
+    }
+    let module = gpu.module(SILU_FWD_PTX)?;
+    let func = module.function("silu_fwd")?;
+    let mut px = x;
+    let mut py = y;
+    let mut pn: u32 = n as u32;
+    let mut params: [*mut c_void; 3] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut py as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+    ];
+    launch_1d(&func, n, &mut params)
+}
+
+/// Device-pointer SiLU backward: `dx = dy * silu'(x)` over `n` floats.
+pub fn silu_bwd_raw(
+    gpu: &Gpu,
+    x: CUdeviceptr,
+    dy: CUdeviceptr,
+    dx: CUdeviceptr,
+    n: usize,
+) -> Result<(), String> {
+    if n == 0 {
+        return Ok(());
+    }
+    let module = gpu.module(SILU_BWD_PTX)?;
+    let func = module.function("silu_bwd")?;
+    let mut px = x;
+    let mut pdy = dy;
+    let mut pdx = dx;
+    let mut pn: u32 = n as u32;
+    let mut params: [*mut c_void; 4] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut pdy as *mut CUdeviceptr as *mut c_void,
+        &mut pdx as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+    ];
+    launch_1d(&func, n, &mut params)
+}

@@ -263,9 +263,13 @@ keeps all three on the GPU). At the UNet's measured ~200 GFLOP/s effective rate,
 
 ## 6c. JEPA side loss (experimental, `src/jepa/`)
 
-Host (CPU) maths on `[rows, d]` row-major hidden states, wired into `llmtrain` behind
-`--jepa-lambda` (the gradient wrt `h` is added to `d_hf` in `backward_dev_with`; the
-predictor keeps its own AdamW state and `<out>/jepa.bin`).
+`llmtrain` runs the term **on the device** behind `--jepa-lambda`: `jepa_term_dev` reads
+`cache.hf` in place (target = pointer offset by `horizon * d`), forward = 2 `gemm_tc`
++ `bias_add_nhwc` + `silu_fwd`, loss/grad = the `cosine_rows` kernel (block per row,
+one shared tree reduction for dot / |p|^2 / |t|^2), backward = transposes + gemms +
+`silu_bwd` + `colsum_rows` for the biases. Per sequence one float (the loss) is
+downloaded; the predictor grads (device buffers) come back once per step. The host
+version (`jepa_term`) stays for the parity test `jepa_device_matches_host`.
 
 - `jepa_term(predictor, h, rows, d, cfg)` -> `(loss, dh)`: mean over the first `rows -
   horizon` positions of `1 - cos(P(h_t), sg(h_{t+horizon}))`; `dh` is non-zero only on the

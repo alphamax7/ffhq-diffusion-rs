@@ -3,7 +3,8 @@
 //! reduce the loss on a fixed batch.
 
 use ffhq_diffusion_rs::gpu::Gpu;
-use ffhq_diffusion_rs::jepa::{self, JepaConfig, JepaPredictor};
+use ffhq_diffusion_rs::gpu::Buffer;
+use ffhq_diffusion_rs::jepa::{self, JepaConfig, JepaDev, JepaDevGrads, JepaPredictor};
 use ffhq_diffusion_rs::llm_model::{
     adamw_step, backward, backward_dev, backward_dev_with, forward, forward_dev, LlmConfig,
     LlmDev, LlmDevGrads, LlmWeights,
@@ -169,11 +170,69 @@ fn jepa_hook_reaches_the_model_gradients() {
     for v in dh.iter_mut() {
         *v *= jcfg.lambda;
     }
-    backward_dev_with(&gpu, &cfg, &dev, &cache, &mut g1, Some(&dh)).unwrap();
+    let dh_buf = Buffer::from_slice(&gpu, &dh).unwrap();
+    backward_dev_with(&gpu, &cfg, &dev, &cache, &mut g1, Some(&dh_buf)).unwrap();
     let a = g0.download().unwrap();
     let b = g1.download().unwrap();
     let diff = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0f32, f32::max);
     println!("jepa hook: worst grad difference {diff:.3e}");
     assert!(diff > 0.0, "the JEPA gradient did not reach the model");
     assert!(b.iter().all(|v| v.is_finite()));
+}
+
+/// The device JEPA term must match the host one: same loss, same dh, same predictor grads.
+#[test]
+fn jepa_device_matches_host() {
+    let Ok(gpu) = Gpu::new() else {
+        println!("SKIP llm_model: no CUDA driver here");
+        return;
+    };
+    let cfg = tiny_cfg();
+    let w = LlmWeights::init(&cfg, 7);
+    let tokens: Vec<u32> = (0..cfg.seq).map(|i| ((i * 7) % cfg.vocab) as u32).collect();
+    let targets: Vec<u32> = (0..cfg.seq).map(|i| ((i * 7 + 1) % cfg.vocab) as u32).collect();
+
+    let dev = LlmDev::upload(&gpu, &cfg, &w).unwrap();
+    let (_l, cache) = forward_dev(&gpu, &cfg, &dev, &tokens, &targets).unwrap();
+    let h = cache.hf.to_vec().unwrap(); // host copy for the reference path
+
+    let pred = JepaPredictor::init(cfg.d_model, 32, 5);
+    let jcfg = JepaConfig {
+        horizon: 4,
+        lambda: 0.1,
+        hidden: 32,
+    };
+
+    // host reference (lambda applied by the caller there)
+    let jl = jepa::jepa_term(&pred, &h, cfg.seq, cfg.d_model, &jcfg).unwrap();
+    let mut dh_ref = jl.dh.clone();
+    let mut dp_ref = jl.dparams.clone();
+    for v in dh_ref.iter_mut() {
+        *v *= jcfg.lambda;
+    }
+    for v in dp_ref.iter_mut() {
+        *v *= jcfg.lambda;
+    }
+
+    // device path (lambda applied inside)
+    let jd = JepaDev::upload(&gpu, &pred).unwrap();
+    let mut jg = JepaDevGrads::zeros(&gpu, cfg.d_model, 32).unwrap();
+    let (loss_dev, dh_buf) =
+        jepa::jepa_term_dev(&gpu, &jd, &cache.hf, cfg.seq, cfg.d_model, &jcfg, &mut jg).unwrap();
+    let dh_dev = dh_buf.to_vec().unwrap();
+    let dp_dev = jg.download().unwrap();
+
+    println!("jepa loss: host {:.5}  device {:.5}", jl.loss, loss_dev);
+    assert!((jl.loss - loss_dev).abs() < 1e-2, "loss {} vs {}", jl.loss, loss_dev);
+
+    let worst = dh_ref.iter().zip(&dh_dev).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+    let scale = dh_ref.iter().map(|v| v.abs()).fold(0f32, f32::max).max(1e-9);
+    println!("jepa dh: worst abs {worst:.2e} (rel {:.2e})", worst / scale);
+    assert!(worst / scale < 5e-2, "dh diff {worst} rel {}", worst / scale);
+
+    assert_eq!(dp_ref.len(), dp_dev.len(), "dparams length");
+    let worstp = dp_ref.iter().zip(&dp_dev).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+    let scalep = dp_ref.iter().map(|v| v.abs()).fold(0f32, f32::max).max(1e-9);
+    println!("jepa dparams: worst abs {worstp:.2e} (rel {:.2e})", worstp / scalep);
+    assert!(worstp / scalep < 5e-2, "dparams diff {worstp} rel {}", worstp / scalep);
 }

@@ -6,7 +6,7 @@
 
 use ffhq_diffusion_rs::cli;
 use ffhq_diffusion_rs::gpu::Gpu;
-use ffhq_diffusion_rs::jepa::{self, JepaConfig, JepaPredictor};
+use ffhq_diffusion_rs::jepa::{self, JepaConfig, JepaDev, JepaDevGrads, JepaPredictor};
 use ffhq_diffusion_rs::llm_model::{
     adamw_step, backward_dev_with, forward_dev, generate, load_ckpt, save_ckpt, LlmConfig, LlmDev,
     LlmDevGrads, LlmWeights,
@@ -319,6 +319,9 @@ fn run() -> Result<(), String> {
     let mut jm = vec![0f32; jflat.len()];
     let mut jv = vec![0f32; jflat.len()];
     let mut jgrad = vec![0f32; jflat.len()];
+    // device copy of the predictor + its device gradient buffers (re-uploaded each step)
+    let mut jdev: Option<JepaDev> = None;
+    let mut jgrads: Option<JepaDevGrads> = None;
 
     let mut rng = Rng(a.seed.wrapping_add(0x9e3779b97f4a7c15));
     let t0 = Instant::now();
@@ -332,6 +335,10 @@ fn run() -> Result<(), String> {
         // device buffers across the batch and downloaded once
         let dev = LlmDev::upload(&gpu, &cfg, &w)?;
         let mut dgrads = LlmDevGrads::zeros(&gpu, &cfg)?;
+        if let Some(p) = jpred.as_ref() {
+            jdev = Some(JepaDev::upload(&gpu, p)?);
+            jgrads = Some(JepaDevGrads::zeros(&gpu, cfg.d_model, a.jepa_hidden)?);
+        }
         let mut loss_sum = 0f32;
         let mut jloss_sum = 0f32;
         for _ in 0..a.batch {
@@ -340,22 +347,17 @@ fn run() -> Result<(), String> {
             let (loss, cache) = forward_dev(&gpu, &cfg, &dev, &tokens, &targets)?;
             // JEPA side loss: h = the post-final-RMSNorm hidden state (cache.hf); the
             // gradient wrt h goes back through d_hf inside backward_dev_with
-            let dh_extra = if let Some(p) = jpred.as_ref() {
-                let h = cache.hf.to_vec()?;
-                let jl = jepa::jepa_term(p, &h, a.seq, cfg.d_model, &jcfg)?;
-                jloss_sum += jl.loss;
-                for (acc, g) in jgrad.iter_mut().zip(&jl.dparams) {
-                    *acc += g;
-                }
-                let mut dh = jl.dh;
-                for v in dh.iter_mut() {
-                    *v *= jcfg.lambda;
-                }
+            // the JEPA term runs on the device: h = cache.hf never leaves the GPU and the
+            // gradient comes back as a device buffer
+            let dh_extra = if let (Some(jd), Some(jg)) = (jdev.as_ref(), jgrads.as_mut()) {
+                let (jl, dh) =
+                    jepa::jepa_term_dev(&gpu, jd, &cache.hf, a.seq, cfg.d_model, &jcfg, jg)?;
+                jloss_sum += jl;
                 Some(dh)
             } else {
                 None
             };
-            backward_dev_with(&gpu, &cfg, &dev, &cache, &mut dgrads, dh_extra.as_deref())?;
+            backward_dev_with(&gpu, &cfg, &dev, &cache, &mut dgrads, dh_extra.as_ref())?;
             loss_sum += loss;
         }
         let g = dgrads.download()?;
@@ -381,8 +383,19 @@ fn run() -> Result<(), String> {
         );
         w = LlmWeights::from_flat(&cfg, &flat);
 
-        if let Some(p) = jpred.as_mut() {
-            let js = jcfg.lambda / a.batch as f32;
+        if let (Some(p), Some(jg)) = (jpred.as_mut(), jgrads.as_ref()) {
+            // lambda is already in dpred (jepa_term_dev scales by lambda / n), so only the
+            // batch mean is left; the grads were accumulated in device buffers
+            let gd = jg.download()?;
+            if gd.len() != jgrad.len() {
+                return Err(format!(
+                    "jepa gradient length {} != predictor params {}",
+                    gd.len(),
+                    jgrad.len()
+                ));
+            }
+            jgrad.copy_from_slice(&gd);
+            let js = 1.0 / a.batch as f32;
             for g in jgrad.iter_mut() {
                 *g *= js;
             }

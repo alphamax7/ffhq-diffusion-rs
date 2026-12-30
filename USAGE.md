@@ -584,8 +584,11 @@ state) to a guess of the hidden state at `t + horizon`, scored with
 loss = CE(next byte) + lambda * mean_t (1 - cos(P(h_t), sg(h_{t + horizon})))
 ```
 
-- the gradient wrt `h` is added to `d_hf` inside `backward_dev_with` (one extra upload of
-  `[t, d]` per sequence)
+- the term runs **on the device** (`jepa::jepa_term_dev`): `h` is `cache.hf` (a device
+  buffer — never downloaded), the predictor forward is two `gemm_tc` calls plus `silu_fwd`
+  and `bias_add_nhwc`, the loss is the `ptx/cosine_rows.ptx` kernel, and the gradient comes
+  back as a `[t, d]` device buffer that is added to `d_hf` inside `backward_dev_with`.
+  Only the loss (one float) and the predictor gradients (once per step) are downloaded
 - the predictor has its own flat parameters, AdamW state and file `<out>/jepa.bin`
   (`JEPA1` + d + hidden + f32), saved with the checkpoint and resumed with `--resume`
 - the log line gains `  j 0.8123` (mean JEPA loss) when the term is on
@@ -689,7 +692,7 @@ itself when stderr is not a terminal or `NO_PROGRESS` is set in the environment.
 | `ptx/` | one `.ptx` file per kernel (93 files, 97 entries), loaded with `include_str!` from `src/kernels.rs` / `src/llm.rs` |
 | `src/progress.rs` | zero-dependency tqdm-style progress bar (`Progress`, `fmt_secs`, `fmt_bytes`) |
 | `src/cli.rs` | shared argument scanner for the four binaries (`Scanner`, `usize_arg`/`u64_arg`/`f32_arg`) |
-| `src/jepa/` | experimental JEPA side loss for the LLM: `predictor.rs` (two-layer MLP `h_t -> h_{t+horizon}`), `loss.rs` (cosine loss + gradient, `baseline_cosine`, `collapse_stats`), `mod.rs` (`JepaConfig`, `jepa_term`) |
+| `src/jepa/` | JEPA side loss for the LLM: `predictor.rs` (two-layer MLP `h_t -> h_{t+horizon}`), `loss.rs` (cosine loss + gradient, `baseline_cosine`, `collapse_stats`), `device.rs` (the same on the GPU: `JepaDev`, `JepaDevGrads`, `jepa_term_dev`), `mod.rs` (`JepaConfig`, `jepa_term`) |
 | `src/prof.rs` | optional per-op profile (`FFHQ_PROFILE=1`): conv / norm / attention / layout kernels |
 | `src/llm.rs` | LLM ops: RMSNorm, RoPE, SwiGLU, softmax rows, fused cross-entropy, causal mask, softmax bwd, embedding gather/scatter |
 | `src/llm_model.rs` | tiny decoder-only LLM: config, weights, forward, backward, AdamW |

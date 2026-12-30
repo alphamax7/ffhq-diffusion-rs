@@ -1135,15 +1135,15 @@ pub fn backward_dev(
 }
 
 /// Same as [`backward_dev`], with an extra gradient on the hidden state that feeds the lm
-/// head (`hf`). `dh_extra` is a `[t, d]` host slice, already scaled by lambda — this is
-/// the hook the JEPA side loss uses (`jepa::jepa_term` returns exactly this gradient).
+/// head (`hf`). `dh_extra` is a `[t, d]` device buffer, already scaled by lambda — this is
+/// the hook the JEPA side loss uses (`jepa::jepa_term_dev` returns exactly this buffer).
 pub fn backward_dev_with(
     gpu: &Gpu,
     cfg: &LlmConfig,
     w: &LlmDev,
     c: &DevCache,
     g: &mut LlmDevGrads,
-    dh_extra: Option<&[f32]>,
+    dh_extra: Option<&Buffer>,
 ) -> Result<(), String> {
     let t = c.tokens.len();
     let d = cfg.d_model;
@@ -1156,14 +1156,13 @@ pub fn backward_dev_with(
     let d_hf = gpu.alloc(t * d)?;
     k::gemm_tc_raw(gpu, c.dlogits.ptr(), w.embed.ptr(), d_hf.ptr(), t, d, cfg.vocab)?;
     if let Some(extra) = dh_extra {
-        if extra.len() != t * d {
+        if extra.len != t * d {
             return Err(format!(
                 "backward_dev_with: dh_extra has {} values, expected {t}x{d}",
-                extra.len()
+                extra.len
             ));
         }
-        let be = Buffer::from_slice(gpu, extra)?;
-        k::add_f32_raw(gpu, d_hf.ptr(), be.ptr(), d_hf.ptr(), t * d)?;
+        k::add_f32_raw(gpu, d_hf.ptr(), extra.ptr(), d_hf.ptr(), t * d)?;
     }
     let dl_t = gpu.alloc(cfg.vocab * t)?;
     k::transpose_raw(gpu, c.dlogits.ptr(), dl_t.ptr(), t, cfg.vocab)?;

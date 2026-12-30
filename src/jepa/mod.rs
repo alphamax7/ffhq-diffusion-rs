@@ -18,6 +18,8 @@
 //! Layout:
 //! - [`predictor`]: the two-layer MLP `h_t -> h_{t+horizon}`, with forward, backward and
 //!   a flat parameter view (so it can share the AdamW step and the checkpoint)
+//! - [`device`]: the same predictor on the GPU ([`jepa_term_dev`], [`JepaDev`],
+//!   [`JepaDevGrads`]) — this is what `llmtrain` uses, so `h` never leaves the device
 //! - [`loss`]: the cosine loss, its gradient, and the two diagnostics that decide whether
 //!   the term is doing anything at all
 //!
@@ -34,9 +36,11 @@
 //! and a cosine metric; LR-JEPA (arXiv 2612.35332) predicts the embedding of the next
 //! sentence and prevents collapse with a variance regulariser (SIGReg).
 
+pub mod device;
 pub mod loss;
 pub mod predictor;
 
+pub use device::{jepa_term_dev, JepaDev, JepaDevGrads};
 pub use loss::{baseline_cosine, collapse_stats, cosine_loss, cosine_loss_grad};
 pub use predictor::JepaPredictor;
 
