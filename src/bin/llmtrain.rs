@@ -438,13 +438,27 @@ fn run() -> Result<(), String> {
             // the weights changed this step: upload once, then run the fixed windows
             let vdev = LlmDev::upload(&gpu, &cfg, &w)?;
             let mut vsum = 0f32;
-            for (vt, vtar) in &val_windows {
-                let (l, _c) = forward_dev(&gpu, &cfg, &vdev, vt, vtar)?;
+            let mut h_diag: Option<Vec<f32>> = None;
+            for (i, (vt, vtar)) in val_windows.iter().enumerate() {
+                let (l, c) = forward_dev(&gpu, &cfg, &vdev, vt, vtar)?;
                 vsum += l;
+                // JEPA diagnostics on the first val window: the no-predictor baseline
+                // cosine and the per-dim std of h (collapse check)
+                if i == 0 && jpred.is_some() {
+                    h_diag = Some(c.hf.to_vec()?);
+                }
             }
             let vloss = vsum / val_windows.len() as f32;
+            let diag = match h_diag {
+                Some(h) => {
+                    let bc = jepa::baseline_cosine(&h, a.seq, cfg.d_model, jcfg.horizon);
+                    let (m, mn) = jepa::collapse_stats(&h, a.seq, cfg.d_model);
+                    format!("  base cos {bc:.3}  std {m:.3}/{mn:.3}")
+                }
+                None => String::new(),
+            };
             bar.println(&format!(
-                "        val loss {:.4}  (ppl {:.1})  over {} fixed windows",
+                "        val loss {:.4}  (ppl {:.1})  over {} fixed windows{diag}",
                 vloss,
                 vloss.exp(),
                 val_windows.len()
