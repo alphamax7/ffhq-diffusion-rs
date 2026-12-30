@@ -1,0 +1,34 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+// y[i] = v for i in 0..n. Used to zero the gradient buffers on the device.
+.visible .entry fill_f32(
+    .param .u64 y,
+    .param .u32 n,
+    .param .f32 v
+)
+.maxntid 256
+{
+    .reg .pred %p<2>;
+    .reg .b32 %r<8>;
+    .reg .b64 %rd<4>;
+    .reg .f32 %f<2>;
+
+    ld.param.u64 %rd1, [y];
+    ld.param.u32 %r1, [n];
+    ld.param.f32 %f1, [v];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.u32 %r5, %r2, %r3, %r4;
+    setp.ge.u32 %p1, %r5, %r1;
+    @%p1 bra fl_end;
+    mul.wide.u32 %rd2, %r5, 4;
+    add.u64 %rd3, %rd1, %rd2;
+    st.global.f32 [%rd3], %f1;
+fl_end:
+    ret;
+}

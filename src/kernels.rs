@@ -5622,3 +5622,46 @@ pub fn silu_bwd_raw(
     ];
     launch_1d(&func, n, &mut params)
 }
+
+// ---------------------------------------------------------------------------------------
+// Device optimiser helpers (LLM trainer: zero the gradients, global norm)
+// ---------------------------------------------------------------------------------------
+
+pub const FILL_F32_PTX: &str = include_str!("../ptx/fill_f32.ptx");
+pub const SUMSQ_F32_PTX: &str = include_str!("../ptx/sumsq_f32.ptx");
+
+/// y[i] = v over `n` floats.
+pub fn fill_f32_raw(gpu: &Gpu, y: CUdeviceptr, n: usize, v: f32) -> Result<(), String> {
+    if n == 0 {
+        return Ok(());
+    }
+    let module = gpu.module(FILL_F32_PTX)?;
+    let func = module.function("fill_f32")?;
+    let mut py = y;
+    let mut pn: u32 = n as u32;
+    let mut pv: f32 = v;
+    let mut params: [*mut c_void; 3] = [
+        &mut py as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+        &mut pv as *mut f32 as *mut c_void,
+    ];
+    launch_1d(&func, n, &mut params)
+}
+
+/// `out[0] += sum_i x[i]^2` (atomic add — zero `out` first).
+pub fn sumsq_f32_raw(gpu: &Gpu, x: CUdeviceptr, out: CUdeviceptr, n: usize) -> Result<(), String> {
+    if n == 0 {
+        return Ok(());
+    }
+    let module = gpu.module(SUMSQ_F32_PTX)?;
+    let func = module.function("sumsq_f32")?;
+    let mut px = x;
+    let mut po = out;
+    let mut pn: u32 = n as u32;
+    let mut params: [*mut c_void; 3] = [
+        &mut px as *mut CUdeviceptr as *mut c_void,
+        &mut po as *mut CUdeviceptr as *mut c_void,
+        &mut pn as *mut u32 as *mut c_void,
+    ];
+    func.launch((((n + 255) / 256) as u32, 1, 1), (256, 1, 1), 0, &mut params)
+}

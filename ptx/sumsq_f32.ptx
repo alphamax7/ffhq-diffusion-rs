@@ -1,0 +1,70 @@
+
+.version 8.0
+.target sm_86
+.address_size 64
+
+// out[0] += sum_i x[i]^2  (atomic add: zero `out` first).
+// One block of 256 threads per 256 elements, shared tree reduction, one atomic per block.
+.visible .entry sumsq_f32(
+    .param .u64 x,
+    .param .u64 out,
+    .param .u32 n
+)
+.maxntid 256
+{
+    .shared .align 4 .f32 red[256];
+    .reg .pred %p<3>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<10>;
+    .reg .f32 %f<6>;
+
+    ld.param.u64 %rd1, [x];
+    ld.param.u64 %rd2, [out];
+    ld.param.u32 %r1, [n];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r4, %tid.x;
+    mad.lo.u32 %r5, %r2, %r3, %r4;
+    setp.ge.u32 %p1, %r5, %r1;
+    mov.f32 %f1, 0f00000000;
+    @%p1 bra sq_store;
+    mul.wide.u32 %rd3, %r5, 4;
+    add.u64 %rd4, %rd1, %rd3;
+    ld.global.f32 %f2, [%rd4];
+    mul.f32 %f1, %f2, %f2;
+sq_store:
+    mov.u64 %rd5, red;
+    shl.b32 %r6, %r4, 2;
+    cvt.u64.u32 %rd6, %r6;
+    add.u64 %rd7, %rd5, %rd6;
+    st.shared.f32 [%rd7], %f1;
+    bar.sync 0;
+
+    mov.u32 %r7, 128;
+sq_tree:
+    setp.eq.u32 %p2, %r7, 0;
+    @%p2 bra sq_tree_done;
+    setp.ge.u32 %p2, %r4, %r7;
+    @%p2 bra sq_tree_next;
+    add.u32 %r8, %r4, %r7;
+    shl.b32 %r9, %r8, 2;
+    cvt.u64.u32 %rd6, %r9;
+    add.u64 %rd8, %rd5, %rd6;
+    ld.shared.f32 %f3, [%rd8];
+    ld.shared.f32 %f4, [%rd7];
+    add.f32 %f4, %f4, %f3;
+    st.shared.f32 [%rd7], %f4;
+sq_tree_next:
+    bar.sync 0;
+    shr.u32 %r7, %r7, 1;
+    bra sq_tree;
+sq_tree_done:
+    bar.sync 0;
+    setp.ne.u32 %p2, %r4, 0;
+    @%p2 bra sq_end;
+    ld.shared.f32 %f5, [%rd5];
+    atom.global.add.f32 %f1, [%rd2], %f5;
+sq_end:
+    ret;
+}

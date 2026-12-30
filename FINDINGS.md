@@ -287,6 +287,26 @@ version (`jepa_term`) stays for the parity test `jepa_device_matches_host`.
 - Three unit tests check the cosine gradient, the predictor backward and `jepa_term`
   against finite differences (CPU only, run with `cargo test --lib`).
 
+## 6d. LLM trainer: device-resident state (speedup phase 1+2)
+
+`llmtrain` now keeps weights (`LlmDev`), gradients and the AdamW moments (`m`, `v` as
+`LlmDevGrads`) on the device for the whole run. Per step it no longer moves 405 MB over
+PCIe (weights up, gradients zeroed from a host vector, gradients down), no longer runs the
+33.7M-param AdamW on one CPU thread, and reads only two floats back: the global gradient
+norm and the loss.
+
+- `ptx/fill_f32.ptx` + `fill_f32_raw`: zero the gradient buffers on the device
+- `ptx/sumsq_f32.ptx` + `sumsq_f32_raw`: `out[0] += sum x^2` (atomic add per block) for
+  the global-norm clip; the scale by `1/batch` and `1/norm` folds into one
+  `scale_f32_raw` pass
+- `kernels::adamw_step_raw` per tensor (bias correction from `step + 1`), then
+  `LlmDev::refresh_embed_t` (the lm head reads the embedding, so its transpose must follow
+  the update)
+- `forward_dev_acc` adds the per-sequence loss into a one-float device accumulator
+  (`colsum_rows` + `add_f32`), so the batch loop has no device-to-host sync at all
+- the host `flat` / `LlmWeights` are refreshed only when a checkpoint or a sample is
+  written (`refresh_host`)
+
 ## 7. Trainer and data facts
 
 - LLM validation uses 16 **fixed** windows spread over the held-out tail and averages

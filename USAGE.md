@@ -483,6 +483,9 @@ cargo test --release -- --nocapture        # 11 milestones + llm + llm_model + p
   (`bench_dw_split`): 1.53x for the 3x3, 2.99x for the 1x1. The bias gradient is fused
   into the split dW kernel, so the separate `conv3_nhwc_db_raw` launch is gone when the
   split path is used (the `db` buffers are zero-initialised).
+- `llmtrain` keeps weights, gradients and the AdamW moments on the device: per step only
+  two floats come back (the global gradient norm and the loss); the host `flat` copy is
+  refreshed only for a checkpoint or a sample.
 - `FFHQ_PROFILE=1` times 58 call sites (`src/prof.rs`) and prints a sorted table at the
   end of a training run. Every timed op is followed by a sync (~0.44 ms), so the profiled
   step time is ~220 ms longer than the real one: compare shares, not totals.
@@ -698,7 +701,7 @@ itself when stderr is not a terminal or `NO_PROGRESS` is set in the environment.
 | `src/diffusion.rs` | cosine schedule, `q_sample` |
 | `src/data.rs` | FFHQ64 binary dataset reader |
 | `src/ckpt.rs` | checkpoint format |
-| `ptx/` | one `.ptx` file per kernel (93 files, 97 entries), loaded with `include_str!` from `src/kernels.rs` / `src/llm.rs` |
+| `ptx/` | one `.ptx` file per kernel (97 files, 101 entries), loaded with `include_str!` from `src/kernels.rs` / `src/llm.rs` |
 | `src/progress.rs` | zero-dependency tqdm-style progress bar (`Progress`, `fmt_secs`, `fmt_bytes`) |
 | `src/cli.rs` | shared argument scanner for the four binaries (`Scanner`, `usize_arg`/`u64_arg`/`f32_arg`) |
 | `src/jepa/` | JEPA side loss for the LLM: `predictor.rs` (two-layer MLP `h_t -> h_{t+horizon}`), `loss.rs` (cosine loss + gradient, `baseline_cosine`, `collapse_stats`), `device.rs` (the same on the GPU: `JepaDev`, `JepaDevGrads`, `jepa_term_dev`), `mod.rs` (`JepaConfig`, `jepa_term`) |

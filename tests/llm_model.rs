@@ -4,6 +4,7 @@
 
 use ffhq_diffusion_rs::gpu::Gpu;
 use ffhq_diffusion_rs::gpu::Buffer;
+use ffhq_diffusion_rs::kernels;
 use ffhq_diffusion_rs::jepa::{self, JepaConfig, JepaDev, JepaDevGrads, JepaPredictor};
 use ffhq_diffusion_rs::llm_model::{
     adamw_step, backward, backward_dev, backward_dev_with, forward, forward_dev, LlmConfig,
@@ -272,4 +273,68 @@ fn device_backward_is_stable_across_repeated_calls() {
         "gradients changed on a repeat call: {worst} (rel {})",
         worst / scale
     );
+}
+
+/// Phase 1 of the speedup plan: the device optimiser must match the host one, including
+/// weight decay and the bias correction over several steps.
+#[test]
+fn device_adamw_matches_host() {
+    let Ok(gpu) = Gpu::new() else {
+        println!("SKIP llm_model: no CUDA driver here");
+        return;
+    };
+    let n = 1000usize;
+    let p0: Vec<f32> = (0..n).map(|i| ((i * 37) % 101) as f32 * 0.01 - 0.5).collect();
+    let g: Vec<f32> = (0..n).map(|i| ((i * 53) % 97) as f32 * 0.01 - 0.4).collect();
+
+    let (mut ph, mut mh, mut vh) = (p0.clone(), vec![0f32; n], vec![0f32; n]);
+    for step in 1..=3 {
+        adamw_step(&mut ph, &g, &mut mh, &mut vh, step, 1e-3, 0.9, 0.999, 1e-8, 0.01);
+    }
+
+    let bp = Buffer::from_slice(&gpu, &p0).unwrap();
+    let bg = Buffer::from_slice(&gpu, &g).unwrap();
+    let bm = Buffer::zeros(&gpu, n).unwrap();
+    let bv = Buffer::zeros(&gpu, n).unwrap();
+    for step in 1..=3 {
+        kernels::adamw_step_raw(
+            &gpu, bp.ptr(), bg.ptr(), bm.ptr(), bv.ptr(), n, 1e-3, 0.9, 0.999, 1e-8, 0.01, step,
+        )
+        .unwrap();
+    }
+    let pd = bp.to_vec().unwrap();
+    let md = bm.to_vec().unwrap();
+    let vd = bv.to_vec().unwrap();
+    let d = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0f32, f32::max);
+    println!(
+        "adamw device vs host: p {:.2e}  m {:.2e}  v {:.2e}",
+        d(&ph, &pd),
+        d(&mh, &md),
+        d(&vh, &vd)
+    );
+    assert!(d(&ph, &pd) < 1e-6 && d(&mh, &md) < 1e-6 && d(&vh, &vd) < 1e-6);
+}
+
+/// fill_f32 zeroes a buffer, sumsq_f32 adds the sum of squares into one float.
+#[test]
+fn fill_and_sumsq_kernels() {
+    let Ok(gpu) = Gpu::new() else {
+        println!("SKIP llm_model: no CUDA driver here");
+        return;
+    };
+    let n = 1000usize;
+    let x: Vec<f32> = (0..n).map(|i| (i as f32) * 0.01 - 5.0).collect();
+    let expect: f32 = x.iter().map(|v| v * v).sum();
+    let bx = Buffer::from_slice(&gpu, &x).unwrap();
+    let acc = Buffer::zeros(&gpu, 1).unwrap();
+    kernels::sumsq_f32_raw(&gpu, bx.ptr(), acc.ptr(), n).unwrap();
+    kernels::sumsq_f32_raw(&gpu, bx.ptr(), acc.ptr(), n).unwrap(); // accumulates
+    let got = acc.to_vec().unwrap()[0];
+    println!("sumsq: got {got:.4} expected {:.4}", 2.0 * expect);
+    assert!((got - 2.0 * expect).abs() < 1e-2 * expect);
+
+    let bf = Buffer::from_slice(&gpu, &vec![7.0f32; n]).unwrap();
+    kernels::fill_f32_raw(&gpu, bf.ptr(), n, 0.0).unwrap();
+    let z = bf.to_vec().unwrap();
+    assert!(z.iter().all(|v| *v == 0.0), "fill did not zero");
 }

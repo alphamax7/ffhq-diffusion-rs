@@ -847,6 +847,40 @@ impl LlmDev {
     }
 }
 
+impl LlmDev {
+    /// Every weight buffer in `to_flat` order (without the derived `embed_t`).
+    pub fn each(&self) -> Vec<&Buffer> {
+        let mut v = vec![&self.embed];
+        for l in &self.layers {
+            v.push(&l.attn_norm);
+            v.push(&l.wq);
+            v.push(&l.wk);
+            v.push(&l.wv);
+            v.push(&l.wo);
+            v.push(&l.mlp_norm);
+            v.push(&l.wgate);
+            v.push(&l.wup);
+            v.push(&l.wdown);
+        }
+        v.push(&self.norm_f);
+        v
+    }
+
+    /// Download the weights in `to_flat` order (checkpoint / sampling only).
+    pub fn download(&self) -> Result<Vec<f32>, String> {
+        let mut out = Vec::new();
+        for b in self.each() {
+            out.extend_from_slice(&b.to_vec()?);
+        }
+        Ok(out)
+    }
+
+    /// Recompute the derived `embed_t` (lm head) after an in-place weight update.
+    pub fn refresh_embed_t(&self, gpu: &Gpu, cfg: &LlmConfig) -> Result<(), String> {
+        k::transpose_raw(gpu, self.embed.ptr(), self.embed_t.ptr(), cfg.vocab, cfg.d_model)
+    }
+}
+
 /// Gradient buffers on the device, in the same order as [`LlmWeights::to_flat`].
 pub struct LlmDevGrads {
     pub embed: Buffer,
@@ -891,22 +925,30 @@ impl LlmDevGrads {
         })
     }
 
+    /// Every gradient buffer in `to_flat` order.
+    pub fn each(&self) -> Vec<&Buffer> {
+        let mut v = vec![&self.embed];
+        for l in &self.layers {
+            v.push(&l.attn_norm);
+            v.push(&l.wq);
+            v.push(&l.wk);
+            v.push(&l.wv);
+            v.push(&l.wo);
+            v.push(&l.mlp_norm);
+            v.push(&l.wgate);
+            v.push(&l.wup);
+            v.push(&l.wdown);
+        }
+        v.push(&self.norm_f);
+        v
+    }
+
     /// One download of the whole gradient vector, in `to_flat` order.
     pub fn download(&self) -> Result<Vec<f32>, String> {
         let mut out = Vec::new();
-        out.extend_from_slice(&self.embed.to_vec()?);
-        for l in &self.layers {
-            out.extend_from_slice(&l.attn_norm.to_vec()?);
-            out.extend_from_slice(&l.wq.to_vec()?);
-            out.extend_from_slice(&l.wk.to_vec()?);
-            out.extend_from_slice(&l.wv.to_vec()?);
-            out.extend_from_slice(&l.wo.to_vec()?);
-            out.extend_from_slice(&l.mlp_norm.to_vec()?);
-            out.extend_from_slice(&l.wgate.to_vec()?);
-            out.extend_from_slice(&l.wup.to_vec()?);
-            out.extend_from_slice(&l.wdown.to_vec()?);
+        for b in self.each() {
+            out.extend_from_slice(&b.to_vec()?);
         }
-        out.extend_from_slice(&self.norm_f.to_vec()?);
         Ok(out)
     }
 }
@@ -1136,6 +1178,157 @@ pub fn forward_dev(
             dlogits,
         },
     ))
+}
+
+/// Like [`forward_dev`], but the loss is **added** into `loss_acc` (one float on the
+/// device, the caller zeroes it) instead of being downloaded: no device-to-host sync per
+/// sequence. Read `loss_acc` once per logging interval.
+pub fn forward_dev_acc(
+    gpu: &Gpu,
+    cfg: &LlmConfig,
+    w: &LlmDev,
+    tokens: &[u32],
+    targets: &[u32],
+    loss_acc: &Buffer,
+) -> Result<DevCache, String> {
+    let t = tokens.len();
+    let d = cfg.d_model;
+    let h = cfg.n_heads;
+    let hd = cfg.head_dim();
+    let f = cfg.d_ff;
+    let scale = 1.0 / (hd as f32).sqrt();
+    if targets.len() != t || t == 0 {
+        return Err("forward_dev_acc: bad token/target length".to_string());
+    }
+    if loss_acc.len != 1 {
+        return Err("forward_dev_acc: loss_acc must hold one float".to_string());
+    }
+
+    let tok = Buffer::from_slice(gpu, &bits_of(tokens))?;
+    let tgt = Buffer::from_slice(gpu, &bits_of(targets))?;
+    let mut positions = Vec::with_capacity(t * h);
+    for ti in 0..t {
+        for _ in 0..h {
+            positions.push(ti);
+        }
+    }
+    let (cos_h, sin_h) = llm::rope_tables(&positions, hd, 10000.0);
+    let cos = Buffer::from_slice(gpu, &cos_h)?;
+    let sin = Buffer::from_slice(gpu, &sin_h)?;
+
+    let mut x = gpu.alloc(t * d)?;
+    llm::embed_gather_raw(gpu, w.embed.ptr(), tok.ptr(), x.ptr(), t, d)?;
+
+    let mut layers = Vec::with_capacity(cfg.n_layers);
+    for li in 0..cfg.n_layers {
+        let lw = &w.layers[li];
+        let x_in = dup_dev(gpu, &x)?;
+        let h1 = gpu.alloc(t * d)?;
+        let rstd1 = gpu.alloc(t)?;
+        llm::rmsnorm_fwd_raw(gpu, x_in.ptr(), lw.attn_norm.ptr(), h1.ptr(), rstd1.ptr(), t, d, 1e-5)?;
+        let q = gpu.alloc(t * d)?;
+        lin_dev(gpu, &h1, &lw.wq, &q, t, d, d)?;
+        let kk = gpu.alloc(t * d)?;
+        lin_dev(gpu, &h1, &lw.wk, &kk, t, d, d)?;
+        let v = gpu.alloc(t * d)?;
+        lin_dev(gpu, &h1, &lw.wv, &v, t, d, d)?;
+        let qr = gpu.alloc(t * d)?;
+        llm::rope_fwd_raw(gpu, q.ptr(), cos.ptr(), sin.ptr(), qr.ptr(), t * h, hd)?;
+        let kr = gpu.alloc(t * d)?;
+        llm::rope_fwd_raw(gpu, kk.ptr(), cos.ptr(), sin.ptr(), kr.ptr(), t * h, hd)?;
+
+        let qt = gpu.alloc(t * d)?;
+        k::nhwc_to_bhnd_raw(gpu, qr.ptr(), qt.ptr(), t * d, d, t, h, hd)?;
+        let kt = gpu.alloc(t * d)?;
+        k::nhwc_to_bhnd_raw(gpu, kr.ptr(), kt.ptr(), t * d, d, t, h, hd)?;
+        let vt = gpu.alloc(t * d)?;
+        k::nhwc_to_bhnd_raw(gpu, v.ptr(), vt.ptr(), t * d, d, t, h, hd)?;
+
+        let mut p_all = Vec::with_capacity(h);
+        let attn_t = gpu.alloc(t * d)?;
+        for hh in 0..h {
+            let off = (hh * t * hd) as CUdeviceptr * 4;
+            let kth = gpu.alloc(hd * t)?;
+            k::transpose_raw(gpu, kt.ptr() + off, kth.ptr(), t, hd)?;
+            let sc = gpu.alloc(t * t)?;
+            k::gemm_tc_raw(gpu, qt.ptr() + off, kth.ptr(), sc.ptr(), t, t, hd)?;
+            k::scale_f32_raw(gpu, sc.ptr(), sc.ptr(), t * t, scale)?;
+            llm::causal_mask_raw(gpu, sc.ptr(), t, t)?;
+            let p = gpu.alloc(t * t)?;
+            llm::softmax_rows_raw(gpu, sc.ptr(), p.ptr(), t, t)?;
+            let oh = gpu.alloc(t * hd)?;
+            k::gemm_tc_raw(gpu, p.ptr(), vt.ptr() + off, oh.ptr(), t, hd, t)?;
+            oh.copy_slice_to(0, &attn_t, hh * t * hd, t * hd)?;
+            p_all.push(p);
+        }
+        let attn = gpu.alloc(t * d)?;
+        k::bhnd_to_nhwc_raw(gpu, attn_t.ptr(), attn.ptr(), t * d, d, t, h, hd)?;
+        let proj = gpu.alloc(t * d)?;
+        lin_dev(gpu, &attn, &lw.wo, &proj, t, d, d)?;
+        let x_mid = gpu.alloc(t * d)?;
+        k::add_f32_raw(gpu, x_in.ptr(), proj.ptr(), x_mid.ptr(), t * d)?;
+
+        let h2 = gpu.alloc(t * d)?;
+        let rstd2 = gpu.alloc(t)?;
+        llm::rmsnorm_fwd_raw(gpu, x_mid.ptr(), lw.mlp_norm.ptr(), h2.ptr(), rstd2.ptr(), t, d, 1e-5)?;
+        let gate = gpu.alloc(t * f)?;
+        lin_dev(gpu, &h2, &lw.wgate, &gate, t, d, f)?;
+        let up = gpu.alloc(t * f)?;
+        lin_dev(gpu, &h2, &lw.wup, &up, t, d, f)?;
+        let m = gpu.alloc(t * f)?;
+        llm::swiglu_fwd_raw(gpu, gate.ptr(), up.ptr(), m.ptr(), t * f)?;
+        let down = gpu.alloc(t * d)?;
+        lin_dev(gpu, &m, &lw.wdown, &down, t, f, d)?;
+        let x_new = gpu.alloc(t * d)?;
+        k::add_f32_raw(gpu, x_mid.ptr(), down.ptr(), x_new.ptr(), t * d)?;
+        x = x_new;
+
+        layers.push(DevLayerCache {
+            x_in,
+            h1,
+            rstd1,
+            qr,
+            kr,
+            v,
+            qt,
+            kt,
+            vt,
+            p: p_all,
+            attn,
+            x_mid,
+            h2,
+            rstd2,
+            gate,
+            up,
+            m,
+        });
+    }
+
+    let hf = gpu.alloc(t * d)?;
+    let rstd_f = gpu.alloc(t)?;
+    llm::rmsnorm_fwd_raw(gpu, x.ptr(), w.norm_f.ptr(), hf.ptr(), rstd_f.ptr(), t, d, 1e-5)?;
+    let logits = gpu.alloc(t * cfg.vocab)?;
+    k::gemm_tc_raw(gpu, hf.ptr(), w.embed_t.ptr(), logits.ptr(), t, cfg.vocab, d)?;
+    let loss_buf = gpu.alloc(t)?;
+    let dlogits = gpu.alloc(t * cfg.vocab)?;
+    llm::cross_entropy_raw(gpu, logits.ptr(), tgt.ptr(), loss_buf.ptr(), dlogits.ptr(), t, cfg.vocab)?;
+    // loss (already a mean over rows) -> loss_acc, no download
+    let row_sum = gpu.alloc(1)?;
+    k::colsum_rows_raw(gpu, loss_buf.ptr(), row_sum.ptr(), t, 1)?;
+    k::add_f32_raw(gpu, loss_acc.ptr(), row_sum.ptr(), loss_acc.ptr(), 1)?;
+
+    Ok(DevCache {
+        tokens: tokens.to_vec(),
+        tok,
+        cos,
+        sin,
+        layers,
+        x_final: x,
+        hf,
+        rstd_f,
+        logits,
+        dlogits,
+    })
 }
 
 /// Backward over one sequence on the device; `g` accumulates (call `zeros` once per step).

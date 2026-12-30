@@ -7,9 +7,11 @@
 use ffhq_diffusion_rs::cli;
 use ffhq_diffusion_rs::gpu::Gpu;
 use ffhq_diffusion_rs::jepa::{self, JepaConfig, JepaDev, JepaDevGrads, JepaPredictor};
+use ffhq_diffusion_rs::gpu::Buffer;
+use ffhq_diffusion_rs::kernels;
 use ffhq_diffusion_rs::llm_model::{
-    adamw_step, backward_dev_with, forward_dev, generate, load_ckpt, save_ckpt, LlmConfig, LlmDev,
-    LlmDevGrads, LlmWeights,
+    adamw_step, backward_dev_with, forward_dev, forward_dev_acc, generate, load_ckpt, save_ckpt,
+    LlmConfig, LlmDev, LlmDevGrads, LlmWeights,
 };
 use ffhq_diffusion_rs::print_version;
 use ffhq_diffusion_rs::progress::Progress;
@@ -225,8 +227,6 @@ fn run() -> Result<(), String> {
 
     let mut w = LlmWeights::init(&cfg, a.seed);
     let mut flat = w.to_flat(&cfg);
-    let mut m = vec![0f32; flat.len()];
-    let mut v = vec![0f32; flat.len()];
     let mut start_step = 0usize;
     let ckpt = format!("{}/last.bin", a.out);
     if a.resume {
@@ -323,30 +323,39 @@ fn run() -> Result<(), String> {
     let mut jdev: Option<JepaDev> = None;
     let mut jgrads: Option<JepaDevGrads> = None;
 
+    // Device-resident training state: weights, gradients and the AdamW moments live on
+    // the GPU for the whole run. Per step nothing crosses PCIe except one float (the
+    // gradient norm) and one float (the loss); the host `flat`/`w` are refreshed only
+    // when a checkpoint or a sample needs them.
+    let mut dev = LlmDev::upload(&gpu, &cfg, &w)?;
+    let mut dgrads = LlmDevGrads::zeros(&gpu, &cfg)?;
+    let mut mdev = LlmDevGrads::zeros(&gpu, &cfg)?;
+    let mut vdev = LlmDevGrads::zeros(&gpu, &cfg)?;
+    let mut norm_acc = Buffer::zeros(&gpu, 1)?;
+    let mut loss_acc = Buffer::zeros(&gpu, 1)?;
+
     let mut rng = Rng(a.seed.wrapping_add(0x9e3779b97f4a7c15));
     let t0 = Instant::now();
-    let mut acc = vec![0f32; flat.len()];
     let mut run_loss = 0f32;
     let mut run_n = 0usize;
 
     let mut bar = Progress::new(a.steps.saturating_sub(start_step), "llm").with_unit("steps");
     for step in start_step..a.steps {
-        // device-resident path: weights uploaded once per step, gradients accumulated in
-        // device buffers across the batch and downloaded once
-        let dev = LlmDev::upload(&gpu, &cfg, &w)?;
-        let mut dgrads = LlmDevGrads::zeros(&gpu, &cfg)?;
+        // zero the gradient buffers on the device (a fill kernel, no host vector)
+        for b in dgrads.each() {
+            kernels::fill_f32_raw(&gpu, b.ptr(), b.len, 0.0)?;
+        }
+        kernels::fill_f32_raw(&gpu, loss_acc.ptr(), 1, 0.0)?;
         if let Some(p) = jpred.as_ref() {
             jdev = Some(JepaDev::upload(&gpu, p)?);
             jgrads = Some(JepaDevGrads::zeros(&gpu, cfg.d_model, a.jepa_hidden)?);
         }
-        let mut loss_sum = 0f32;
         let mut jloss_sum = 0f32;
         for _ in 0..a.batch {
             let pos = rng.below(train_len - a.seq - 1);
             let (tokens, targets) = corpus.window(pos, a.seq)?;
-            let (loss, cache) = forward_dev(&gpu, &cfg, &dev, &tokens, &targets)?;
-            // JEPA side loss: h = the post-final-RMSNorm hidden state (cache.hf); the
-            // gradient wrt h goes back through d_hf inside backward_dev_with
+            // the loss goes into a device accumulator: no sync per sequence
+            let cache = forward_dev_acc(&gpu, &cfg, &dev, &tokens, &targets, &loss_acc)?;
             // the JEPA term runs on the device: h = cache.hf never leaves the GPU and the
             // gradient comes back as a device buffer
             let dh_extra = if let (Some(jd), Some(jg)) = (jdev.as_ref(), jgrads.as_mut()) {
@@ -358,30 +367,48 @@ fn run() -> Result<(), String> {
                 None
             };
             backward_dev_with(&gpu, &cfg, &dev, &cache, &mut dgrads, dh_extra.as_ref())?;
-            loss_sum += loss;
         }
-        let g = dgrads.download()?;
-        if g.len() != acc.len() {
-            return Err(format!("gradient length {} != params {}", g.len(), acc.len()));
+        // gradient scale and global-norm clip on the device
+        kernels::fill_f32_raw(&gpu, norm_acc.ptr(), 1, 0.0)?;
+        for b in dgrads.each() {
+            kernels::sumsq_f32_raw(&gpu, b.ptr(), norm_acc.ptr(), b.len)?;
         }
-        acc.copy_from_slice(&g);
         let scale = 1.0 / a.batch as f32;
-        for g in acc.iter_mut() {
-            *g *= scale;
-        }
-        // global gradient-norm clip at 1.0
-        let norm = acc.iter().map(|g| g * g).sum::<f32>().sqrt();
+        let norm = norm_acc.to_vec()?[0].max(0.0).sqrt() * scale; // ||mean gradient||
+        let mut factor = scale;
         if norm > 1.0 {
-            let k = 1.0 / norm;
-            for g in acc.iter_mut() {
-                *g *= k;
+            factor /= norm;
+        }
+        if factor != 1.0 {
+            for b in dgrads.each() {
+                kernels::scale_f32_raw(&gpu, b.ptr(), b.ptr(), b.len, factor)?;
             }
         }
         let lr = lr_at(step);
-        adamw_step(
-            &mut flat, &acc, &mut m, &mut v, step + 1, lr, 0.9, 0.999, 1e-8, a.wd,
-        );
-        w = LlmWeights::from_flat(&cfg, &flat);
+        {
+            let wb = dev.each();
+            let gb = dgrads.each();
+            let mb = mdev.each();
+            let vb = vdev.each();
+            for i in 0..wb.len() {
+                kernels::adamw_step_raw(
+                    &gpu,
+                    wb[i].ptr(),
+                    gb[i].ptr(),
+                    mb[i].ptr(),
+                    vb[i].ptr(),
+                    wb[i].len,
+                    lr,
+                    0.9,
+                    0.999,
+                    1e-8,
+                    a.wd,
+                    step + 1,
+                )?;
+            }
+        }
+        // the lm head reads the embedding, so its transpose must follow the update
+        dev.refresh_embed_t(&gpu, &cfg)?;
 
         if let (Some(p), Some(jg)) = (jpred.as_mut(), jgrads.as_ref()) {
             // lambda is already in dpred (jepa_term_dev scales by lambda / n), so only the
@@ -413,7 +440,7 @@ fn run() -> Result<(), String> {
             }
         }
 
-        let loss = loss_sum * scale;
+        let loss = loss_acc.to_vec()?[0] * scale;
         run_loss += loss;
         run_n += 1;
         let ms_step = t0.elapsed().as_secs_f64() * 1000.0 / (step + 1 - start_step) as f64;
@@ -436,11 +463,11 @@ fn run() -> Result<(), String> {
         }
         if a.val_every > 0 && !val_windows.is_empty() && (step % a.val_every == 0 || step + 1 == a.steps) {
             // the weights changed this step: upload once, then run the fixed windows
-            let vdev = LlmDev::upload(&gpu, &cfg, &w)?;
+            let vdev = &dev;
             let mut vsum = 0f32;
             let mut h_diag: Option<Vec<f32>> = None;
             for (i, (vt, vtar)) in val_windows.iter().enumerate() {
-                let (l, c) = forward_dev(&gpu, &cfg, &vdev, vt, vtar)?;
+                let (l, c) = forward_dev(&gpu, &cfg, vdev, vt, vtar)?;
                 vsum += l;
                 // JEPA diagnostics on the first val window: the no-predictor baseline
                 // cosine and the per-dim std of h (collapse check)
@@ -465,6 +492,7 @@ fn run() -> Result<(), String> {
             ));
         }
         if a.sample_every > 0 && step % a.sample_every == 0 {
+            refresh_host(&gpu, &cfg, &dev, &mut flat, &mut w)?;
             let prompt: Vec<u32> = b"Once upon a time".iter().map(|&b| b as u32).collect();
             let out = generate(&gpu, &cfg, &w, &prompt, 60, 0.8, 40, step as u64);
             let text: Vec<u8> = out.iter().map(|&t| t as u8).collect();
@@ -475,6 +503,7 @@ fn run() -> Result<(), String> {
         }
         bar.inc(1);
         if (step + 1) % a.save_every == 0 || step + 1 == a.steps {
+            refresh_host(&gpu, &cfg, &dev, &mut flat, &mut w)?;
             save_ckpt(&ckpt, &cfg, step + 1, &flat)?;
             if let Some(p) = jpred.as_ref() {
                 save_jepa(&jpath, cfg.d_model, a.jepa_hidden, &p.to_flat())?;
@@ -520,4 +549,26 @@ fn load_jepa(path: &str, d: usize, hidden: usize) -> Option<JepaPredictor> {
         })
         .collect();
     JepaPredictor::from_flat(d, hidden, &flat).ok()
+}
+
+/// Pull the device weights back into the host mirror (`flat` / `w`). Only needed when a
+/// checkpoint or a sample is written; the training loop never reads them.
+fn refresh_host(
+    gpu: &Gpu,
+    cfg: &LlmConfig,
+    dev: &LlmDev,
+    flat: &mut Vec<f32>,
+    w: &mut LlmWeights,
+) -> Result<(), String> {
+    let f = dev.download()?;
+    if f.len() != flat.len() {
+        return Err(format!(
+            "weight download {} != params {}",
+            f.len(),
+            flat.len()
+        ));
+    }
+    flat.copy_from_slice(&f);
+    *w = LlmWeights::from_flat(cfg, flat);
+    Ok(())
 }
