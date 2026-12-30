@@ -675,6 +675,30 @@ or `--lr` only prints a warning, because the LR schedule will differ).
 `tests/llm_model.rs` runs a tiny config forward/backward and 25 AdamW steps on a fixed
 batch, asserting the loss goes down.
 
+### BPE tokens (vocab > 256)
+
+The default corpus is byte-level (`data/text.bin`, one byte per token, vocab 256). For a
+subword vocabulary, `tools/bpe.py` learns the merges and tokenizes the corpus:
+
+```
+python tools/bpe.py train  --text data/TinyStories-train.txt --out data/bpe --vocab 4096 --mb 40
+python tools/bpe.py encode --text data/TinyStories-train.txt --bpe data/bpe --out data/tokens.u32
+cargo run --release --bin llmtrain -- --data ./data/tokens.u32 --out runs/llm_bpe --size large ^
+  --vocab 4096 --bpe data/bpe --steps 20000 --batch 8 --seq 128 --lr 3e-4
+cargo run --release --bin llmsample -- --ckpt runs/llm_bpe/last.bin --bpe data/bpe --prompt "Once upon a time"
+```
+
+- `--vocab N` sets the model's vocabulary; **N > 256 means the data file is a u32 token
+  file** (4 bytes per token), otherwise it is the byte file.
+- `--bpe DIR` (optional) loads `vocab.bin` / `merges.bin` for the sample prompt and the
+  printed sample; `llmsample --bpe DIR` encodes the prompt and decodes the output.
+- `vocab.bin`: `BPEV1`, u32 n, then n x (u32 len + bytes); `merges.bin`: `BPEM1`, u32 n,
+  then n x (u32 a, u32 b) — merge i makes token `256 + i`. Ids 0..255 are the bytes.
+- With a 4096-token vocabulary a 128-token window covers ~4x more text than 128 bytes, and
+  the embedding grows to vocab x d (large: 4096 x 512 = 2.1 M params, +6 %); the lm-head
+  gemm grows 16x in FLOPs (~4 % of a step). The val loss is then per token, not per byte.
+
+
 ## 11d. Progress bar (`src/progress.rs`)
 
 A zero-dependency tqdm-style bar on stderr, used by `train`, `sample`, `llmtrain` and
