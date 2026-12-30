@@ -681,12 +681,16 @@ The default corpus is byte-level (`data/text.bin`, one byte per token, vocab 256
 subword vocabulary, `tools/bpe.py` learns the merges and tokenizes the corpus:
 
 ```
-python tools/bpe.py train  --text data/TinyStories-train.txt --out data/bpe --vocab 4096 --mb 40
-python tools/bpe.py encode --text data/TinyStories-train.txt --bpe data/bpe --out data/tokens.u32 --jobs 8
+cargo run --release --bin bpetool -- train  --text data/TinyStories-train.txt --out data/bpe --vocab 4096 --mb 40
+cargo run --release --bin bpetool -- encode --text data/TinyStories-train.txt --bpe data/bpe --out data/tokens.u32 --jobs 8
 cargo run --release --bin llmtrain -- --data ./data/tokens.u32 --out runs/llm_bpe --size large ^
   --vocab 4096 --bpe data/bpe --steps 20000 --batch 8 --seq 128 --lr 3e-4
 cargo run --release --bin llmsample -- --ckpt runs/llm_bpe/last.bin --bpe data/bpe --prompt "Once upon a time"
 ```
+
+`bpetool` is the Rust implementation (src/bpe.rs); `tools/bpe.py` is the Python one with
+the same commands and the same file formats (`BPEV1` / `BPEM1`), kept as a reference —
+either tool's vocabulary works with the other's token file.
 
 - `--vocab N` sets the model's vocabulary; **N > 256 means the data file is a u32 token
   file** (4 bytes per token), otherwise it is the byte file.
