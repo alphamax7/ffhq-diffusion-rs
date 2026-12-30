@@ -22,7 +22,7 @@
 //! The gradient buffers accumulate across the batch (call `zeros` once per step, then
 //! `download` once per step).
 
-use crate::gpu::{Buffer, Gpu};
+use crate::gpu::{Buffer, CUdeviceptr, Gpu};
 use crate::kernels as k;
 
 use super::{JepaConfig, JepaPredictor};
