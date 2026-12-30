@@ -18,13 +18,17 @@ Pre-tokenization is the GPT-2 pattern (a word plus its leading space, or a run o
 punctuation or whitespace), so a merge never crosses a word boundary.
 
 Speed notes:
-- `train` keeps the pair counts incrementally: a merge only touches the words that
-  contain the pair (the old loop recounted every pair over every word on every merge).
-- `encode` runs the regex on bytes (no decode), caches the token ids of each pre-token,
-  and writes with `array('I')` instead of `struct.pack` per chunk.
+- `train` keeps the pair counts incrementally (a merge only touches the words that
+  contain the pair) and picks the best pair from a lazy max-heap, so a merge costs
+  O(log P) instead of an O(P) scan of every pair.
+- `encode` runs the regex on bytes (no decode), caches each pre-token's ids as a packed
+  bytes blob and joins them (`b''.join`) instead of extending a list of ints, and runs in
+  a process pool over 16 MB ranges (`--jobs`).
+- pair ranks are keyed by the integer `(a << 20) | b` — no tuple is built per lookup.
 """
 
 import argparse
+import heapq
 import os
 import re
 import struct
@@ -87,15 +91,27 @@ def train(text_path, out_dir, vocab_size, mb):
             pair_counts[p] += f
             pair_where[p].add(i)
 
+    # lazy max-heap: (-count, pair); stale entries are skipped when popped
+    heap = [(-c, p) for p, c in pair_counts.items()]
+    heapq.heapify(heap)
+
     merges = []
     for step in range(n_merges):
-        if not pair_counts:
+        best = None
+        while heap:
+            negc, p = heapq.heappop(heap)
+            cur = pair_counts.get(p)
+            if cur is not None and cur == -negc:
+                best = (p, cur)
+                break
+        if best is None:
             break
-        (a, b), cnt = pair_counts.most_common(1)[0]
+        (a, b), cnt = best
         if cnt < 2:
             break
         new_id = 256 + step
         merges.append((a, b))
+        touched = set()
         for i in list(pair_where.get((a, b), ())):
             w = words[i]
             f = freqs[i]
@@ -106,6 +122,7 @@ def train(text_path, out_dir, vocab_size, mb):
                     pair_counts.pop(p, None)
                 else:
                     pair_counts[p] = c
+                touched.add(p)
                 s = pair_where.get(p)
                 if s is not None:
                     s.discard(i)
@@ -124,10 +141,20 @@ def train(text_path, out_dir, vocab_size, mb):
             words[i] = out
             # add the new pairs
             for p in zip(out, out[1:]):
-                pair_counts[p] += f
+                pair_counts[p] = pair_counts.get(p, 0) + f
                 pair_where[p].add(i)
+                touched.add(p)
         pair_counts.pop((a, b), None)
         pair_where.pop((a, b), None)
+        touched.discard((a, b))
+        for p in touched:
+            c = pair_counts.get(p)
+            if c:
+                heapq.heappush(heap, (-c, p))
+        # keep the heap from growing without bound on a long run
+        if len(heap) > 8 * max(1, len(pair_counts)) + 4096:
+            heap = [(-c, p) for p, c in pair_counts.items()]
+            heapq.heapify(heap)
         if (step + 1) % 500 == 0:
             print(f"  merge {step + 1}/{n_merges}: ({a},{b}) x{cnt}")
 
@@ -161,7 +188,7 @@ def load_ranks(bpe_dir):
     ranks = {}
     for i in range(n):
         a, b = struct.unpack("<II", buf[9 + i * 8 : 17 + i * 8])
-        ranks[(a, b)] = 256 + i
+        ranks[(a << 20) | b] = 256 + i  # integer key: no tuple per lookup
     return ranks
 
 
@@ -180,7 +207,7 @@ def encode_word(w, ranks):
         a = parts[0]
         for i in range(1, n):
             b = parts[i]
-            rk = get((a, b))
+            rk = get((a << 20) | b)
             if rk is not None and (best < 0 or rk < best_rank):
                 best_rank = rk
                 best = i - 1
@@ -221,25 +248,26 @@ def _warm_cache(bpe_dir, path, n_words=20000):
     counts = Counter(PATB.findall(head))
     cache = {}
     for w, _ in counts.most_common(n_words):
-        cache[w] = encode_word(w, ranks)
+        cache[w] = array("I", encode_word(w, ranks)).tobytes()
     return cache
 
 
 def _encode_range(job):
     path, start, end = job
     ranks = _W["ranks"]
-    cache = _W["cache"]
+    cache = _W["cache"]  # word -> packed bytes blob (u32 LE ids)
     with open(path, "rb") as f:
         f.seek(start)
         data = f.read(end - start)
-    ids = []
+    blobs = []
+    ap = blobs.append
     for w in PATB.findall(data):
         r = cache.get(w)
         if r is None:
-            r = encode_word(w, ranks)
+            r = array("I", encode_word(w, ranks)).tobytes()
             cache[w] = r
-        ids.extend(r)
-    return array("I", ids).tobytes()
+        ap(r)
+    return b"".join(blobs)
 
 
 def ranges_of(path, chunk, limit):
@@ -265,7 +293,7 @@ def ranges_of(path, chunk, limit):
 
 def encode(text_path, bpe_dir, out_path, mb, jobs):
     limit = mb * (1 << 20) if mb else None
-    chunk = 4 << 20
+    chunk = 16 << 20
     jobs_list = ranges_of(text_path, chunk, limit)
     total_bytes = sum(e - s for _, s, e in jobs_list)
 
