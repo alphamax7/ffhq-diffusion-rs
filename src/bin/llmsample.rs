@@ -64,11 +64,12 @@ fn run() -> Result<(), String> {
     let gpu = Gpu::new()?;
     println!("device: {}", gpu.name);
 
-    let (cfg, step, flat) = load_ckpt(&a.ckpt)?;
-    let w = LlmWeights::from_flat(&cfg, &flat);
+    let ck = load_ckpt(&a.ckpt)?;
+    let cfg = ck.cfg;
+    let w = LlmWeights::from_flat(&cfg, &ck.flat);
     println!(
         "checkpoint {} (step {}): vocab {} d {} layers {} heads {} ff {}",
-        a.ckpt, step, cfg.vocab, cfg.d_model, cfg.n_layers, cfg.n_heads, cfg.d_ff
+        a.ckpt, ck.step, cfg.vocab, cfg.d_model, cfg.n_layers, cfg.n_heads, cfg.d_ff
     );
 
     let prompt: Vec<u32> = a.prompt.bytes().map(|b| b as u32).collect();

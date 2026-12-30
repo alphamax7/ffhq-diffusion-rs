@@ -203,7 +203,7 @@ fn run() -> Result<(), String> {
     let gpu = Gpu::new()?;
     println!("device: {}", gpu.name);
 
-    let (step, weights, _m, _v, ema) = ckpt::load(&a.ckpt)?;
+    let (step, _rng, weights, _m, _v, ema) = ckpt::load(&a.ckpt)?;
     let chosen = if a.use_ema { ema } else { weights };
 
     let mut model = unet::random_unet(unet::ffhq64_config(), 0);

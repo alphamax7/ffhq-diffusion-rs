@@ -98,9 +98,12 @@ AdamW + EMA shadow update — the optimiser is a single `adamw_ema_multi` launch
 
 Outputs:
 
-- `<out>/last.bin` — checkpoint: `FFHQCHK1` magic, step, tensor count, then four tensor
-  sets (weights, AdamW `m`, AdamW `v`, EMA shadow). Read/written by
-  `ffhq_diffusion_rs::ckpt::{save, load}`.
+- `<out>/last.bin` — checkpoint: `FFHQCHK2` magic, step, the sampler's RNG state (u64),
+  tensor count, then four tensor sets (weights, AdamW `m`, AdamW `v`, EMA shadow).
+  `FFHQCHK1` (no rng) is still read. Written to `last.bin.tmp` and renamed, so an
+  interrupted save is harmless. Read/written by `ffhq_diffusion_rs::ckpt::{save, load}`.
+  `--resume` is strict: a missing or mismatched checkpoint is an error, never a fresh
+  start.
 - `<out>/sample_XXXXXX.ppm` — DDIM grid from the EMA weights when `--sample-every` is set
   (P6, one tile per image).
 
@@ -602,8 +605,9 @@ loss = CE(next byte) + lambda * mean_t (1 - cos(P(h_t), sg(h_{t + horizon})))
   and `bias_add_nhwc`, the loss is the `ptx/cosine_rows.ptx` kernel, and the gradient comes
   back as a `[t, d]` device buffer that is added to `d_hf` inside `backward_dev_with`.
   Only the loss (one float) and the predictor gradients (once per step) are downloaded
-- the predictor has its own flat parameters, AdamW state and file `<out>/jepa.bin`
-  (`JEPA1` + d + hidden + f32), saved with the checkpoint and resumed with `--resume`
+- the predictor has its own flat parameters, AdamW state (`m`, `v`) and file
+  `<out>/jepa.bin` (`JEPA2` + d + hidden + n + weights + m + v), saved with the checkpoint
+  and resumed with `--resume` (a missing file only warns, and starts a fresh predictor)
 - the log line gains `  j 0.8123` (mean JEPA loss) when the term is on
 - log `jepa::baseline_cosine` and `jepa::collapse_stats` on a sample of hidden states
   before trusting it: a baseline near 0.95 means the head has nothing to learn, and a
@@ -659,9 +663,14 @@ Training details:
 | `--sample-every N` | 0 (off) | print a 60-token sample from a fixed prompt during training |
 | `--save-every N` | 200 | checkpoint to `<out>/last.bin` |
 
-Gradients are clipped to global norm 1.0 before the AdamW step. The checkpoint stores the
-model config (`LLMCKPT2`: vocab, d_model, layers, heads, d_ff, seq, step) so `llmsample`
-can rebuild the model without extra flags.
+Gradients are clipped to global norm 1.0 before the AdamW step. The checkpoint
+(`LLMCKPT3`) stores the model config (vocab, d_model, layers, heads, d_ff, seq), the step,
+the schedule it was run with (total steps, warmup, lr), the sampler RNG state, and the
+weights plus both AdamW moments `m` and `v` — so `--resume` continues exactly where it
+stopped (`LLMCKPT2`, weights only, is still read, with the moments zero). It is written
+to `last.bin.tmp` and renamed. `--resume` is strict: a missing checkpoint, a different
+model shape or a different parameter count is an error (a changed `--steps`, `--warmup`
+or `--lr` only prints a warning, because the LR schedule will differ).
 
 `tests/llm_model.rs` runs a tiny config forward/backward and 25 AdamW steps on a fixed
 batch, asserting the loss goes down.

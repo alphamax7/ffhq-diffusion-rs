@@ -1,7 +1,12 @@
-//! Checkpoint file format (`last.bin`): weights, AdamW moments and the EMA shadow.
+//! Checkpoint file format (`last.bin`): weights, AdamW moments, the EMA shadow and the
+//! sampler's RNG state.
 //!
-//! Layout: `FFHQCHK1` magic, step (u32), tensor count (u32), then four tensor sets
-//! (weights, m, v, ema) one after the other, each tensor as `len (u32)` + `f32` LE values.
+//! Layout (`FFHQCHK2`): magic, step (u32), rng state (u64), tensor count (u32), then four
+//! tensor sets (weights, m, v, ema) one after the other, each tensor as `len (u32)` +
+//! `f32` LE values. `FFHQCHK1` (no rng) is still read, with the rng reported as 0.
+//!
+//! Writes go to `<path>.tmp` and are renamed over the target, so an interrupted save
+//! cannot leave a half-written checkpoint.
 
 use std::fs;
 use std::io::Read;
@@ -33,18 +38,21 @@ fn read_tensor(buf: &[u8], p: &mut usize) -> Result<Vec<f32>, String> {
     Ok(out)
 }
 
-/// Write a checkpoint with the weights, AdamW moments and the EMA shadow.
+/// Write a checkpoint with the weights, AdamW moments, the EMA shadow and the sampler's
+/// RNG state. Written to `<path>.tmp` and renamed, so an interrupted save is harmless.
 pub fn save(
     path: &str,
     step: usize,
+    rng: u64,
     weights: &[Vec<f32>],
     m: &[Vec<f32>],
     v: &[Vec<f32>],
     ema: &[Vec<f32>],
 ) -> Result<(), String> {
     let mut buf: Vec<u8> = Vec::new();
-    buf.extend_from_slice(b"FFHQCHK1");
+    buf.extend_from_slice(b"FFHQCHK2");
     write_u32(&mut buf, step as u32);
+    buf.extend_from_slice(&rng.to_le_bytes());
     write_u32(&mut buf, weights.len() as u32);
     for set in [weights, m, v, ema] {
         for t in set {
@@ -54,23 +62,57 @@ pub fn save(
             }
         }
     }
-    fs::write(path, &buf).map_err(|e| format!("write {path}: {e}"))
+    let tmp = format!("{path}.tmp");
+    fs::write(&tmp, &buf).map_err(|e| format!("write {tmp}: {e}"))?;
+    fs::rename(&tmp, path).map_err(|e| format!("rename {tmp} -> {path}: {e}"))
 }
 
-/// Read a checkpoint: `(step, weights, m, v, ema)`.
+/// Read a checkpoint: `(step, rng, weights, m, v, ema)`.
+#[allow(clippy::type_complexity)]
 pub fn load(
     path: &str,
-) -> Result<(usize, Vec<Vec<f32>>, Vec<Vec<f32>>, Vec<Vec<f32>>, Vec<Vec<f32>>), String> {
+) -> Result<
+    (
+        usize,
+        u64,
+        Vec<Vec<f32>>,
+        Vec<Vec<f32>>,
+        Vec<Vec<f32>>,
+        Vec<Vec<f32>>,
+    ),
+    String,
+> {
     let mut buf = Vec::new();
     fs::File::open(path)
         .map_err(|e| format!("open {path}: {e}"))?
         .read_to_end(&mut buf)
         .map_err(|e| format!("read {path}: {e}"))?;
-    if buf.len() < 16 || &buf[0..8] != b"FFHQCHK1" {
+    let v2 = buf.len() >= 16 && &buf[0..8] == b"FFHQCHK2";
+    let v1 = buf.len() >= 16 && &buf[0..8] == b"FFHQCHK1";
+    if !v1 && !v2 {
         return Err(format!("{path}: not a checkpoint"));
     }
     let mut p = 8usize;
     let step = read_u32(&buf, &mut p)? as usize;
+    let rng = if v2 {
+        if p + 8 > buf.len() {
+            return Err("checkpoint is truncated".to_string());
+        }
+        let v = u64::from_le_bytes([
+            buf[p],
+            buf[p + 1],
+            buf[p + 2],
+            buf[p + 3],
+            buf[p + 4],
+            buf[p + 5],
+            buf[p + 6],
+            buf[p + 7],
+        ]);
+        p += 8;
+        v
+    } else {
+        0
+    };
     let n_tensors = read_u32(&buf, &mut p)? as usize;
     let mut sets = Vec::new();
     for _ in 0..4 {
@@ -85,5 +127,5 @@ pub fn load(
     let m = it.next().unwrap();
     let v = it.next().unwrap();
     let ema = it.next().unwrap();
-    Ok((step, weights, m, v, ema))
+    Ok((step, rng, weights, m, v, ema))
 }

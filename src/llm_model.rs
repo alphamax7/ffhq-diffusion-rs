@@ -11,6 +11,7 @@ use crate::gpu::Gpu;
 use crate::kernels::gemm_tc;
 use crate::llm;
 
+#[derive(Clone, Copy, Debug)]
 pub struct LlmConfig {
     pub vocab: usize,
     pub d_model: usize,
@@ -582,38 +583,97 @@ pub fn adamw_step(
 
 // ---------------------------------------------------------------- checkpoints
 
-/// Save config + step + flat weights. Layout: `LLMCKPT2`, 6 config u32, step u32,
-/// tensor length u32, then f32 LE values.
-pub fn save_ckpt(path: &str, cfg: &LlmConfig, step: usize, flat: &[f32]) -> Result<(), String> {
-    let mut buf = Vec::with_capacity(48 + flat.len() * 4);
-    buf.extend_from_slice(b"LLMCKPT2");
+/// Everything a run needs to continue: weights, AdamW moments, the sampler's RNG state
+/// and the schedule settings the run was started with.
+#[derive(Clone, Debug)]
+pub struct LlmCkpt {
+    pub cfg: LlmConfig,
+    pub step: usize,
+    /// total steps of the LR schedule (a resume warns if it changes)
+    pub steps: usize,
+    pub warmup: usize,
+    pub lr: f32,
+    /// sampler RNG state (window and timestep draws)
+    pub rng: u64,
+    pub flat: Vec<f32>,
+    /// AdamW first and second moments, same order as `flat`
+    pub m: Vec<f32>,
+    pub v: Vec<f32>,
+}
+
+impl LlmCkpt {
+    /// A resume is only meaningful if the model shape matches; returns why it does not.
+    pub fn config_mismatch(&self, cfg: &LlmConfig) -> Option<String> {
+        let a = &self.cfg;
+        if a.vocab != cfg.vocab
+            || a.d_model != cfg.d_model
+            || a.n_layers != cfg.n_layers
+            || a.n_heads != cfg.n_heads
+            || a.d_ff != cfg.d_ff
+            || a.seq != cfg.seq
+        {
+            return Some(format!(
+                "checkpoint is vocab {} d {} layers {} heads {} ff {} seq {}, this run is vocab {} d {} layers {} heads {} ff {} seq {}",
+                a.vocab, a.d_model, a.n_layers, a.n_heads, a.d_ff, a.seq,
+                cfg.vocab, cfg.d_model, cfg.n_layers, cfg.n_heads, cfg.d_ff, cfg.seq
+            ));
+        }
+        None
+    }
+}
+
+/// Save everything: `LLMCKPT3`, 6 config u32, step / steps / warmup u32, lr f32, rng u64,
+/// n u32, then n weights, n m and n v as f32 LE. Written to `<path>.tmp` and renamed, so
+/// an interrupted save cannot leave a half-written checkpoint.
+pub fn save_ckpt(path: &str, ck: &LlmCkpt) -> Result<(), String> {
+    let n = ck.flat.len();
+    if ck.m.len() != n || ck.v.len() != n {
+        return Err(format!(
+            "save_ckpt: {} weights, {} m, {} v",
+            n,
+            ck.m.len(),
+            ck.v.len()
+        ));
+    }
+    let mut buf = Vec::with_capacity(64 + n * 12);
+    buf.extend_from_slice(b"LLMCKPT3");
     for v in [
-        cfg.vocab,
-        cfg.d_model,
-        cfg.n_layers,
-        cfg.n_heads,
-        cfg.d_ff,
-        cfg.seq,
+        ck.cfg.vocab,
+        ck.cfg.d_model,
+        ck.cfg.n_layers,
+        ck.cfg.n_heads,
+        ck.cfg.d_ff,
+        ck.cfg.seq,
+        ck.step,
+        ck.steps,
+        ck.warmup,
     ] {
         buf.extend_from_slice(&(v as u32).to_le_bytes());
     }
-    buf.extend_from_slice(&(step as u32).to_le_bytes());
-    buf.extend_from_slice(&(flat.len() as u32).to_le_bytes());
-    for v in flat {
-        buf.extend_from_slice(&v.to_le_bytes());
+    buf.extend_from_slice(&ck.lr.to_le_bytes());
+    buf.extend_from_slice(&ck.rng.to_le_bytes());
+    buf.extend_from_slice(&(n as u32).to_le_bytes());
+    for set in [&ck.flat, &ck.m, &ck.v] {
+        for v in set {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
     }
-    std::fs::write(path, &buf).map_err(|e| format!("save {path}: {e}"))
+    let tmp = format!("{path}.tmp");
+    std::fs::write(&tmp, &buf).map_err(|e| format!("save {tmp}: {e}"))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("rename {tmp} -> {path}: {e}"))
 }
 
-/// Load a checkpoint written by [`save_ckpt`]; returns (config, step, flat weights).
-pub fn load_ckpt(path: &str) -> Result<(LlmConfig, usize, Vec<f32>), String> {
+/// Read a checkpoint written by [`save_ckpt`]. `LLMCKPT2` (weights only, no moments) is
+/// still accepted: m and v come back as zeros and the rng as 0.
+pub fn load_ckpt(path: &str) -> Result<LlmCkpt, String> {
     let buf = std::fs::read(path).map_err(|e| format!("load {path}: {e}"))?;
-    if buf.len() < 44 || &buf[0..8] != b"LLMCKPT2" {
-        return Err("bad checkpoint magic (expected LLMCKPT2)".to_string());
+    let v3 = buf.len() >= 64 && &buf[0..8] == b"LLMCKPT3";
+    let v2 = buf.len() >= 44 && &buf[0..8] == b"LLMCKPT2";
+    if !v3 && !v2 {
+        return Err(format!("{path}: bad checkpoint magic (expected LLMCKPT3)"));
     }
-    let u = |i: usize| -> u32 {
-        u32::from_le_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]])
-    };
+    let u = |i: usize| -> u32 { u32::from_le_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]) };
+    let f = |i: usize| -> f32 { f32::from_le_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]) };
     let cfg = LlmConfig {
         vocab: u(8) as usize,
         d_model: u(12) as usize,
@@ -622,18 +682,57 @@ pub fn load_ckpt(path: &str) -> Result<(LlmConfig, usize, Vec<f32>), String> {
         d_ff: u(24) as usize,
         seq: u(28) as usize,
     };
+    if v2 {
+        let step = u(32) as usize;
+        let n = u(36) as usize;
+        if buf.len() < 40 + n * 4 {
+            return Err("checkpoint truncated".to_string());
+        }
+        let mut flat = Vec::with_capacity(n);
+        for i in 0..n {
+            flat.push(f(40 + i * 4));
+        }
+        return Ok(LlmCkpt {
+            cfg,
+            step,
+            steps: 0,
+            warmup: 0,
+            lr: 0.0,
+            rng: 0,
+            m: vec![0f32; n],
+            v: vec![0f32; n],
+            flat,
+        });
+    }
     let step = u(32) as usize;
-    let n = u(36) as usize;
-    if buf.len() < 40 + n * 4 {
-        return Err("checkpoint truncated".to_string());
+    let steps = u(36) as usize;
+    let warmup = u(40) as usize;
+    let lr = f(44);
+    let mut rng_bytes = [0u8; 8];
+    rng_bytes.copy_from_slice(&buf[48..56]);
+    let rng = u64::from_le_bytes(rng_bytes);
+    let n = u(56) as usize;
+    let need = 60 + n * 12;
+    if buf.len() < need {
+        return Err(format!(
+            "checkpoint truncated: {} bytes, need {need} for {n} parameters",
+            buf.len()
+        ));
     }
-    let mut flat = Vec::with_capacity(n);
-    for i in 0..n {
-        let b = &buf[40 + i * 4..44 + i * 4];
-        flat.push(f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-    }
-    Ok((cfg, step, flat))
+    let take = |off: usize| -> Vec<f32> { (0..n).map(|i| f(off + i * 4)).collect() };
+    Ok(LlmCkpt {
+        cfg,
+        step,
+        steps,
+        warmup,
+        lr,
+        rng,
+        flat: take(60),
+        m: take(60 + n * 4),
+        v: take(60 + n * 8),
+    })
 }
+
 
 // ---------------------------------------------------------------- generation
 
@@ -950,6 +1049,31 @@ impl LlmDevGrads {
             out.extend_from_slice(&b.to_vec()?);
         }
         Ok(out)
+    }
+
+    /// Upload a flat vector in `to_flat` order (used to restore the AdamW moments on
+    /// `--resume`).
+    pub fn from_flat(gpu: &Gpu, cfg: &LlmConfig, flat: &[f32]) -> Result<LlmDevGrads, String> {
+        let g = LlmDevGrads::zeros(gpu, cfg)?;
+        let mut off = 0usize;
+        for b in g.each() {
+            if off + b.len > flat.len() {
+                return Err(format!(
+                    "LlmDevGrads::from_flat: {} values is too short (needed {})",
+                    flat.len(),
+                    off + b.len
+                ));
+            }
+            b.copy_from(&flat[off..off + b.len])?;
+            off += b.len;
+        }
+        if off != flat.len() {
+            return Err(format!(
+                "LlmDevGrads::from_flat: {} values, expected {off}",
+                flat.len()
+            ));
+        }
+        Ok(g)
     }
 }
 

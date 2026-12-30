@@ -11,7 +11,7 @@ use ffhq_diffusion_rs::gpu::Buffer;
 use ffhq_diffusion_rs::kernels;
 use ffhq_diffusion_rs::llm_model::{
     adamw_step, backward_dev_batch_with, forward_dev, forward_dev_batch, generate, load_ckpt,
-    save_ckpt, LlmConfig, LlmDev, LlmDevGrads, LlmWeights,
+    save_ckpt, LlmCkpt, LlmConfig, LlmDev, LlmDevGrads, LlmWeights,
 };
 use ffhq_diffusion_rs::print_version;
 use ffhq_diffusion_rs::progress::Progress;
@@ -228,23 +228,42 @@ fn run() -> Result<(), String> {
     let mut w = LlmWeights::init(&cfg, a.seed);
     let mut flat = w.to_flat(&cfg);
     let mut start_step = 0usize;
+    let mut resume_m: Option<Vec<f32>> = None;
+    let mut resume_v: Option<Vec<f32>> = None;
+    let mut resume_rng: Option<u64> = None;
     let ckpt = format!("{}/last.bin", a.out);
     if a.resume {
-        match load_ckpt(&ckpt) {
-            Ok((c2, st, f)) => {
-                if f.len() == flat.len()
-                    && c2.d_model == cfg.d_model
-                    && c2.n_layers == cfg.n_layers
-                {
-                    flat = f;
-                    start_step = st;
-                    println!("resumed from {ckpt} at step {start_step}");
-                } else {
-                    println!("checkpoint config/size mismatch, starting fresh");
-                }
-            }
-            Err(e) => println!("no usable checkpoint ({e}), starting fresh"),
+        // --resume must never silently start over: a missing or mismatched checkpoint is
+        // an error, because the next save would overwrite the work
+        let ck = load_ckpt(&ckpt).map_err(|e| format!("--resume: {e}"))?;
+        if let Some(why) = ck.config_mismatch(&cfg) {
+            return Err(format!("--resume: {why}"));
         }
+        if ck.flat.len() != flat.len() {
+            return Err(format!(
+                "--resume: checkpoint has {} parameters, this model has {}",
+                ck.flat.len(),
+                flat.len()
+            ));
+        }
+        if ck.steps != 0 && ck.steps != a.steps {
+            println!(
+                "warning: checkpoint was run with --steps {} (now {}); the LR schedule will differ",
+                ck.steps, a.steps
+            );
+        }
+        if ck.warmup != 0 && ck.warmup != a.warmup {
+            println!("warning: checkpoint --warmup {} (now {})", ck.warmup, a.warmup);
+        }
+        if ck.lr != 0.0 && (ck.lr - a.lr).abs() > 1e-9 {
+            println!("warning: checkpoint --lr {} (now {})", ck.lr, a.lr);
+        }
+        flat = ck.flat;
+        start_step = ck.step;
+        resume_m = Some(ck.m);
+        resume_v = Some(ck.v);
+        resume_rng = Some(ck.rng);
+        println!("resumed from {ckpt} at step {start_step} (weights, m, v, rng)");
     }
     w = LlmWeights::from_flat(&cfg, &flat);
     fs::create_dir_all(&a.out).map_err(|e| format!("mkdir {}: {e}", a.out))?;
@@ -295,15 +314,31 @@ fn run() -> Result<(), String> {
         hidden: a.jepa_hidden,
     };
     let jpath = format!("{}/jepa.bin", a.out);
-    let mut jpred: Option<JepaPredictor> = if a.jepa_lambda > 0.0 {
+    let mut jpred: Option<JepaPredictor> = None;
+    let mut jm: Vec<f32> = Vec::new();
+    let mut jv: Vec<f32> = Vec::new();
+    if a.jepa_lambda > 0.0 {
         jcfg.check(a.seq)?;
-        let p = match if a.resume { load_jepa(&jpath, cfg.d_model, a.jepa_hidden) } else { None } {
-            Some(p) => {
-                println!("jepa predictor resumed from {jpath}");
-                p
-            }
-            None => JepaPredictor::init(cfg.d_model, a.jepa_hidden, a.seed ^ 0x4a45_5041),
+        let loaded = if a.resume {
+            load_jepa(&jpath, cfg.d_model, a.jepa_hidden)
+        } else {
+            None
         };
+        match loaded {
+            Some((p, m, v)) => {
+                println!("jepa predictor resumed from {jpath} (weights, m, v)");
+                jpred = Some(p);
+                jm = m;
+                jv = v;
+            }
+            None => {
+                if a.resume {
+                    println!("warning: no JEPA predictor in {jpath}; starting a fresh one");
+                }
+                jpred = Some(JepaPredictor::init(cfg.d_model, a.jepa_hidden, a.seed ^ 0x4a45_5041));
+            }
+        }
+        let p = jpred.as_ref().unwrap();
         println!(
             "jepa: lambda {} horizon {} hidden {} ({} predictor params)",
             jcfg.lambda,
@@ -311,13 +346,12 @@ fn run() -> Result<(), String> {
             jcfg.hidden,
             p.n_params()
         );
-        Some(p)
-    } else {
-        None
-    };
+    }
     let mut jflat: Vec<f32> = jpred.as_ref().map(|p| p.to_flat()).unwrap_or_default();
-    let mut jm = vec![0f32; jflat.len()];
-    let mut jv = vec![0f32; jflat.len()];
+    if jm.len() != jflat.len() {
+        jm = vec![0f32; jflat.len()];
+        jv = vec![0f32; jflat.len()];
+    }
     let mut jgrad = vec![0f32; jflat.len()];
     // device copy of the predictor + its device gradient buffers (re-uploaded each step)
     let mut jdev: Option<JepaDev> = None;
@@ -329,12 +363,21 @@ fn run() -> Result<(), String> {
     // when a checkpoint or a sample needs them.
     let mut dev = LlmDev::upload(&gpu, &cfg, &w)?;
     let mut dgrads = LlmDevGrads::zeros(&gpu, &cfg)?;
-    let mut mdev = LlmDevGrads::zeros(&gpu, &cfg)?;
-    let mut vdev = LlmDevGrads::zeros(&gpu, &cfg)?;
+    let mut mdev = match resume_m.as_ref() {
+        Some(m) => LlmDevGrads::from_flat(&gpu, &cfg, m)?,
+        None => LlmDevGrads::zeros(&gpu, &cfg)?,
+    };
+    let mut vdev = match resume_v.as_ref() {
+        Some(v) => LlmDevGrads::from_flat(&gpu, &cfg, v)?,
+        None => LlmDevGrads::zeros(&gpu, &cfg)?,
+    };
     let mut norm_acc = Buffer::zeros(&gpu, 1)?;
     let mut loss_acc = Buffer::zeros(&gpu, 1)?;
 
-    let mut rng = Rng(a.seed.wrapping_add(0x9e3779b97f4a7c15));
+    let mut rng = match resume_rng {
+        Some(r) => Rng(r),
+        None => Rng(a.seed.wrapping_add(0x9e3779b97f4a7c15)),
+    };
     let t0 = Instant::now();
     let mut run_loss = 0f32;
     let mut run_n = 0usize;
@@ -518,9 +561,20 @@ fn run() -> Result<(), String> {
         bar.inc(1);
         if (step + 1) % a.save_every == 0 || step + 1 == a.steps {
             refresh_host(&gpu, &cfg, &dev, &mut flat, &mut w)?;
-            save_ckpt(&ckpt, &cfg, step + 1, &flat)?;
+            let ck = LlmCkpt {
+                cfg,
+                step: step + 1,
+                steps: a.steps,
+                warmup: a.warmup,
+                lr: a.lr,
+                rng: rng.0,
+                flat: flat.clone(),
+                m: mdev.download()?,
+                v: vdev.download()?,
+            };
+            save_ckpt(&ckpt, &ck)?;
             if let Some(p) = jpred.as_ref() {
-                save_jepa(&jpath, cfg.d_model, a.jepa_hidden, &p.to_flat())?;
+                save_jepa(&jpath, cfg.d_model, a.jepa_hidden, &p.to_flat(), &jm, &jv)?;
             }
             let mut f = fs::File::create(format!("{}/last.txt", a.out))
                 .map_err(|e| format!("write step file: {e}"))?;
@@ -532,21 +586,39 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
-/// `JEPA1` + d + hidden + f32 LE predictor weights.
-fn save_jepa(path: &str, d: usize, hidden: usize, flat: &[f32]) -> Result<(), String> {
-    let mut buf = Vec::with_capacity(16 + flat.len() * 4);
-    buf.extend_from_slice(b"JEPA1\0\0\0");
+/// `JEPA2` + d + hidden + n + n weights + n m + n v (f32 LE). Written to `<path>.tmp`
+/// and renamed.
+fn save_jepa(
+    path: &str,
+    d: usize,
+    hidden: usize,
+    flat: &[f32],
+    m: &[f32],
+    v: &[f32],
+) -> Result<(), String> {
+    let n = flat.len();
+    if m.len() != n || v.len() != n {
+        return Err(format!("save_jepa: {n} weights, {} m, {} v", m.len(), v.len()));
+    }
+    let mut buf = Vec::with_capacity(24 + n * 12);
+    buf.extend_from_slice(b"JEPA2\0\0\0");
     buf.extend_from_slice(&(d as u32).to_le_bytes());
     buf.extend_from_slice(&(hidden as u32).to_le_bytes());
-    for v in flat {
-        buf.extend_from_slice(&v.to_le_bytes());
+    buf.extend_from_slice(&(n as u32).to_le_bytes());
+    for set in [flat, m, v] {
+        for x in set {
+            buf.extend_from_slice(&x.to_le_bytes());
+        }
     }
-    fs::write(path, &buf).map_err(|e| format!("save {path}: {e}"))
+    let tmp = format!("{path}.tmp");
+    fs::write(&tmp, &buf).map_err(|e| format!("save {tmp}: {e}"))?;
+    fs::rename(&tmp, path).map_err(|e| format!("rename {tmp} -> {path}: {e}"))
 }
 
-fn load_jepa(path: &str, d: usize, hidden: usize) -> Option<JepaPredictor> {
+/// Read a `JEPA2` predictor: `(predictor, m, v)`.
+fn load_jepa(path: &str, d: usize, hidden: usize) -> Option<(JepaPredictor, Vec<f32>, Vec<f32>)> {
     let buf = fs::read(path).ok()?;
-    if buf.len() < 16 || &buf[0..5] != b"JEPA1" {
+    if buf.len() < 24 || &buf[0..5] != b"JEPA2" {
         return None;
     }
     let u = |i: usize| -> usize {
@@ -555,14 +627,23 @@ fn load_jepa(path: &str, d: usize, hidden: usize) -> Option<JepaPredictor> {
     if u(8) != d || u(12) != hidden {
         return None;
     }
-    let n = (buf.len() - 16) / 4;
-    let flat: Vec<f32> = (0..n)
-        .map(|i| {
-            let o = 16 + i * 4;
-            f32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]])
-        })
-        .collect();
-    JepaPredictor::from_flat(d, hidden, &flat).ok()
+    let n = u(16);
+    if buf.len() < 24 + n * 12 {
+        return None;
+    }
+    let take = |off: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| {
+                let o = off + i * 4;
+                f32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]])
+            })
+            .collect()
+    };
+    let flat = take(24);
+    let m = take(24 + n * 4);
+    let v = take(24 + n * 8);
+    let p = JepaPredictor::from_flat(d, hidden, &flat).ok()?;
+    Some((p, m, v))
 }
 
 /// Pull the device weights back into the host mirror (`flat` / `w`). Only needed when a

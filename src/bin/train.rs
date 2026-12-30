@@ -220,11 +220,17 @@ fn run() -> Result<(), String> {
     fs::create_dir_all(&a.out).map_err(|e| format!("mkdir {}: {e}", a.out))?;
     let ckpt = format!("{}/last.bin", a.out);
     let mut start_step = 0usize;
-    if a.resume && Path::new(&ckpt).exists() {
-        let (s, w, mm, vv, ee) = ffhq_diffusion_rs::ckpt::load(&ckpt)?;
+    let mut resume_rng: Option<u64> = None;
+    if a.resume {
+        // --resume must not silently start over: a missing or mismatched checkpoint is an
+        // error, because the next save would overwrite the work
+        if !Path::new(&ckpt).exists() {
+            return Err(format!("--resume: {ckpt} does not exist"));
+        }
+        let (s, rng_state, w, mm, vv, ee) = ffhq_diffusion_rs::ckpt::load(&ckpt)?;
         if w.len() != n_tensors {
             return Err(format!(
-                "checkpoint has {} tensors, model has {n_tensors}",
+                "--resume: checkpoint has {} tensors, model has {n_tensors}",
                 w.len()
             ));
         }
@@ -233,8 +239,11 @@ fn run() -> Result<(), String> {
         m = mm;
         v = vv;
         ema = ee;
+        if rng_state != 0 {
+            resume_rng = Some(rng_state);
+        }
         unet::set_weights(&mut model, &weights)?;
-        println!("resumed from {ckpt} at step {s}");
+        println!("resumed from {ckpt} at step {s} (weights, m, v, ema, rng)");
     }
     println!(
         "params: {n_params} in {n_tensors} tensors; steps {start_step}..{}; tc={} wino={} f16={} db={}",
@@ -345,7 +354,10 @@ fn run() -> Result<(), String> {
     let ab = alphas_cumprod(&cosine_betas(1000, 0.008));
     let timesteps = ab.len();
     let per = cfg.in_ch * cfg.image_size * cfg.image_size;
-    let mut rng = unet::Rng::new(a.seed ^ 0x9e37_79b9_7f4a_7c15);
+    let mut rng = match resume_rng {
+        Some(r) => unet::Rng(r),
+        None => unet::Rng::new(a.seed ^ 0x9e37_79b9_7f4a_7c15),
+    };
 
     let mut ema_model = unet::random_unet(cfg.clone(), a.seed);
     let mut step = start_step;
@@ -558,7 +570,7 @@ fn run() -> Result<(), String> {
                 v[i] = v_dev[i].to_vec()?;
                 ema[i] = ema_dev[i].to_vec()?;
             }
-            ffhq_diffusion_rs::ckpt::save(&ckpt, step, &weights, &m, &v, &ema)?;
+            ffhq_diffusion_rs::ckpt::save(&ckpt, step, rng.0, &weights, &m, &v, &ema)?;
             bar.println(&format!("  checkpoint -> {ckpt}"));
         }
         if a.sample_every > 0 && step % a.sample_every == 0 {
@@ -585,7 +597,7 @@ fn run() -> Result<(), String> {
         v[i] = v_dev[i].to_vec()?;
         ema[i] = ema_dev[i].to_vec()?;
     }
-    ffhq_diffusion_rs::ckpt::save(&ckpt, step, &weights, &m, &v, &ema)?;
+    ffhq_diffusion_rs::ckpt::save(&ckpt, step, rng.0, &weights, &m, &v, &ema)?;
     println!("done: {step} steps, checkpoint at {ckpt}");
     if ffhq_diffusion_rs::prof::enabled() {
         ffhq_diffusion_rs::prof::report("training");

@@ -345,6 +345,20 @@ Parity: `batched_forward_backward_matches_single_sequences` (b=4) — loss 3.481
 3.48191, gradients worst rel 2.33e-7 against the mean of four single-sequence passes.
 The speed measurement for this phase is still to be taken.
 
+## 6f. Checkpoints and `--resume`
+
+- `LLMCKPT3`: cfg (6 u32), step, steps, warmup, lr, rng (u64), n, then n weights, n `m`
+  and n `v` (f32 LE). `LLMCKPT2` is still read (moments zero, rng 0). `LlmCkpt` carries
+  the fields; `LlmCkpt::config_mismatch` compares all six shape fields.
+- `FFHQCHK2`: same idea for the diffusion trainer (step, rng u64, tensor count, four
+  tensor sets); `FFHQCHK1` is still read with rng 0.
+- both saves write `<path>.tmp` then rename, so a killed process cannot leave a truncated
+  `last.bin`; both `--resume` paths now error on a missing or mismatched checkpoint
+  instead of silently training from scratch (the next save would overwrite the work).
+- the LLM trainer restores `m`/`v` into the device buffers with
+  `LlmDevGrads::from_flat` and the sampler RNG with `Rng(rng.0)`; the diffusion trainer
+  restores its `Rng` the same way. `jepa.bin` is `JEPA2` with the predictor's moments.
+
 ## 7. Trainer and data facts
 
 - LLM validation uses 16 **fixed** windows spread over the held-out tail and averages

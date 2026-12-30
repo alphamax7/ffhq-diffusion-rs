@@ -8,7 +8,8 @@ use ffhq_diffusion_rs::kernels;
 use ffhq_diffusion_rs::jepa::{self, JepaConfig, JepaDev, JepaDevGrads, JepaPredictor};
 use ffhq_diffusion_rs::llm_model::{
     adamw_step, backward, backward_dev, backward_dev_batch_with, backward_dev_with, forward,
-    forward_dev, forward_dev_batch, LlmConfig, LlmDev, LlmDevGrads, LlmWeights,
+    forward_dev, forward_dev_batch, load_ckpt, save_ckpt, LlmCkpt, LlmConfig, LlmDev, LlmDevGrads,
+    LlmWeights,
 };
 
 fn tiny_cfg() -> LlmConfig {
@@ -395,4 +396,44 @@ fn batched_forward_backward_matches_single_sequences() {
     );
     assert!((loss_b - loss_s).abs() < 1e-4, "loss {} vs {}", loss_b, loss_s);
     assert!(worst / scale < 1e-3, "grad diff {worst} (rel {})", worst / scale);
+}
+
+/// A checkpoint must carry everything a resume needs: weights, both AdamW moments, the
+/// sampler RNG state and the schedule settings (and refuse a different model shape).
+#[test]
+fn ckpt_round_trip_keeps_moments_rng_and_schedule() {
+    let cfg = tiny_cfg();
+    let n = cfg.n_params();
+    let flat: Vec<f32> = (0..n).map(|i| (i % 7) as f32 * 0.1).collect();
+    let m: Vec<f32> = (0..n).map(|i| (i % 5) as f32 * 0.01).collect();
+    let v: Vec<f32> = (0..n).map(|i| (i % 3) as f32 * 0.001).collect();
+    let ck = LlmCkpt {
+        cfg,
+        step: 123,
+        steps: 2000,
+        warmup: 100,
+        lr: 3e-4,
+        rng: 0x1234_5678_9abc_def0,
+        flat: flat.clone(),
+        m: m.clone(),
+        v: v.clone(),
+    };
+    let path = std::env::temp_dir().join("ffhq_llm_ckpt_test.bin");
+    let p = path.to_str().unwrap().to_string();
+    save_ckpt(&p, &ck).unwrap();
+    let back = load_ckpt(&p).unwrap();
+    assert_eq!(back.step, 123);
+    assert_eq!(back.steps, 2000);
+    assert_eq!(back.warmup, 100);
+    assert!((back.lr - 3e-4).abs() < 1e-12, "lr {}", back.lr);
+    assert_eq!(back.rng, 0x1234_5678_9abc_def0);
+    assert_eq!(back.flat, flat, "weights");
+    assert_eq!(back.m, m, "adamw m");
+    assert_eq!(back.v, v, "adamw v");
+    assert!(back.config_mismatch(&cfg).is_none());
+    let mut other = cfg;
+    other.n_heads = 8;
+    assert!(back.config_mismatch(&other).is_some(), "shape change must be rejected");
+    let _ = std::fs::remove_file(&p);
+    let _ = std::fs::remove_file(format!("{p}.tmp"));
 }
