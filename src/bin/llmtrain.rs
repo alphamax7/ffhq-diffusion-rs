@@ -361,18 +361,18 @@ fn run() -> Result<(), String> {
     // the GPU for the whole run. Per step nothing crosses PCIe except one float (the
     // gradient norm) and one float (the loss); the host `flat`/`w` are refreshed only
     // when a checkpoint or a sample needs them.
-    let mut dev = LlmDev::upload(&gpu, &cfg, &w)?;
+    let dev = LlmDev::upload(&gpu, &cfg, &w)?;
     let mut dgrads = LlmDevGrads::zeros(&gpu, &cfg)?;
-    let mut mdev = match resume_m.as_ref() {
+    let mdev = match resume_m.as_ref() {
         Some(m) => LlmDevGrads::from_flat(&gpu, &cfg, m)?,
         None => LlmDevGrads::zeros(&gpu, &cfg)?,
     };
-    let mut vdev = match resume_v.as_ref() {
+    let vdev = match resume_v.as_ref() {
         Some(v) => LlmDevGrads::from_flat(&gpu, &cfg, v)?,
         None => LlmDevGrads::zeros(&gpu, &cfg)?,
     };
-    let mut norm_acc = Buffer::zeros(&gpu, 1)?;
-    let mut loss_acc = Buffer::zeros(&gpu, 1)?;
+    let norm_acc = Buffer::zeros(&gpu, 1)?;
+    let loss_acc = Buffer::zeros(&gpu, 1)?;
 
     let mut rng = match resume_rng {
         Some(r) => Rng(r),
@@ -409,7 +409,7 @@ fn run() -> Result<(), String> {
         // the JEPA term is per sequence: its target must stay inside one sequence
         let dh_extra = if let (Some(jd), Some(jg)) = (jdev.as_ref(), jgrads.as_mut()) {
             let per = a.seq * cfg.d_model;
-            let mut dh_all = Buffer::zeros(&gpu, a.batch * per)?;
+            let dh_all = Buffer::zeros(&gpu, a.batch * per)?;
             for bi in 0..a.batch {
                 let off = bi * per;
                 let hptr = cache.hf.ptr() + (off * 4) as u64;
@@ -649,7 +649,7 @@ fn load_jepa(path: &str, d: usize, hidden: usize) -> Option<(JepaPredictor, Vec<
 /// Pull the device weights back into the host mirror (`flat` / `w`). Only needed when a
 /// checkpoint or a sample is written; the training loop never reads them.
 fn refresh_host(
-    gpu: &Gpu,
+    _gpu: &Gpu,
     cfg: &LlmConfig,
     dev: &LlmDev,
     flat: &mut Vec<f32>,
