@@ -492,6 +492,8 @@ cargo test --release -- --nocapture        # 11 milestones + llm + llm_model + p
 - `FFHQ_PROFILE=1` times 58 call sites (`src/prof.rs`) and prints a sorted table at the
   end of a training run. Every timed op is followed by a sync (~0.44 ms), so the profiled
   step time is ~220 ms longer than the real one: compare shares, not totals.
+- LLM trainer: 347 ms/step at `--size large` batch 8 after the device-resident work
+  (753 before), 54.8 ms at batch 1 (514 before); fixed cost 13 ms, per-sequence 41.8 ms.
 - Current numbers: ~311 ms/step at batch 8 (fwd ~65, bwd ~200, opt 1.4, sync 9), though
   runs drift 30-50 % with GPU clocks; conv3 kernel-only 0.12 ms; see `FINDINGS.md` §6 for
   the full table and the per-op profile.

@@ -25,7 +25,7 @@ Full usage guide (every flag, the data format, the library API, examples):
 | --- | --- |
 | `src/gpu.rs` | raw CUDA driver API bindings: driver load, context, buffer pool (size-indexed), cached modules/functions, kernel launch |
 | `src/kernels.rs` | launchers for every kernel (PTX lives in `ptx/`, one file per kernel) |
-| `ptx/` | 93 `.ptx` files, loaded with `include_str!` |
+| `ptx/` | 97 `.ptx` files (101 kernel entries), loaded with `include_str!` |
 | `src/diffusion.rs` | cosine beta schedule, alphas_cumprod, q_sample (pure CPU maths) |
 | `src/unet.rs` | the UNet: weights, device-resident forward/backward, `WeightCache`, `KernelPlan` |
 | `src/data.rs` | flat binary image reader for the trainer |
@@ -37,10 +37,10 @@ Full usage guide (every flag, the data format, the library API, examples):
 | `src/bin/sample.rs` | the DDIM sampler (device NHWC forward, built-in PNG encoder) |
 | `src/llm.rs`, `src/llm_model.rs`, `src/bin/llmtrain.rs`, `src/bin/llmsample.rs` | LLM ops and a tiny decoder-only LLM (RMSNorm/RoPE/SwiGLU, KV-cached sampling) |
 | `tests/{conv,norm,attn,optim,sampler,unet,milestones}.rs` | the 11 milestone tests, split per topic, shared helpers in `tests/common/mod.rs` |
-| `tests/llm.rs`, `tests/llm_model.rs` | LLM kernel parity (5) and a forward/backward/overfit test |
+| `tests/llm.rs`, `tests/llm_model.rs` | LLM kernel parity (5) and 9 model tests: host/device parity, finite-difference gradients, device AdamW, batched-vs-single, JEPA |
 | `tests/ptx_lint.rs` | static checks over every `ptx/*.ptx`: header, entry, `.maxntid`, labels, register bounds |
 | `tests/device_train.rs` | the trainer's own path (device-bound weights, GradSink, fused AdamW) vs the host reference |
-| `tests/bench.rs` | timings (`#[ignore]`): ops, UNet, `bench_sweep`, `diag_occupancy`, `diag_f16`, `bench_sample` |
+| `tests/bench.rs` | timings (`#[ignore]`): ops, UNet, `bench_sweep`, `diag_occupancy`, `diag_f16`, `bench_sample`, `bench_dw_split` |
 | `tools/export_bin.py` | packs an image folder into the flat binary the trainer reads (thread pool) |
 | `AUDIT.md` | the architecture/performance audit and its ranked roadmap |
 
@@ -58,7 +58,7 @@ Full usage guide (every flag, the data format, the library API, examples):
 | m11 | DDIM sampler parity | done |
 | m12 | training step parity: loss + weight deltas | done |
 | — | `gemm_tf32_matches_fp32`, `unet_tc_matches_fp32` | done |
-| — | `device_train` (trainer path vs host reference), `ptx_lint` (93 files, 97 entries) | done |
+| — | `device_train` (trainer path vs host reference), `ptx_lint` (97 files, 101 entries) | done |
 | — | 5 lib tests: 3 progress + 2 RNG (range, unit variance) | done |
 
 The GPU tests print `SKIP ...` and pass when no CUDA driver is present, so the suite is
@@ -115,6 +115,14 @@ What got it there:
 - **time projection on device** — `tp = t_silu @ tp_w^T + tp_b` and its backward as gemms
   plus `colsum_rows`; replaced 18 host loops and 18 device-to-host syncs per backward
   with one download
+
+## LLM trainer (same kernels)
+
+`llmtrain` trains the tiny decoder-only LLM on byte-level TinyStories. It is device-resident:
+weights, gradients and AdamW moments stay on the GPU, the whole batch runs as one pass
+(`batch * seq` rows, `batch * heads` attention blocks), and only two floats come back per
+step (gradient norm, loss). Measured on the 3050 at `--size large`, batch 8: 347 ms/step
+(753 before the device-resident work), 596 GFLOP/s, 2 949 tokens/s.
 
 ## Notes
 

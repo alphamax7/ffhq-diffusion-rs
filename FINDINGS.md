@@ -138,6 +138,8 @@ Tolerances in the tests: 1e-5 for fp32 forward parity, 1e-4 for the fp32 conv te
 | loss 111 instead of 55 after `--autotune` | the autotuner picked f16 for every shape; activations exceed the f16 range | 003f698 |
 | loss stuck at 1.694–1.697, `corr ≈ 0`, `p_rms ≈ 0.04`, every initial weight ≤ 0 | `next_u32` returned `state >> 33` (31 bits), so `next_f32` (`>> 8` of that, /2²⁴) covered **[0, 0.5)**: the noise had variance 1 + ln 2 = 1.693 (so "predict nothing" scored 1.693) and `vec()` put every weight in [−bound, 0) | b2fa73a |
 | llm: layer gradients wrong but the overfit loss still fell | two transposed `gemm_tc` operands in `backward` (lm head `d_hf` used `embed_t`, attention `dQ` used `kt`); the embedding path was correct, so the loss still went down | 79c6a5a |
+| llm: device gradients differed from host by rel 9e-4, then 1e-9 after the fix | `rmsnorm_bwd_raw` accumulates `dw` with atomics, so `d_norm_f` / `d_mlp_norm` / `d_attn_norm` must start at zero; they were `gpu.alloc` (pooled, dirty). A fresh `cuMemAlloc` is zeroed, which hid it in the parity test | 1af90c2 |
+| llm: device JEPA loss differed from host only by tf32 | fine — `jepa_device_matches_host`: loss 0.98734 vs 0.98732, dh rel 6.0e-4 | — |
 | llm: final-norm gradient wrong | `backward` called `rmsnorm_bwd` with the post-norm `hf` instead of the pre-norm `x` (the kernel needs x) | — |
 | llm trainer ~1 s/step | host-orchestrated path: ~330 ops per sequence, each uploading and downloading (one sync per op, ~2 600 per step at batch 8); fixed by the device-resident `forward_dev`/`backward_dev` + `LlmDev`/`LlmDevGrads` | — |
 | initial loss 55 instead of ~2 (output RMS 7.4) | every weight was a fixed U(−0.05, 0.05) ignoring fan_in; PyTorch uses Kaiming U(−1/√fan_in) and zero-inits the attention `proj` | a008c7f |
@@ -307,6 +309,21 @@ norm and the loss.
 - the host `flat` / `LlmWeights` are refreshed only when a checkpoint or a sample is
   written (`refresh_host`)
 
+Measured (large, `--steps 100 --val-every 0 --jepa-lambda 0`):
+
+| | before | after phase 1+2 |
+| --- | --- | --- |
+| batch 1 | 514 ms/step | **54.8** |
+| batch 8 | 753 ms/step | **347.3** |
+| fixed cost per step | ~480 ms | **13.0 ms** |
+| per-sequence cost | — | 41.8 ms |
+| effective rate | 275 GFLOP/s | **596 GFLOP/s** |
+| tokens/s (batch 8) | 1 360 | **2 949** |
+
+The fixed cost is the two float reads, the fill/sumsq/scale passes over 135 MB and the
+~80 `adamw_step_raw` launches. Tests: `device_adamw_matches_host` (p 6.0e-8, m 1.5e-8,
+v 5.8e-11), `fill_and_sumsq_kernels`.
+
 ## 6e. LLM trainer: batched sequences (speedup phase 3)
 
 One pass over the whole batch (`batch * seq` rows) instead of one pass per sequence.
@@ -323,6 +340,10 @@ One pass over the whole batch (`batch * seq` rows) instead of one pass per seque
   `hf`), because its target `t + horizon` must not cross a sequence boundary
 - the pool cap went from 256 MB to 768 MB: a batched large step frees ~420 MB of
   activation buffers, which must be reused rather than `cuMemFree`d every step
+
+Parity: `batched_forward_backward_matches_single_sequences` (b=4) — loss 3.48191 vs
+3.48191, gradients worst rel 2.33e-7 against the mean of four single-sequence passes.
+The speed measurement for this phase is still to be taken.
 
 ## 7. Trainer and data facts
 
@@ -379,7 +400,7 @@ keeps the op-level timing harness, `bench_sweep`, `diag_shapes`, `diag_occupancy
 (regs / shared / blocks per SM from the driver) and `diag_f16`. `tests/llm.rs` (5 kernel
 parity tests) and `tests/llm_model.rs` (overfit on one batch) cover the LLM stack.
 `tests/ptx_lint.rs` checks every `.ptx` file without a GPU: header lines, entry name,
-`.maxntid`, branch targets, register bounds (93 files, 97 entries). `tests/device_train.rs`
+`.maxntid`, branch targets, register bounds (97 files, 101 entries). `tests/device_train.rs`
 compares the trainer's own path (device-bound weights, GradSink, fused AdamW) with the host
 reference; `bench_dw_split` A/Bs the split-K dW kernels in one process. The lib tests are 3
 progress tests + 2 RNG tests (range and unit variance).
@@ -406,3 +427,6 @@ The PTX kernels themselves live in `ptx/*.ptx` and are pulled in with `include_s
   (see rule 15); per-tensor scaling would be needed to use them.
 - Multi-output dX+dW conv: analysed and rejected with the current tiling (see §6); the
   bias gradient is already fused into the dW kernel.
+- LLM trainer, phase 4 of the speedup plan: 16-byte `cp.async` and 64x64 tiles in
+  `gemm_tc` (97 % of the LLM FLOPs are linear-layer gemms; the effective rate is 596
+  GFLOP/s today). Measure the batched step first (phase 3).
