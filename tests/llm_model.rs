@@ -7,8 +7,8 @@ use ffhq_diffusion_rs::gpu::Buffer;
 use ffhq_diffusion_rs::kernels;
 use ffhq_diffusion_rs::jepa::{self, JepaConfig, JepaDev, JepaDevGrads, JepaPredictor};
 use ffhq_diffusion_rs::llm_model::{
-    adamw_step, backward, backward_dev, backward_dev_with, forward, forward_dev, LlmConfig,
-    LlmDev, LlmDevGrads, LlmWeights,
+    adamw_step, backward, backward_dev, backward_dev_batch_with, backward_dev_with, forward,
+    forward_dev, forward_dev_batch, LlmConfig, LlmDev, LlmDevGrads, LlmWeights,
 };
 
 fn tiny_cfg() -> LlmConfig {
@@ -337,4 +337,62 @@ fn fill_and_sumsq_kernels() {
     kernels::fill_f32_raw(&gpu, bf.ptr(), n, 0.0).unwrap();
     let z = bf.to_vec().unwrap();
     assert!(z.iter().all(|v| *v == 0.0), "fill did not zero");
+}
+
+/// Phase 3 check: a batched pass over B sequences must give the mean of B single-sequence
+/// passes (loss and every gradient), with the RoPE positions and the causal mask
+/// restarting at every sequence.
+#[test]
+fn batched_forward_backward_matches_single_sequences() {
+    let Ok(gpu) = Gpu::new() else {
+        println!("SKIP llm_model: no CUDA driver here");
+        return;
+    };
+    let cfg = tiny_cfg();
+    let w = LlmWeights::init(&cfg, 7);
+    let dev = LlmDev::upload(&gpu, &cfg, &w).unwrap();
+    let (b, t) = (4usize, cfg.seq);
+    let mut tokens: Vec<u32> = Vec::new();
+    let mut targets: Vec<u32> = Vec::new();
+    for bi in 0..b {
+        for i in 0..t {
+            tokens.push(((i * 7 + bi * 5 + 3) % cfg.vocab) as u32);
+            targets.push(((i * 7 + bi * 5 + 4) % cfg.vocab) as u32);
+        }
+    }
+
+    // batched
+    let acc = Buffer::zeros(&gpu, 1).unwrap();
+    let cache = forward_dev_batch(&gpu, &cfg, &dev, &tokens, &targets, b, t, &acc).unwrap();
+    let loss_b = acc.to_vec().unwrap()[0];
+    let mut gb = LlmDevGrads::zeros(&gpu, &cfg).unwrap();
+    backward_dev_batch_with(&gpu, &cfg, &dev, &cache, &mut gb, None).unwrap();
+    let grad_b = gb.download().unwrap();
+
+    // the same sequences one at a time
+    let mut gs = LlmDevGrads::zeros(&gpu, &cfg).unwrap();
+    let mut loss_s = 0f32;
+    for bi in 0..b {
+        let tk = &tokens[bi * t..(bi + 1) * t];
+        let tg = &targets[bi * t..(bi + 1) * t];
+        let (l, c) = forward_dev(&gpu, &cfg, &dev, tk, tg).unwrap();
+        loss_s += l;
+        backward_dev(&gpu, &cfg, &dev, &c, &mut gs).unwrap();
+    }
+    let loss_s = loss_s / b as f32;
+    let grad_s = gs.download().unwrap();
+
+    // the batched gradient is the mean over b sequences: compare with grad_s / b
+    let worst = grad_b
+        .iter()
+        .zip(&grad_s)
+        .map(|(a, s)| (a - s / b as f32).abs())
+        .fold(0f32, f32::max);
+    let scale = grad_b.iter().map(|v| v.abs()).fold(0f32, f32::max).max(1e-9);
+    println!(
+        "batched b={b}: loss {loss_b:.5} vs single {loss_s:.5}; grads worst {worst:.2e} (rel {:.2e})",
+        worst / scale
+    );
+    assert!((loss_b - loss_s).abs() < 1e-4, "loss {} vs {}", loss_b, loss_s);
+    assert!(worst / scale < 1e-3, "grad diff {worst} (rel {})", worst / scale);
 }

@@ -40,7 +40,7 @@ pub mod device;
 pub mod loss;
 pub mod predictor;
 
-pub use device::{jepa_term_dev, JepaDev, JepaDevGrads};
+pub use device::{jepa_term_dev, jepa_term_dev_ptr, JepaDev, JepaDevGrads};
 pub use loss::{baseline_cosine, collapse_stats, cosine_loss, cosine_loss_grad};
 pub use predictor::JepaPredictor;
 

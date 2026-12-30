@@ -10,8 +10,8 @@ use ffhq_diffusion_rs::jepa::{self, JepaConfig, JepaDev, JepaDevGrads, JepaPredi
 use ffhq_diffusion_rs::gpu::Buffer;
 use ffhq_diffusion_rs::kernels;
 use ffhq_diffusion_rs::llm_model::{
-    adamw_step, backward_dev_with, forward_dev, forward_dev_acc, generate, load_ckpt, save_ckpt,
-    LlmConfig, LlmDev, LlmDevGrads, LlmWeights,
+    adamw_step, backward_dev_batch_with, forward_dev, forward_dev_batch, generate, load_ckpt,
+    save_ckpt, LlmConfig, LlmDev, LlmDevGrads, LlmWeights,
 };
 use ffhq_diffusion_rs::print_version;
 use ffhq_diffusion_rs::progress::Progress;
@@ -351,33 +351,47 @@ fn run() -> Result<(), String> {
             jgrads = Some(JepaDevGrads::zeros(&gpu, cfg.d_model, a.jepa_hidden)?);
         }
         let mut jloss_sum = 0f32;
+        // one batched pass over the whole batch: `batch` sequences of `seq` tokens, so the
+        // linear layers see batch*seq rows and attention runs batch*heads blocks
+        let mut tokens: Vec<u32> = Vec::with_capacity(a.batch * a.seq);
+        let mut targets: Vec<u32> = Vec::with_capacity(a.batch * a.seq);
         for _ in 0..a.batch {
             let pos = rng.below(train_len - a.seq - 1);
-            let (tokens, targets) = corpus.window(pos, a.seq)?;
-            // the loss goes into a device accumulator: no sync per sequence
-            let cache = forward_dev_acc(&gpu, &cfg, &dev, &tokens, &targets, &loss_acc)?;
-            // the JEPA term runs on the device: h = cache.hf never leaves the GPU and the
-            // gradient comes back as a device buffer
-            let dh_extra = if let (Some(jd), Some(jg)) = (jdev.as_ref(), jgrads.as_mut()) {
-                let (jl, dh) =
-                    jepa::jepa_term_dev(&gpu, jd, &cache.hf, a.seq, cfg.d_model, &jcfg, jg)?;
-                jloss_sum += jl;
-                Some(dh)
-            } else {
-                None
-            };
-            backward_dev_with(&gpu, &cfg, &dev, &cache, &mut dgrads, dh_extra.as_ref())?;
+            let (tk, tg) = corpus.window(pos, a.seq)?;
+            tokens.extend_from_slice(&tk);
+            targets.extend_from_slice(&tg);
         }
+        let cache =
+            forward_dev_batch(&gpu, &cfg, &dev, &tokens, &targets, a.batch, a.seq, &loss_acc)?;
+        // the JEPA term is per sequence: its target must stay inside one sequence
+        let dh_extra = if let (Some(jd), Some(jg)) = (jdev.as_ref(), jgrads.as_mut()) {
+            let per = a.seq * cfg.d_model;
+            let mut dh_all = Buffer::zeros(&gpu, a.batch * per)?;
+            for bi in 0..a.batch {
+                let off = bi * per;
+                let hptr = cache.hf.ptr() + (off * 4) as u64;
+                let (jl, dh) = jepa::jepa_term_dev_ptr(
+                    &gpu, jd, hptr, a.seq, cfg.d_model, &jcfg, jg,
+                )?;
+                jloss_sum += jl;
+                dh.copy_slice_to(0, &dh_all, off, per)?;
+            }
+            Some(dh_all)
+        } else {
+            None
+        };
+        backward_dev_batch_with(&gpu, &cfg, &dev, &cache, &mut dgrads, dh_extra.as_ref())?;
         // gradient scale and global-norm clip on the device
         kernels::fill_f32_raw(&gpu, norm_acc.ptr(), 1, 0.0)?;
         for b in dgrads.each() {
             kernels::sumsq_f32_raw(&gpu, b.ptr(), norm_acc.ptr(), b.len)?;
         }
-        let scale = 1.0 / a.batch as f32;
-        let norm = norm_acc.to_vec()?[0].max(0.0).sqrt() * scale; // ||mean gradient||
-        let mut factor = scale;
+        // the batched cross-entropy divides by rows = batch*seq, so the gradient is
+        // already a batch mean: no extra 1/batch
+        let norm = norm_acc.to_vec()?[0].max(0.0).sqrt();
+        let mut factor = 1.0f32;
         if norm > 1.0 {
-            factor /= norm;
+            factor = 1.0 / norm;
         }
         if factor != 1.0 {
             for b in dgrads.each() {
@@ -440,7 +454,7 @@ fn run() -> Result<(), String> {
             }
         }
 
-        let loss = loss_acc.to_vec()?[0] * scale;
+        let loss = loss_acc.to_vec()?[0];
         run_loss += loss;
         run_n += 1;
         let ms_step = t0.elapsed().as_secs_f64() * 1000.0 / (step + 1 - start_step) as f64;

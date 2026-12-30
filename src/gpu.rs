@@ -177,7 +177,7 @@ impl Cuda {
 
     /// Return a block to the pool (or really free it when the pool is full).
     fn pool_give(&self, ptr: CUdeviceptr, floats: usize) {
-        const POOL_FLOATS: usize = 64 * 1024 * 1024; // 256 MB
+        const POOL_FLOATS: usize = 192 * 1024 * 1024; // 768 MB (a batched LLM step frees ~420 MB of activations)
         if self.pool_floats.get() + floats > POOL_FLOATS {
             unsafe { (self.cuMemFree)(ptr) };
             return;

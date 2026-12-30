@@ -483,6 +483,9 @@ cargo test --release -- --nocapture        # 11 milestones + llm + llm_model + p
   (`bench_dw_split`): 1.53x for the 3x3, 2.99x for the 1x1. The bias gradient is fused
   into the split dW kernel, so the separate `conv3_nhwc_db_raw` launch is gone when the
   split path is used (the `db` buffers are zero-initialised).
+- `llmtrain` runs one batched forward/backward over the whole batch (`batch * seq` rows,
+  `batch * heads` attention blocks) instead of one pass per sequence; the JEPA term stays
+  per sequence (its target must not cross a sequence boundary).
 - `llmtrain` keeps weights, gradients and the AdamW moments on the device: per step only
   two floats come back (the global gradient norm and the loss); the host `flat` copy is
   refreshed only for a checkpoint or a sample.

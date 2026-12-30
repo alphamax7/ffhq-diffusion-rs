@@ -307,6 +307,23 @@ norm and the loss.
 - the host `flat` / `LlmWeights` are refreshed only when a checkpoint or a sample is
   written (`refresh_host`)
 
+## 6e. LLM trainer: batched sequences (speedup phase 3)
+
+One pass over the whole batch (`batch * seq` rows) instead of one pass per sequence.
+
+- row-wise ops (RMSNorm, linear layers, SwiGLU, RoPE, lm head, cross-entropy) see
+  `rows = b * t`: for large at batch 8 that is 1024 rows instead of 128
+- attention runs `b * h` blocks of `[t, t]`: `nhwc_to_bhnd` on the `[b*t, d]` buffer
+  gives `[b*h, t, hd]`, one block index `blk = b*h + h`, the causal mask and the softmax
+  stay per block, and `bhnd_to_nhwc` returns `[b*t, d]`
+- RoPE positions restart at every sequence (the table is `rows * h` rows)
+- cross-entropy divides by its row count, so the gradient is already a batch mean: the
+  trainer no longer scales by 1/batch (the loss accumulator is the mean over all rows)
+- JEPA stays per sequence (`jepa_term_dev_ptr` scores a `[t, d]` slice of the batched
+  `hf`), because its target `t + horizon` must not cross a sequence boundary
+- the pool cap went from 256 MB to 768 MB: a batched large step frees ~420 MB of
+  activation buffers, which must be reused rather than `cuMemFree`d every step
+
 ## 7. Trainer and data facts
 
 - LLM validation uses 16 **fixed** windows spread over the held-out tail and averages

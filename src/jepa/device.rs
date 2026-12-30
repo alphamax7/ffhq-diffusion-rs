@@ -96,13 +96,27 @@ pub fn jepa_term_dev(
     cfg: &JepaConfig,
     grads: &mut JepaDevGrads,
 ) -> Result<(f32, Buffer), String> {
-    cfg.check(rows)?;
     if h.len != rows * d {
         return Err(format!(
             "jepa_term_dev: h has {} values, expected {}x{}",
             h.len, rows, d
         ));
     }
+    jepa_term_dev_ptr(gpu, w, h.ptr(), rows, d, cfg, grads)
+}
+
+/// [`jepa_term_dev`] on a raw device pointer — used to score one sequence inside a
+/// batched `[b*t, d]` hidden-state buffer (the target must not cross a sequence boundary).
+pub fn jepa_term_dev_ptr(
+    gpu: &Gpu,
+    w: &JepaDev,
+    h: CUdeviceptr,
+    rows: usize,
+    d: usize,
+    cfg: &JepaConfig,
+    grads: &mut JepaDevGrads,
+) -> Result<(f32, Buffer), String> {
+    cfg.check(rows)?;
     if w.d != d {
         return Err(format!(
             "jepa_term_dev: predictor is for d={}, hidden states are d={}",
@@ -111,8 +125,8 @@ pub fn jepa_term_dev(
     }
     let hd = w.hidden;
     let n = rows - cfg.horizon;
-    let x = h.ptr();
-    let target = h.ptr() + (cfg.horizon * d * 4) as u64;
+    let x = h;
+    let target = h + (cfg.horizon * d * 4) as u64;
 
     // forward: z = x @ w1 + b1, act = silu(z), pred = act @ w2 + b2
     let z = gpu.alloc(n * hd)?;
