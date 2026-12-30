@@ -1186,7 +1186,7 @@ pub fn backward_dev_with(
     k::add_f32_raw(gpu, g.embed.ptr(), d_embed_h.ptr(), g.embed.ptr(), cfg.vocab * d)?;
 
     let mut dx = gpu.alloc(t * d)?;
-    let d_norm_f = gpu.alloc(d)?;
+    let d_norm_f = Buffer::zeros(gpu, d)?; // rmsnorm_bwd adds into dw
     llm::rmsnorm_bwd_raw(
         gpu,
         c.x_final.ptr(),
@@ -1218,7 +1218,7 @@ pub fn backward_dev_with(
         let dh2 = gpu.alloc(t * d)?;
         k::add_f32_raw(gpu, dh2_g.ptr(), dh2_u.ptr(), dh2.ptr(), t * d)?;
         let dx_mid_mlp = gpu.alloc(t * d)?;
-        let d_mlp_norm = gpu.alloc(d)?;
+        let d_mlp_norm = Buffer::zeros(gpu, d)?; // rmsnorm_bwd adds into dw
         llm::rmsnorm_bwd_raw(
             gpu,
             lc.x_mid.ptr(),
@@ -1295,7 +1295,7 @@ pub fn backward_dev_with(
         k::add_f32_raw(gpu, dh1.ptr(), dh1_v.ptr(), dh1.ptr(), t * d)?;
 
         let dx_in = gpu.alloc(t * d)?;
-        let d_attn_norm = gpu.alloc(d)?;
+        let d_attn_norm = Buffer::zeros(gpu, d)?; // rmsnorm_bwd adds into dw
         llm::rmsnorm_bwd_raw(
             gpu,
             lc.x_in.ptr(),

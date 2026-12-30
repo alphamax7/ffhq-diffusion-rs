@@ -236,3 +236,40 @@ fn jepa_device_matches_host() {
     println!("jepa dparams: worst abs {worstp:.2e} (rel {:.2e})", worstp / scalep);
     assert!(worstp / scalep < 5e-2, "dparams diff {worstp} rel {}", worstp / scalep);
 }
+
+/// Kernels that accumulate with atomics (`rmsnorm_bwd`'s dw, the embedding scatter) need
+/// a zeroed output buffer. `gpu.alloc` hands back recycled, dirty pool blocks, so run the
+/// backward twice into fresh gradient buffers: a dirty buffer would change the second
+/// result.
+#[test]
+fn device_backward_is_stable_across_repeated_calls() {
+    let Ok(gpu) = Gpu::new() else {
+        println!("SKIP llm_model: no CUDA driver here");
+        return;
+    };
+    let cfg = tiny_cfg();
+    let w = LlmWeights::init(&cfg, 7);
+    let tokens: Vec<u32> = (0..cfg.seq).map(|i| ((i * 7) % cfg.vocab) as u32).collect();
+    let targets: Vec<u32> = (0..cfg.seq).map(|i| ((i * 7 + 1) % cfg.vocab) as u32).collect();
+
+    let dev = LlmDev::upload(&gpu, &cfg, &w).unwrap();
+    let (_l, cache) = forward_dev(&gpu, &cfg, &dev, &tokens, &targets).unwrap();
+
+    let mut g1 = LlmDevGrads::zeros(&gpu, &cfg).unwrap();
+    backward_dev(&gpu, &cfg, &dev, &cache, &mut g1).unwrap();
+    let a = g1.download().unwrap();
+    drop(g1); // returns its buffers to the pool, now dirty
+
+    let mut g2 = LlmDevGrads::zeros(&gpu, &cfg).unwrap();
+    backward_dev(&gpu, &cfg, &dev, &cache, &mut g2).unwrap();
+    let b = g2.download().unwrap();
+
+    let worst = a.iter().zip(&b).map(|(x, y)| (x - y).abs()).fold(0f32, f32::max);
+    let scale = a.iter().map(|v| v.abs()).fold(0f32, f32::max).max(1e-9);
+    println!("repeat backward: worst grad diff {worst:.2e} (rel {:.2e})", worst / scale);
+    assert!(
+        worst / scale < 1e-4,
+        "gradients changed on a repeat call: {worst} (rel {})",
+        worst / scale
+    );
+}
