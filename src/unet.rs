@@ -539,11 +539,8 @@ pub enum BlockCache {
 }
 
 pub struct UnetCache {
-    // time-path values stay on the host (tiny); everything else is device-resident
-    pub emb: Vec<f32>,
-    pub y1: Vec<f32>,
-    pub z1: Vec<f32>,
-    pub temb: Vec<f32>,
+    // the time path is device-resident too (see TimeDev)
+    pub time: TimeDev,
     pub x_in: Buffer,
     pub down: Vec<Vec<BlockCache>>,
     pub mid1: BlockCache,
@@ -671,8 +668,9 @@ impl UnetGrads {
 }
 
 /// Time embedding for one timestep per sample: every returned vector is `n`-concatenated.
-fn time_embedding_cache_ts(m: &Unet, ts: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
-    let td = m.cfg.time_dim;
+/// The sinusoidal timestep embedding (n, td) on the host: the only part of the time path
+/// that is cheaper to compute than to upload.
+fn time_embedding_sin_cos(ts: &[f32], td: usize) -> Vec<f32> {
     let n = ts.len();
     let half = td / 2;
     let mut emb = vec![0f32; n * td];
@@ -685,19 +683,128 @@ fn time_embedding_cache_ts(m: &Unet, ts: &[f32]) -> (Vec<f32>, Vec<f32>, Vec<f32
             emb[s * td + half + i] = arg.cos();
         }
     }
+    emb
+}
+
+/// The time path on the device: the sin/cos embedding, both MLP layers and `silu(temb)`
+/// (one buffer shared by every resblock's time projection).
+pub struct TimeDev {
+    pub emb: Buffer,    // (n, td)
+    pub y1: Buffer,     // (n, td4)
+    pub z1: Buffer,     // (n, td4)
+    pub temb: Buffer,   // (n, td)
+    pub t_silu: Buffer, // (n, td)
+}
+
+/// Time MLP forward on the device: `y1 = emb @ w1ᵀ + b1`, `z1 = silu(y1)`,
+/// `temb = z1 @ w2ᵀ + b2`, `t_silu = silu(temb)`.
+fn time_mlp_fwd_dev(
+    gpu: &Gpu,
+    m: &Unet,
+    ts: &[f32],
+    n: usize,
+    tc: bool,
+    wc: &mut WeightCache,
+) -> Result<TimeDev, String> {
+    let td = m.cfg.time_dim;
     let td4 = td * 4;
-    let mut y1 = vec![0f32; n * td4];
-    for s in 0..n {
-        let y = linear_host(&emb[s * td..(s + 1) * td], &m.time_w1, &m.time_b1, td4, td);
-        y1[s * td4..(s + 1) * td4].copy_from_slice(&y);
+    let emb = Buffer::from_slice(gpu, &time_embedding_sin_cos(ts, td))?;
+
+    let w1t = wc.wt_1x1(gpu, &m.time_w1, td, td4)?;
+    let y1 = gpu.alloc(n * td4)?;
+    if tc {
+        kernels::gemm_tc_raw(gpu, emb.ptr(), w1t, y1.ptr(), n, td4, td)?;
+    } else {
+        kernels::gemm_fp32_raw(gpu, emb.ptr(), w1t, y1.ptr(), n, td4, td)?;
     }
-    let z1: Vec<f32> = y1.iter().map(|v| silu_scalar(*v)).collect();
-    let mut temb = vec![0f32; n * td];
-    for s in 0..n {
-        let e = linear_host(&z1[s * td4..(s + 1) * td4], &m.time_w2, &m.time_b2, td, td4);
-        temb[s * td..(s + 1) * td].copy_from_slice(&e);
+    let b1 = wc.ptr(gpu, &m.time_b1)?;
+    kernels::bias_add_nhwc_raw(gpu, y1.ptr(), b1, n * td4, td4)?;
+    let z1 = gpu.alloc(n * td4)?;
+    kernels::silu_fwd_raw(gpu, y1.ptr(), z1.ptr(), n * td4)?;
+
+    let w2t = wc.wt_1x1(gpu, &m.time_w2, td4, td)?;
+    let temb = gpu.alloc(n * td)?;
+    if tc {
+        kernels::gemm_tc_raw(gpu, z1.ptr(), w2t, temb.ptr(), n, td, td4)?;
+    } else {
+        kernels::gemm_fp32_raw(gpu, z1.ptr(), w2t, temb.ptr(), n, td, td4)?;
     }
-    (temb, emb, y1, z1)
+    let b2 = wc.ptr(gpu, &m.time_b2)?;
+    kernels::bias_add_nhwc_raw(gpu, temb.ptr(), b2, n * td, td)?;
+    let t_silu = gpu.alloc(n * td)?;
+    kernels::silu_fwd_raw(gpu, temb.ptr(), t_silu.ptr(), n * td)?;
+
+    Ok(TimeDev {
+        emb,
+        y1,
+        z1,
+        temb,
+        t_silu,
+    })
+}
+
+/// Time MLP backward on the device: `g_w2 = d_tembᵀ @ z1`, `g_b2 = colsum(d_temb)`,
+/// `dz1 = d_temb @ w2`, `dy1 = silu'(y1) dz1`, `g_w1 = dy1ᵀ @ emb`, `g_b1 = colsum(dy1)`.
+/// With a sink the four gradients go straight into slots 0..3 and empty vectors come back.
+#[allow(clippy::too_many_arguments)]
+fn time_mlp_bwd_dev(
+    gpu: &Gpu,
+    m: &Unet,
+    t: &TimeDev,
+    d_silu_acc: CUdeviceptr,
+    n: usize,
+    tc: bool,
+    wc: &mut WeightCache,
+    sink: Option<&GradSink>,
+) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>), String> {
+    let td = m.cfg.time_dim;
+    let td4 = td * 4;
+    let d_temb = gpu.alloc(n * td)?;
+    kernels::silu_bwd_raw(gpu, t.temb.ptr(), d_silu_acc, d_temb.ptr(), n * td)?;
+
+    let dt_t = gpu.alloc(td * n)?;
+    kernels::transpose_raw(gpu, d_temb.ptr(), dt_t.ptr(), n, td)?;
+    let g_w2 = gpu.alloc(td * td4)?;
+    if tc {
+        kernels::gemm_tc_raw(gpu, dt_t.ptr(), t.z1.ptr(), g_w2.ptr(), td, td4, n)?;
+    } else {
+        kernels::gemm_fp32_raw(gpu, dt_t.ptr(), t.z1.ptr(), g_w2.ptr(), td, td4, n)?;
+    }
+    let g_b2 = gpu.alloc(td)?;
+    kernels::colsum_rows_raw(gpu, d_temb.ptr(), g_b2.ptr(), n, td)?;
+
+    let w2 = wc.ptr(gpu, &m.time_w2)?;
+    let dz1 = gpu.alloc(n * td4)?;
+    if tc {
+        kernels::gemm_tc_raw(gpu, d_temb.ptr(), w2, dz1.ptr(), n, td4, td)?;
+    } else {
+        kernels::gemm_fp32_raw(gpu, d_temb.ptr(), w2, dz1.ptr(), n, td4, td)?;
+    }
+    let dy1 = gpu.alloc(n * td4)?;
+    kernels::silu_bwd_raw(gpu, t.y1.ptr(), dz1.ptr(), dy1.ptr(), n * td4)?;
+
+    let dy_t = gpu.alloc(td4 * n)?;
+    kernels::transpose_raw(gpu, dy1.ptr(), dy_t.ptr(), n, td4)?;
+    let g_w1 = gpu.alloc(td4 * td)?;
+    if tc {
+        kernels::gemm_tc_raw(gpu, dy_t.ptr(), t.emb.ptr(), g_w1.ptr(), td4, td, n)?;
+    } else {
+        kernels::gemm_fp32_raw(gpu, dy_t.ptr(), t.emb.ptr(), g_w1.ptr(), td4, td, n)?;
+    }
+    let g_b1 = gpu.alloc(td4)?;
+    kernels::colsum_rows_raw(gpu, dy1.ptr(), g_b1.ptr(), n, td4)?;
+
+    match sink {
+        Some(sk) => {
+            // slots 0..3 are time_w1, time_b1, time_w2, time_b2 in grad_layout order
+            sk.put(0, &g_w1)?;
+            sk.put(1, &g_b1)?;
+            sk.put(2, &g_w2)?;
+            sk.put(3, &g_b2)?;
+            Ok((Vec::new(), Vec::new(), Vec::new(), Vec::new()))
+        }
+        None => Ok((g_w1.to_vec()?, g_b1.to_vec()?, g_w2.to_vec()?, g_b2.to_vec()?)),
+    }
 }
 
 /// Winograd F(2x2, 3x3) forward is opt-in: set FFHQ_WINO=1 (it changes the numerics).
@@ -1263,7 +1370,8 @@ fn resblock_fwd_cache(
     gpu: &Gpu,
     rb: &ResBlockW,
     x: Buffer,
-    temb: &[f32],
+    t_silu: CUdeviceptr,
+    td: usize,
     n: usize,
     h: usize,
     wd: usize,
@@ -1295,10 +1403,8 @@ fn resblock_fwd_cache(
     let d = gpu.alloc(len_out)?;
     conv3_fwd_dispatch(gpu, &rb.conv1_w, b.ptr(), c1w, c1b, d.ptr(), n, h, wd, rb.in_ch, rb.out_ch, tc, wc)?;
 
-    let td = temb.len() / n;
-    let t_silu: Vec<f32> = temb.iter().map(|v| silu_scalar(*v)).collect();
-    // time projection on the device (was a host loop over n * out_ch * td)
-    let btp = time_proj_forward(gpu, rb, &t_silu, n, td, tc, wc)?;
+    // time projection on the device; silu(temb) is already a device buffer
+    let btp = time_proj_forward(gpu, rb, t_silu, n, td, tc, wc)?;
     prof::timed(gpu, "bias_add", || kernels::bias_add_nhwc_ps_raw(gpu, d.ptr(), btp.ptr(), len_out, rb.out_ch, hw))?;
 
     let f = gpu.alloc(len_out)?;
@@ -1445,7 +1551,9 @@ pub fn forward_with_cache_ts(
     let h0 = cfg.image_size;
     let n = x.len() / (cfg.in_ch * h0 * h0);
     let nl = cfg.n_levels();
-    let (temb, emb, y1, z1) = prof::timed(gpu, "host_temb_fwd", || time_embedding_cache_ts(m, ts));
+    let td = cfg.time_dim;
+    let time = prof::timed(gpu, "temb_fwd", || time_mlp_fwd_dev(gpu, m, ts, n, tc, wc))?;
+    let t_silu_ptr = time.t_silu.ptr();
 
     // the network runs channels-last: convert the NCHW input on the host, upload once
     let x_nhwc = kernels::nchw_to_nhwc(x, n, cfg.in_ch, h0, h0);
@@ -1464,7 +1572,7 @@ pub fn forward_with_cache_ts(
         for block in &m.down[level] {
             match block {
                 Block::Res(rb) => {
-                    let (out, c) = resblock_fwd_cache(gpu, rb, h, &temb, n, res, res, tc, wc)?;
+                    let (out, c) = resblock_fwd_cache(gpu, rb, h, t_silu_ptr, td, n, res, res, tc, wc)?;
                     h = out;
                     dbg_check("down resblock", &h);
                     bc.push(BlockCache::Res(c));
@@ -1494,11 +1602,11 @@ pub fn forward_with_cache_ts(
         }
     }
 
-    let (h_m1, c_m1) = resblock_fwd_cache(gpu, &m.mid1, h, &temb, n, res, res, tc, wc)?;
+    let (h_m1, c_m1) = resblock_fwd_cache(gpu, &m.mid1, h, t_silu_ptr, td, n, res, res, tc, wc)?;
     dbg_check("mid1", &h_m1);
     let (h_ma, c_ma) = attn_fwd_cache(gpu, &m.mid_attn, h_m1, n, res, res, cfg.heads, tc, wc)?;
     dbg_check("mid attn", &h_ma);
-    let (h_m2, c_m2) = resblock_fwd_cache(gpu, &m.mid2, h_ma, &temb, n, res, res, tc, wc)?;
+    let (h_m2, c_m2) = resblock_fwd_cache(gpu, &m.mid2, h_ma, t_silu_ptr, td, n, res, res, tc, wc)?;
     dbg_check("mid2", &h_m2);
     h = h_m2;
 
@@ -1523,7 +1631,7 @@ pub fn forward_with_cache_ts(
             match block {
                 Block::Res(rb) => {
                     cur_ch = rb.out_ch;
-                    let (out, c) = resblock_fwd_cache(gpu, rb, h, &temb, n, res, res, tc, wc)?;
+                    let (out, c) = resblock_fwd_cache(gpu, rb, h, t_silu_ptr, td, n, res, res, tc, wc)?;
                     h = out;
                     dbg_check("up resblock", &h);
                     bc.push(BlockCache::Res(c));
@@ -1575,10 +1683,7 @@ pub fn forward_with_cache_ts(
     let out = kernels::nhwc_to_nchw(&out_buf.to_vec()?, n, cfg.out_ch, res, res);
 
     let cache = UnetCache {
-        emb,
-        y1,
-        z1,
-        temb,
+        time,
         x_in: bx,
         down: down_cache,
         mid1: BlockCache::Res(c_m1),
@@ -1700,27 +1805,22 @@ pub fn grad_layout(m: &Unet) -> GradLayout {
 fn time_proj_forward(
     gpu: &Gpu,
     rb: &ResBlockW,
-    t_silu: &[f32],
+    t_silu: CUdeviceptr,
     n: usize,
     td: usize,
     tc: bool,
     wc: &mut WeightCache,
 ) -> Result<Buffer, String> {
-    let ts = Buffer::from_slice(gpu, t_silu)?;
     let tpw_t = wc.wt_1x1(gpu, &rb.tp_w, td, rb.out_ch)?;
     let out = gpu.alloc(n * rb.out_ch)?;
     if tc {
-        prof::timed(gpu, "tp_gemm", || kernels::gemm_tc_raw(gpu, ts.ptr(), tpw_t, out.ptr(), n, rb.out_ch, td))?;
+        prof::timed(gpu, "tp_gemm", || kernels::gemm_tc_raw(gpu, t_silu, tpw_t, out.ptr(), n, rb.out_ch, td))?;
     } else {
-        prof::timed(gpu, "tp_gemm", || kernels::gemm_fp32_raw(gpu, ts.ptr(), tpw_t, out.ptr(), n, rb.out_ch, td))?;
+        prof::timed(gpu, "tp_gemm", || kernels::gemm_fp32_raw(gpu, t_silu, tpw_t, out.ptr(), n, rb.out_ch, td))?;
     }
-    // bias_add_nhwc_ps reads bias[sample * c + channel], so replicate tp_b over the batch
-    let mut rep = Vec::with_capacity(n * rb.out_ch);
-    for _ in 0..n {
-        rep.extend_from_slice(&rb.tp_b);
-    }
-    let tpb = Buffer::from_slice(gpu, &rep)?;
-    prof::timed(gpu, "bias_add", || kernels::bias_add_nhwc_ps_raw(gpu, out.ptr(), tpb.ptr(), n * rb.out_ch, rb.out_ch, 1))?;
+    // the same bias on every row: bias_add_nhwc adds bias[i % c] (no replicated host copy)
+    let tpb = wc.ptr(gpu, &rb.tp_b)?;
+    prof::timed(gpu, "bias_add", || kernels::bias_add_nhwc_raw(gpu, out.ptr(), tpb, n * rb.out_ch, rb.out_ch))?;
     Ok(out)
 }
 
@@ -1729,7 +1829,8 @@ fn resblock_backward(
     rb: &ResBlockW,
     c: &ResCache,
     dout: &Buffer,
-    t_silu: &[f32],
+    t_silu: CUdeviceptr,
+    td: usize,
     n: usize,
     h: usize,
     wd: usize,
@@ -1740,7 +1841,6 @@ fn resblock_backward(
     d_silu_acc: CUdeviceptr,
 ) -> Result<(Buffer, ResGrads), String> {
     let hw = h * wd;
-    let td = t_silu.len() / n;
     let g_in = groups_for(rb.in_ch);
     let g_out = groups_for(rb.out_ch);
     let len_in = n * rb.in_ch * hw;
@@ -1779,7 +1879,6 @@ fn resblock_backward(
     // time-projection gradients on the device (no host loop, no per-resblock download):
     //   g_tpw = d_tp^T @ t_silu     g_tpb = column sums of d_tp
     //   d_silu_temb += d_tp @ tp_w  (accumulated in d_silu_acc across the whole backward)
-    let ts_buf = Buffer::from_slice(gpu, t_silu)?;
     let dtp_t = gpu.alloc(rb.out_ch * n)?;
     prof::timed(gpu, "transpose", || kernels::transpose_raw(gpu, d_tp_buf.ptr(), dtp_t.ptr(), n, rb.out_ch))?;
     let g_tpw_dev = gpu.alloc(rb.out_ch * td)?;
@@ -1787,10 +1886,10 @@ fn resblock_backward(
     let d_silu_dev = gpu.alloc(n * td)?;
     let tpw = wc.ptr(gpu, &rb.tp_w)?;
     if tc {
-        prof::timed(gpu, "tp_gemm", || kernels::gemm_tc_raw(gpu, dtp_t.ptr(), ts_buf.ptr(), g_tpw_dev.ptr(), rb.out_ch, td, n))?;
+        prof::timed(gpu, "tp_gemm", || kernels::gemm_tc_raw(gpu, dtp_t.ptr(), t_silu, g_tpw_dev.ptr(), rb.out_ch, td, n))?;
         prof::timed(gpu, "tp_gemm", || kernels::gemm_tc_raw(gpu, d_tp_buf.ptr(), tpw, d_silu_dev.ptr(), n, td, rb.out_ch))?;
     } else {
-        prof::timed(gpu, "tp_gemm", || kernels::gemm_fp32_raw(gpu, dtp_t.ptr(), ts_buf.ptr(), g_tpw_dev.ptr(), rb.out_ch, td, n))?;
+        prof::timed(gpu, "tp_gemm", || kernels::gemm_fp32_raw(gpu, dtp_t.ptr(), t_silu, g_tpw_dev.ptr(), rb.out_ch, td, n))?;
         prof::timed(gpu, "tp_gemm", || kernels::gemm_fp32_raw(gpu, d_tp_buf.ptr(), tpw, d_silu_dev.ptr(), n, td, rb.out_ch))?;
     }
     prof::timed(gpu, "colsum", || kernels::colsum_rows_raw(gpu, d_tp_buf.ptr(), g_tpb_dev.ptr(), n, rb.out_ch))?;
@@ -1977,7 +2076,8 @@ fn backward_impl(
     let h0 = cfg.image_size;
     let n = cache.x_in.len / (cfg.in_ch * h0 * h0);
     let nl = cfg.n_levels();
-    let t_silu: Vec<f32> = cache.temb.iter().map(|v| silu_scalar(*v)).collect();
+    let td = cfg.time_dim;
+    let t_silu_ptr = cache.time.t_silu.ptr();
     // d_silu_temb is accumulated on the device by every resblock and downloaded once
     let d_silu_acc = Buffer::zeros(gpu, n * cfg.time_dim)?;
 
@@ -2055,7 +2155,7 @@ fn backward_impl(
             match (&m.up[idx][bi], &cache.up[idx][bi]) {
                 (Block::Res(rb), BlockCache::Res(c)) => {
                     let (dx, g) = resblock_backward(
-                        gpu, rb, c, &d, &t_silu, n, r, r, tc, wc, sink, lay.up[idx][bi], d_silu_acc.ptr(),
+                        gpu, rb, c, &d, t_silu_ptr, td, n, r, r, tc, wc, sink, lay.up[idx][bi], d_silu_acc.ptr(),
                     )?;
                     bgrads.push(BlockGrads::Res(g));
                     d = dx;
@@ -2090,7 +2190,7 @@ fn backward_impl(
     let r_mid = cfg.level_res(nl - 1);
     let (d_m2, g_m2) = match &cache.mid2 {
         BlockCache::Res(c) => resblock_backward(
-            gpu, &m.mid2, c, &d_h, &t_silu, n, r_mid, r_mid, tc, wc, sink, lay.mid2, d_silu_acc.ptr(),
+            gpu, &m.mid2, c, &d_h, t_silu_ptr, td, n, r_mid, r_mid, tc, wc, sink, lay.mid2, d_silu_acc.ptr(),
         )?,
         _ => return Err("unet: mid2 cache mismatch".to_string()),
     };
@@ -2102,7 +2202,7 @@ fn backward_impl(
     };
     let (d_m1, g_m1) = match &cache.mid1 {
         BlockCache::Res(c) => resblock_backward(
-            gpu, &m.mid1, c, &d_ma, &t_silu, n, r_mid, r_mid, tc, wc, sink, lay.mid1, d_silu_acc.ptr(),
+            gpu, &m.mid1, c, &d_ma, t_silu_ptr, td, n, r_mid, r_mid, tc, wc, sink, lay.mid1, d_silu_acc.ptr(),
         )?,
         _ => return Err("unet: mid1 cache mismatch".to_string()),
     };
@@ -2120,7 +2220,7 @@ fn backward_impl(
             match (&m.down[level][bi], &cache.down[level][bi]) {
                 (Block::Res(rb), BlockCache::Res(c)) => {
                     let (dx, g) = resblock_backward(
-                        gpu, rb, c, &d_cur, &t_silu, n, r, r, tc, wc, sink, lay.down[level][bi],
+                        gpu, rb, c, &d_cur, t_silu_ptr, td, n, r, r, tc, wc, sink, lay.down[level][bi],
                         d_silu_acc.ptr(),
                     )?;
                     bgrads.push(BlockGrads::Res(g));
@@ -2171,38 +2271,9 @@ fn backward_impl(
     )?;
     let _ = d_x;
 
-    // time path: temb -> silu -> per-block tp -> time_mlp -> emb
-    let d_silu_temb = prof::timed(gpu, "host_tp_dl", || d_silu_acc.to_vec())?;
-    let (g_w1, g_b1, g_w2, g_b2) = prof::timed(gpu, "host_temb_bwd", || -> Result<_, String> {
-        let d_temb = kernels::silu_bwd(gpu, &cache.temb, &d_silu_temb)?;
-        let td = cfg.time_dim;
-        let td4 = td * 4;
-        let mut g_w2 = vec![0f32; td * td4];
-        let mut g_b2 = vec![0f32; td];
-        let mut dz1 = vec![0f32; n * td4];
-        for s in 0..n {
-            for o in 0..td {
-                let g = d_temb[s * td + o];
-                g_b2[o] += g;
-                for i in 0..td4 {
-                    g_w2[o * td4 + i] += g * cache.z1[s * td4 + i];
-                    dz1[s * td4 + i] += m.time_w2[o * td4 + i] * g;
-                }
-            }
-        }
-        let dy1 = kernels::silu_bwd(gpu, &cache.y1, &dz1)?;
-        let mut g_w1 = vec![0f32; td4 * td];
-        let mut g_b1 = vec![0f32; td4];
-        for s in 0..n {
-            for o in 0..td4 {
-                let g = dy1[s * td4 + o];
-                g_b1[o] += g;
-                for i in 0..td {
-                    g_w1[o * td + i] += g * cache.emb[s * td + i];
-                }
-            }
-        }
-        Ok((g_w1, g_b1, g_w2, g_b2))
+    // time path on the device: temb -> silu -> per-block tp -> time_mlp -> emb
+    let (g_w1, g_b1, g_w2, g_b2) = prof::timed(gpu, "temb_bwd", || {
+        time_mlp_bwd_dev(gpu, m, &cache.time, d_silu_acc.ptr(), n, tc, wc, sink)
     })?;
 
     Ok(UnetGrads {
@@ -2718,7 +2789,8 @@ impl WeightCache {
         if let Some(p) = self.map_t.get(&key) {
             return Ok(*p);
         }
-        let b = Buffer::zeros(gpu, 9 * cin * cout)?;
+        // the transpose kernel writes every element, so the buffer needs no zeroing
+        let b = gpu.alloc(9 * cin * cout)?;
         match self.dev_of(w) {
             Some(src) => prof::timed(gpu, "wt_transpose", || kernels::wt_conv3_dev_raw(gpu, src, b.ptr(), cin, cout))?,
             None => {
@@ -2738,7 +2810,7 @@ impl WeightCache {
         if let Some(p) = self.map_dx.get(&key) {
             return Ok(*p);
         }
-        let b = Buffer::zeros(gpu, 9 * cout * cin)?;
+        let b = gpu.alloc(9 * cout * cin)?;
         match self.dev_of(w) {
             Some(src) => prof::timed(gpu, "wt_transpose", || kernels::wt_dx3_dev_raw(gpu, src, b.ptr(), cin, cout))?,
             None => {
@@ -2758,7 +2830,7 @@ impl WeightCache {
         if let Some(p) = self.map_t.get(&key) {
             return Ok(*p);
         }
-        let b = Buffer::zeros(gpu, cin * cout)?;
+        let b = gpu.alloc(cin * cout)?;
         match self.dev_of(w) {
             Some(src) => prof::timed(gpu, "wt_transpose", || kernels::wt_1x1_dev_raw(gpu, src, b.ptr(), cin, cout))?,
             None => {

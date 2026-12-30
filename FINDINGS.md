@@ -229,9 +229,9 @@ the unprofiled step is ~311 ms.
 | conv3_fwd (+ fused residual epilogue) | 34.2 | 0.65 / 0.59 ms |
 | conv1x1_bwd / fwd | 15.4 / 4.5 | 0.59 / 0.17 ms |
 | gn_silu bwd / fwd | 8.7 / 6.8 | 0.21 / 0.16 ms |
-| **host_temb_bwd** (time MLP backward) | 21.6 | 21.55 ms |
+| ~~host_temb_bwd~~ (time MLP backward) — now on the device | 21.6 | 21.55 ms |
 | **wt_transpose** (132 weight transposes) | 16.3 | 0.12 ms |
-| **host_temb_fwd** | 8.4 | 8.41 ms |
+| ~~host_temb_fwd~~ — now on the device | 8.4 | 8.41 ms |
 | **host_batch** (images + noise + x_t) | 6.6 | 6.57 ms |
 | host_tp_dl (one download per backward) | 0.14 | — |
 
@@ -249,6 +249,24 @@ What each round changed:
   `g_tpw = d_tpᵀ @ t_silu`, `g_tpb = colsum(d_tp)` (new `ptx/colsum_rows.ptx`),
   `d_silu_temb += d_tp @ tp_w` into a device accumulator. Replaced 18 host loops and
   18 `d_tp` downloads per backward with **one** download.
+
+### Diffusion round: time path on the device
+
+`time_mlp_fwd_dev` / `time_mlp_bwd_dev` in `src/unet.rs` move the last host-side hot
+path (30 ms/step: `host_temb_fwd` 8.4 + `host_temb_bwd` 21.6) onto the GPU:
+
+- `emb` (sin/cos, the only host part) -> `y1 = emb @ w1^T + b1` -> `silu` ->
+  `temb = z1 @ w2^T + b2` -> `t_silu = silu(temb)`, all device buffers, kept in the cache
+  as `TimeDev { emb, y1, z1, temb, t_silu }`
+- backward: `d_temb = silu'(temb) d_silu`, `g_w2 = d_temb^T z1`, `g_b2 = colsum(d_temb)`,
+  `dz1 = d_temb w2`, `dy1 = silu'(y1) dz1`, `g_w1 = dy1^T emb`, `g_b1 = colsum(dy1)`;
+  with a GradSink the four grads go into slots 0..3 (no download at all)
+- the resblocks now take the `t_silu` device pointer instead of a host slice: that removes
+  36 uploads of `t_silu` per step (18 fwd + 18 bwd) and the per-resblock replicated bias
+  copy (the time-projection bias add is a plain `bias_add_nhwc` now)
+- the weight transposes (`wt_conv` / `wt_dx` / `wt_1x1`) no longer zero-fill their buffer
+  (`gpu.alloc` instead of `Buffer::zeros`): the transpose kernel writes every element, and
+  the zero-fill was a host vec + H2D copy per weight (132 per step)
 
 ## 6b. LLM sizes
 
@@ -424,9 +442,6 @@ The PTX kernels themselves live in `ptx/*.ptx` and are pulled in with `include_s
 
 ## 9. Still open
 
-- Time MLP on the device: `host_temb_bwd` (21.6 ms/step) + `host_temb_fwd` (8.4 ms/step)
-  is the largest remaining host cost — two gemms forward, two back, plus `colsum_rows`
-  for the biases (the same treatment the tp path already got).
 - One transpose launch per step instead of 132 (`wt_transpose` 16.3 ms/step): a kernel
   taking a descriptor list of (src, dst, cin, cout), like `adamw_ema_multi`.
 - Attention backward rewrite (25.4 ms/step, 5.09 ms/call): the kernel accumulates dK/dV
