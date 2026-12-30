@@ -542,9 +542,10 @@ LlmConfig::tiny()   vocab 256, d_model 192, 4 layers, 6 heads (hd 32), d_ff 512,
 LlmConfig::small()  vocab 256, d_model 256, 6 layers, 8 heads (hd 32), d_ff 768, seq 128   ~5.2 M params
 LlmConfig::medium() vocab 256, d_model 384, 6 layers, 6 heads (hd 64), d_ff 1536, seq 128  ~14.3 M params
 LlmConfig::large()  vocab 256, d_model 512, 8 layers, 8 heads (hd 64), d_ff 2048, seq 128  ~33.7 M params
+LlmConfig::xl()     vocab 256, d_model 768, 12 layers, 12 heads (hd 64), d_ff 3072, seq 128 ~113.5 M params
 ```
 
-Pick one with `--size tiny|small|medium|large` on `llmtrain` (the explicit `--layers` /
+Pick one with `--size tiny|small|medium|large|xl` on `llmtrain` (the explicit `--layers` /
 `--d-model` / `--heads` / `--d-ff` flags override the preset when they come after it);
 `llmsample` reads the config from the checkpoint. Device memory (weights + gradients +
 one sequence's activations) and cost per step at batch 8:
@@ -555,6 +556,10 @@ one sequence's activations) and cost per step at batch 8:
 | small | 5.18 M | ~61 MB | 32 |
 | medium | 14.3 M | ~144 MB | 88 |
 | large | 33.7 M | ~323 MB | 207 |
+| xl | 113.5 M | ~1.0 GB | 697 |
+
+`xl` also wants ~1.8 GB of host RAM (flat parameter + AdamW moments + gradient vector) and
+runs at ~3.5 s/step; `large` needs ~540 MB of host RAM and ~1.1 s/step.
 
 All four fit a 4 GB card; `large` also needs ~540 MB of host RAM for the flat parameter,
 AdamW moments and gradient vectors.
@@ -606,7 +611,11 @@ Dataset (byte-level tokens, vocab 256):
 ```bash
 python tools/fetch_text.py --mb 200            # writes data/text.bin (TinyStories)
 python tools/fetch_text.py --mb 1800           # the whole file: 1.92 GB (1835 MB) is the max
+python tools/fetch_text.py --mb 4000 --url https://.../a.txt --url https://.../b.txt
 ```
+
+`--url` may be repeated: the first source resumes from the current file size, the others
+are appended from their start, so a corpus can be grown past 1.92 GB.
 
 `fetch_text.py` streams `TinyStories-train.txt` (1,924,281,556 bytes = 1835 MB) with a
 `Range: bytes=<size>-` header, so re-running with a larger `--mb` **appends** to the

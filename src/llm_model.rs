@@ -70,13 +70,28 @@ impl LlmConfig {
         }
     }
 
-    /// Named preset: `tiny` / `small` / `medium` / `large`.
+    /// ~113.5 M parameters (d 768, 12 layers, 12 heads, ff 3072). ~1.0 GB of device memory
+    /// (weights + gradients + activations) and ~1.8 GB of host RAM for the flat parameter,
+    /// AdamW moments and gradient vector; ~3.5 s/step at batch 8 / seq 128 on the 3050.
+    pub fn xl() -> Self {
+        LlmConfig {
+            vocab: 256,
+            d_model: 768,
+            n_layers: 12,
+            n_heads: 12,
+            d_ff: 3072,
+            seq: 128,
+        }
+    }
+
+    /// Named preset: `tiny` / `small` / `medium` / `large` / `xl`.
     pub fn preset(name: &str) -> Option<LlmConfig> {
         match name {
             "tiny" => Some(LlmConfig::tiny()),
             "small" => Some(LlmConfig::small()),
             "medium" => Some(LlmConfig::medium()),
             "large" => Some(LlmConfig::large()),
+            "xl" => Some(LlmConfig::xl()),
             _ => None,
         }
     }

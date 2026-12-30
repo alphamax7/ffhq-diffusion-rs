@@ -256,7 +256,11 @@ What each round changed:
 | small | d 256, 6 L, 8 h, ff 768 | 5,180,672 | ~61 MB | 32 |
 | medium | d 384, 6 L, 6 h, ff 1536 | 14,259,072 | ~144 MB | 88 |
 | large | d 512, 8 L, 8 h, ff 2048 | 33,694,208 | ~323 MB | 207 |
+| xl | d 768, 12 L, 12 h, ff 3072 | 113,462,016 | ~1.0 GB | 697 |
 
+Host RAM for flat + m + v + acc is 4 x params x 4 B: medium 228 MB, large 539 MB,
+xl 1.8 GB. Measured: medium ~370 ms/step (device path), so ~240 GFLOP/s effective;
+that puts large near 1.1 s/step and xl near 3.5 s/step.
 Device memory = weights + gradient buffers + one sequence's activations (the device path
 keeps all three on the GPU). At the UNet's measured ~200 GFLOP/s effective rate, tiny is
 ~55 ms/step and large ~1 s/step. All four fit the 4 GB card.

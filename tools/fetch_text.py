@@ -11,7 +11,11 @@ Primary source: the plain-text `TinyStories-train.txt` file on HuggingFace, stre
 Fallback: the datasets-server rows API with retry/backoff (it returns HTTP 429 when
 pushed, so it paces itself and retries).
 
-Re-running continues from the size of the existing file.
+Re-running continues from the size of the existing file (the same source is resumed with
+`Range: bytes=<size>-`). `--url` may be repeated to append several plain-text sources in
+order; only the first one resumes, the rest are appended from their start:
+
+    python tools/fetch_text.py --mb 4000 --url https://.../a.txt --url https://.../b.txt
 """
 
 import argparse
@@ -47,12 +51,17 @@ except Exception:  # tqdm is optional
             pass
 
 
-def stream_text(url: str, out_path: str, target: int, have: int) -> int:
-    """Stream a plain-text URL into `out_path` until it holds `target` bytes."""
+def stream_text(url: str, out_path: str, target: int, have: int, skip: int = 0) -> int:
+    """Stream a plain-text URL into `out_path` until it holds `target` bytes.
+
+    `have` is what the file already holds; `skip` is how many bytes of *this* source to
+    skip (a resume of the same URL sends `Range: bytes=<skip>-`; a second, different
+    source starts at 0 and is appended).
+    """
     written = 0
     req = urllib.request.Request(url)
-    if have:
-        req.add_header("Range", f"bytes={have}-")
+    if skip:
+        req.add_header("Range", f"bytes={skip}-")
     with urllib.request.urlopen(req, timeout=120) as r, open(out_path, "ab") as f:
         bar = tqdm(total=target - have, unit="B")
         while have + written < target:
@@ -116,7 +125,12 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="data/text.bin")
     ap.add_argument("--mb", type=float, default=200.0)
-    ap.add_argument("--url", default=TEXT_URL, help="plain-text source (streamed)")
+    ap.add_argument(
+        "--url",
+        action="append",
+        default=None,
+        help="plain-text source (streamed); may be repeated to append several sources",
+    )
     ap.add_argument("--dataset", default="roneneldan/TinyStories")
     ap.add_argument("--config", default="default")
     ap.add_argument("--split", default="train")
@@ -133,17 +147,27 @@ def main() -> int:
     if have:
         print(f"resuming: {args.out} has {have / (1 << 20):.1f} MB")
 
+    urls = args.url or [TEXT_URL]
     written = 0
     if not args.rows_only:
-        try:
-            print(f"streaming {args.url}")
-            written = stream_text(args.url, args.out, target, have)
-        except Exception as e:  # noqa: BLE001
-            print(f"stream failed ({e}); falling back to the rows API")
-            written = 0
-    if have + written < target:
+        for i, url in enumerate(urls):
+            have = os.path.getsize(args.out) if os.path.exists(args.out) else 0
+            if have >= target:
+                break
+            # only the first source resumes (the file holds its bytes); a later source is
+            # a different file, so it is appended from its start
+            skip = have if i == 0 else 0
+            try:
+                print(f"streaming {url}" + (f" (resume at {skip} bytes)" if skip else ""))
+                written += stream_text(url, args.out, target, have, skip)
+            except Exception as e:  # noqa: BLE001
+                print(f"stream failed ({e})")
+                if i == 0:
+                    break
+    have_now = os.path.getsize(args.out) if os.path.exists(args.out) else 0
+    if have_now < target:
         print("fetching rows from the datasets-server API")
-        written += rows_text(args.dataset, args.config, args.split, args.out, target, have + written)
+        rows_text(args.dataset, args.config, args.split, args.out, target, have_now)
 
     total = os.path.getsize(args.out)
     print(f"wrote {total / (1 << 20):.1f} MB to {args.out} ({total} byte-level tokens)")

@@ -88,7 +88,7 @@ fn parse_args() -> Result<Args, String> {
             "--jepa-hidden" => a.jepa_hidden = cli::usize_arg(&val, "--jepa-hidden")?,
             "--size" => {
                 let p = LlmConfig::preset(&val).ok_or_else(|| {
-                    format!("--size must be tiny, small, medium or large, got {val}")
+                    format!("--size must be tiny, small, medium, large or xl, got {val}")
                 })?;
                 a.size = val;
                 a.layers = p.n_layers;
@@ -108,7 +108,7 @@ fn parse_args() -> Result<Args, String> {
             "--help" | "-h" => {
                 println!(
                     "llmtrain --data data/text.bin --out runs/llm [--steps N] [--batch N]\n\
-                     \x20     [--seq N] [--lr F] [--wd F] [--size tiny|small|medium|large]\n\
+                     \x20     [--seq N] [--lr F] [--wd F] [--size tiny|small|medium|large|xl]\n\
                      \x20     [--layers N] [--d-model N] [--heads N]\n\
                      \x20     [--d-ff N] [--log-every N] [--save-every N] [--seed N] [--resume]\n\
                      \x20     [--warmup N] [--val-every N] [--sample-every N]\n\
