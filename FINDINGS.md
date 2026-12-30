@@ -377,6 +377,26 @@ The speed measurement for this phase is still to be taken.
   `LlmDevGrads::from_flat` and the sampler RNG with `Rng(rng.0)`; the diffusion trainer
   restores its `Rng` the same way. `jepa.bin` is `JEPA2` with the predictor's moments.
 
+## 6g. Byte-level BPE (`src/bpe.rs`, `src/bin/bpetool.rs`, `tools/bpe.py`)
+
+`--vocab N` (N > 256) switches the LLM trainer to a u32 token corpus; the tokenizer learns
+`N - 256` merges on a text sample and writes `vocab.bin` (`BPEV1`: n, then len + bytes per
+id) and `merges.bin` (`BPEM1`: n, then (a, b) per merge; merge i makes id 256 + i). Ids
+0..255 are the single bytes, so the same `LlmConfig` works for both modes.
+
+- pre-tokenization is the GPT-2 pattern (`'s|'t|'re|'ve|'m|'ll|'d| ?[A-Za-z]+| ?[0-9]+|
+  ?[^\sA-Za-z0-9]+|\s+`); the Rust implementation matched the Python regex on every test
+  string and on 250 KB of text
+- `train`: incremental pair counts (a merge only re-counts the words that contain the
+  pair) + a lazy max-heap for the argmax. The heap is 1.6x on a corpus with a large pair
+  space and neutral when the pair dict is tiny (132 pairs in the syllable test corpus)
+- `encode`: word cache, 16 MB ranges split at newlines, `--jobs` threads (std, one cache
+  per thread). Python: 8.1 s per 20 MB with 1M unique words; the Rust tool is the fast
+  path and produces the same token ids for the same merges
+- tie-breaking differs between the Python and Rust trainers (insertion order vs pair
+  value), so a vocab trained by one and encoded by the other is still valid — the formats
+  are shared, the merge list is not required to match
+
 ## 7. Trainer and data facts
 
 - LLM validation uses 16 **fixed** windows spread over the held-out tail and averages
@@ -434,8 +454,9 @@ parity tests) and `tests/llm_model.rs` (overfit on one batch) cover the LLM stac
 `tests/ptx_lint.rs` checks every `.ptx` file without a GPU: header lines, entry name,
 `.maxntid`, branch targets, register bounds (97 files, 101 entries). `tests/device_train.rs`
 compares the trainer's own path (device-bound weights, GradSink, fused AdamW) with the host
-reference; `bench_dw_split` A/Bs the split-K dW kernels in one process. The lib tests are 3
-progress tests + 2 RNG tests (range and unit variance).
+reference; `bench_dw_split` A/Bs the split-K dW kernels in one process. `tests/bpe.rs` covers
+the Rust BPE (pre-tokenization, train/encode/decode round-trip, save/load); `tests/llm_model.rs`
+has 10 tests. The lib tests are 3 progress tests + 2 RNG tests (range and unit variance).
 
 The PTX kernels themselves live in `ptx/*.ptx` and are pulled in with `include_str!`;
 `src/kernels.rs` is 5.3 k lines of launchers, down from 23.6 k.

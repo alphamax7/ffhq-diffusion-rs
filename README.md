@@ -29,19 +29,23 @@ Full usage guide (every flag, the data format, the library API, examples):
 | `src/diffusion.rs` | cosine beta schedule, alphas_cumprod, q_sample (pure CPU maths) |
 | `src/unet.rs` | the UNet: weights, device-resident forward/backward, `WeightCache`, `KernelPlan` |
 | `src/data.rs` | flat binary image reader for the trainer |
-| `src/cli.rs` | shared argument scanner for the four binaries |
+| `src/cli.rs` | shared argument scanner for the five binaries |
+| `src/bpe.rs` | byte-level BPE: pre-tokenize, train merges, encode/decode (same `BPEV1`/`BPEM1` files as `tools/bpe.py`) |
 | `src/jepa/` | experimental JEPA side loss for the LLM (predictor MLP + cosine loss) |
 | `src/prof.rs` | optional per-op profile (`FFHQ_PROFILE=1`) |
 | `src/progress.rs` | zero-dependency tqdm-style progress bar |
 | `src/bin/train.rs` | the trainer: AdamW+EMA (one fused launch), warmup, checkpoints, DDIM samples, autotune |
 | `src/bin/sample.rs` | the DDIM sampler (device NHWC forward, built-in PNG encoder) |
 | `src/llm.rs`, `src/llm_model.rs`, `src/bin/llmtrain.rs`, `src/bin/llmsample.rs` | LLM ops and a tiny decoder-only LLM (RMSNorm/RoPE/SwiGLU, KV-cached sampling) |
+| `src/bin/bpetool.rs` | BPE trainer and tokenizer (`train`, `encode`, `--jobs` threads) |
 | `tests/{conv,norm,attn,optim,sampler,unet,milestones}.rs` | the 11 milestone tests, split per topic, shared helpers in `tests/common/mod.rs` |
-| `tests/llm.rs`, `tests/llm_model.rs` | LLM kernel parity (5) and 9 model tests: host/device parity, finite-difference gradients, device AdamW, batched-vs-single, JEPA |
+| `tests/llm.rs`, `tests/llm_model.rs` | LLM kernel parity (5) and 10 model tests: host/device parity, finite-difference gradients, device AdamW, batched-vs-single, JEPA, checkpoint round-trip |
+| `tests/bpe.rs` | pre-tokenization, train/encode/decode round-trip, save/load |
 | `tests/ptx_lint.rs` | static checks over every `ptx/*.ptx`: header, entry, `.maxntid`, labels, register bounds |
 | `tests/device_train.rs` | the trainer's own path (device-bound weights, GradSink, fused AdamW) vs the host reference |
 | `tests/bench.rs` | timings (`#[ignore]`): ops, UNet, `bench_sweep`, `diag_occupancy`, `diag_f16`, `bench_sample`, `bench_dw_split` |
 | `tools/export_bin.py` | packs an image folder into the flat binary the trainer reads (thread pool) |
+| `tools/bpe.py` | Python reference BPE (same commands and formats as `bpetool`) |
 | `AUDIT.md` | the architecture/performance audit and its ranked roadmap |
 
 ## Tests

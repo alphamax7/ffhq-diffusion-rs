@@ -749,11 +749,13 @@ itself when stderr is not a terminal or `NO_PROGRESS` is set in the environment.
 | `src/ckpt.rs` | checkpoint format |
 | `ptx/` | one `.ptx` file per kernel (97 files, 101 entries), loaded with `include_str!` from `src/kernels.rs` / `src/llm.rs` |
 | `src/progress.rs` | zero-dependency tqdm-style progress bar (`Progress`, `fmt_secs`, `fmt_bytes`) |
-| `src/cli.rs` | shared argument scanner for the four binaries (`Scanner`, `usize_arg`/`u64_arg`/`f32_arg`) |
+| `src/cli.rs` | shared argument scanner for the five binaries (`Scanner`, `usize_arg`/`u64_arg`/`f32_arg`) |
 | `src/jepa/` | JEPA side loss for the LLM: `predictor.rs` (two-layer MLP `h_t -> h_{t+horizon}`), `loss.rs` (cosine loss + gradient, `baseline_cosine`, `collapse_stats`), `device.rs` (the same on the GPU: `JepaDev`, `JepaDevGrads`, `jepa_term_dev`), `mod.rs` (`JepaConfig`, `jepa_term`) |
 | `src/prof.rs` | optional per-op profile (`FFHQ_PROFILE=1`): conv / norm / attention / layout kernels |
 | `src/llm.rs` | LLM ops: RMSNorm, RoPE, SwiGLU, softmax rows, fused cross-entropy, causal mask, softmax bwd, embedding gather/scatter |
-| `src/llm_model.rs` | tiny decoder-only LLM: config, weights, forward, backward, AdamW |
+| `src/llm_model.rs` | tiny decoder-only LLM: config, weights, forward, backward, AdamW, checkpoints (`LLMCKPT3`) |
+| `src/bpe.rs` | byte-level BPE: pre-tokenize, train, encode/decode, `vocab.bin`/`merges.bin` |
+| `src/bin/bpetool.rs` | BPE trainer and tokenizer (`train`, `encode`, `--jobs` threads) |
 | `src/bin/llmtrain.rs` | LLM trainer (byte-level tokens, warmup+cosine LR, grad clip, validation, checkpoints) |
 | `src/bin/llmsample.rs` | KV-cached text generation from a checkpoint |
 | `tools/fetch_text.py` | downloads ~200 MB of text (TinyStories) into `data/text.bin` |
@@ -763,7 +765,8 @@ itself when stderr is not a terminal or `NO_PROGRESS` is set in the environment.
 | `tests/bench.rs` | `#[ignore]`d timing harness + `diag_occupancy` / `diag_f16` / `diag_shapes` / `bench_sample` / `bench_dw_split` |
 | `tests/device_train.rs` | the trainer's own path (device-bound weights, GradSink, fused AdamW) vs the host reference |
 | `tests/llm.rs` | 5 LLM kernel parity tests |
-| `tests/llm_model.rs` | tiny LLM forward/backward + overfit test |
+| `tests/llm_model.rs` | 10 tiny-LLM tests: host/device parity, finite differences, device AdamW, batched pass, JEPA, checkpoint round-trip |
+| `tests/bpe.rs` | pre-tokenization, train/encode/decode round-trip, save/load |
 | `tests/ptx_lint.rs` | static checks on every `ptx/*.ptx` (header, entry, `.maxntid`, labels, register bounds) |
 | `AUDIT.md` | the architecture/performance audit and its ranked roadmap |
 | `tools/export_bin.py` | image folder → `ffhq64.bin` (thread pool, `--jobs`) |

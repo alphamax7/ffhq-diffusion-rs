@@ -21,11 +21,13 @@ regs -> 5 blocks/SM (41.7%), dw 48 regs -> 10 blocks (83.3%), gn_silu/attn 100%.
 
 "Best" assumed = lowest step time at unchanged parity, zero dependencies, same architecture.
 
-Status (2026-12-29): A1-A6, A8, B4, B6 done; A7 partial (bias gradient fused into the
+Status (2026-12-30): A1-A6, A8, B4, B6 done; A7 partial (bias gradient fused into the
 split-K dW kernel; a true dX+dW kernel rejected, see the row); A9, B3, B5 open; B1/B2
 partial. Added since the audit: split-K dW kernels, device time projection, `src/prof.rs`,
-`tests/device_train.rs`, `tests/ptx_lint.rs`, and the RNG / weight-init fixes (see
-`FINDINGS.md` §5).
+`tests/device_train.rs`, `tests/ptx_lint.rs`, the RNG / weight-init fixes (`FINDINGS.md` §5),
+and the LLM speedup work (§6d-6e there): device-resident trainer state, batched passes,
+`LLMCKPT3` checkpoints with moments + rng, the device time MLP, the BPE tokenizer
+(`src/bpe.rs`, `bpetool`).
 
 ## 2. (A) Optimizations
 
