@@ -18,6 +18,8 @@ struct Args {
     temp: f32,
     top_k: usize,
     seed: u64,
+    /// BPE vocabulary directory (vocab.bin + merges.bin); without it the model is byte-level
+    bpe: String,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -28,6 +30,7 @@ fn parse_args() -> Result<Args, String> {
         temp: 0.8,
         top_k: 40,
         seed: 0,
+        bpe: String::new(),
     };
     let mut sc = cli::Scanner::new();
     while let Some((key, val)) = sc.next(&["--help", "-h"])? {
@@ -38,10 +41,11 @@ fn parse_args() -> Result<Args, String> {
             "--temp" => a.temp = cli::f32_arg(&val, "--temp")?,
             "--top-k" => a.top_k = cli::usize_arg(&val, "--top-k")?,
             "--seed" => a.seed = cli::u64_arg(&val, "--seed")?,
+            "--bpe" => a.bpe = val,
             "--help" | "-h" => {
                 println!(
                     "llmsample [--ckpt runs/llm/last.bin] [--prompt TEXT] [--tokens N]\n\
-                     \x20         [--temp F] [--top-k N] [--seed N]"
+                     \x20         [--temp F] [--top-k N] [--seed N] [--bpe DIR]"
                 );
                 std::process::exit(0);
             }
@@ -72,7 +76,15 @@ fn run() -> Result<(), String> {
         a.ckpt, ck.step, cfg.vocab, cfg.d_model, cfg.n_layers, cfg.n_heads, cfg.d_ff
     );
 
-    let prompt: Vec<u32> = a.prompt.bytes().map(|b| b as u32).collect();
+    let bpe = if a.bpe.is_empty() {
+        None
+    } else {
+        Some(ffhq_diffusion_rs::bpe::Bpe::load(&a.bpe)?)
+    };
+    let prompt: Vec<u32> = match &bpe {
+        Some(b) => b.encode(&a.prompt),
+        None => a.prompt.bytes().map(|b| b as u32).collect(),
+    };
     if prompt.is_empty() {
         return Err("empty prompt".to_string());
     }
@@ -81,7 +93,10 @@ fn run() -> Result<(), String> {
         &gpu, &cfg, &w, &prompt, a.tokens, a.temp, a.top_k, a.seed, |n| bar.inc(n),
     );
     bar.finish();
-    let text: Vec<u8> = out.iter().map(|&t| t as u8).collect();
+    let text: Vec<u8> = match &bpe {
+        Some(b) => b.decode(&out),
+        None => out.iter().map(|&t| t as u8).collect(),
+    };
     println!("---");
     println!("{}", String::from_utf8_lossy(&text));
     println!("---");

@@ -42,6 +42,11 @@ struct Args {
     jepa_lambda: f32,
     jepa_horizon: usize,
     jepa_hidden: usize,
+    /// vocabulary size: 256 = byte-level (the corpus is a byte file), > 256 = BPE (the
+    /// corpus is a u32 token file from `tools/bpe.py encode`)
+    vocab: usize,
+    /// directory with vocab.bin / merges.bin (for the sample prompt), optional
+    bpe: String,
 }
 
 fn default_args() -> Args {
@@ -68,6 +73,8 @@ fn default_args() -> Args {
         jepa_lambda: 0.0,
         jepa_horizon: 8,
         jepa_hidden: 256,
+        vocab: 256,
+        bpe: String::new(),
     }
 }
 
@@ -88,6 +95,8 @@ fn parse_args() -> Result<Args, String> {
             "--jepa-lambda" => a.jepa_lambda = cli::f32_arg(&val, "--jepa-lambda")?,
             "--jepa-horizon" => a.jepa_horizon = cli::usize_arg(&val, "--jepa-horizon")?,
             "--jepa-hidden" => a.jepa_hidden = cli::usize_arg(&val, "--jepa-hidden")?,
+            "--vocab" => a.vocab = cli::usize_arg(&val, "--vocab")?,
+            "--bpe" => a.bpe = val,
             "--size" => {
                 let p = LlmConfig::preset(&val).ok_or_else(|| {
                     format!("--size must be tiny, small, medium, large or xl, got {val}")
@@ -138,35 +147,52 @@ impl Rng {
     }
 }
 
-/// Random-access window reader over the byte-level corpus. The file is not loaded into
-/// memory, so a 1.8 GB corpus costs no RAM (the windows are 128 bytes each).
+/// Random-access window reader over the corpus. The file is not loaded into memory, so a
+/// 1.8 GB corpus costs no RAM (the windows are 128 tokens each).
+///
+/// `width` is the bytes per token: 1 for the byte-level file (`data/text.bin`), 4 for a
+/// pre-tokenized BPE file of u32 LE ids (`tools/bpe.py encode`).
 struct Corpus {
     file: fs::File,
     len: usize,
+    width: usize,
 }
 
 impl Corpus {
-    fn open(path: &str) -> Result<Corpus, String> {
+    fn open(path: &str, width: usize) -> Result<Corpus, String> {
         let file = fs::File::open(path).map_err(|e| format!("open {path}: {e}"))?;
-        let len = file
+        let bytes = file
             .metadata()
             .map_err(|e| format!("stat {path}: {e}"))?
             .len() as usize;
-        Ok(Corpus { file, len })
+        Ok(Corpus {
+            file,
+            len: bytes / width,
+            width,
+        })
     }
 
     /// (tokens, targets) for the window starting at `pos`; targets are shifted by one.
     fn window(&mut self, pos: usize, seq: usize) -> Result<(Vec<u32>, Vec<u32>), String> {
         use std::io::{Read, Seek, SeekFrom};
-        let mut buf = vec![0u8; seq + 1];
+        let n = seq + 1;
+        let mut buf = vec![0u8; n * self.width];
         self.file
-            .seek(SeekFrom::Start(pos as u64))
+            .seek(SeekFrom::Start((pos * self.width) as u64))
             .map_err(|e| format!("seek {pos}: {e}"))?;
         self.file
             .read_exact(&mut buf)
             .map_err(|e| format!("read {pos}: {e}"))?;
-        let tokens: Vec<u32> = buf[..seq].iter().map(|&b| b as u32).collect();
-        let targets: Vec<u32> = buf[1..].iter().map(|&b| b as u32).collect();
+        let id = |i: usize| -> u32 {
+            if self.width == 1 {
+                buf[i] as u32
+            } else {
+                let o = i * 4;
+                u32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]])
+            }
+        };
+        let tokens: Vec<u32> = (0..seq).map(id).collect();
+        let targets: Vec<u32> = (1..n).map(id).collect();
         Ok((tokens, targets))
     }
 }
@@ -185,7 +211,7 @@ fn run() -> Result<(), String> {
     println!("device: {}", gpu.name);
 
     let cfg = LlmConfig {
-        vocab: 256,
+        vocab: a.vocab,
         d_model: a.d_model,
         n_layers: a.layers,
         n_heads: a.heads,
@@ -196,7 +222,16 @@ fn run() -> Result<(), String> {
         return Err("d-model must be divisible by heads".to_string());
     }
 
-    let mut corpus = Corpus::open(&a.data)?;
+    // a vocab above 256 means a BPE corpus: the file is u32 token ids, not bytes
+    let width = if a.vocab > 256 { 4 } else { 1 };
+    let bpe = if a.bpe.is_empty() {
+        None
+    } else {
+        let b = ffhq_diffusion_rs::bpe::Bpe::load(&a.bpe)?;
+        println!("bpe: {} tokens from {}", b.len(), a.bpe);
+        Some(b)
+    };
+    let mut corpus = Corpus::open(&a.data, width)?;
     let data_len = corpus.len;
     if data_len < a.seq + 2 {
         return Err(format!(
@@ -218,9 +253,14 @@ fn run() -> Result<(), String> {
         cfg.seq
     );
     println!(
-        "dataset: {} bytes ({} tokens, byte-level), batch {} -> {} tokens/step",
+        "dataset: {} tokens ({}, vocab {}), batch {} -> {} tokens/step",
         data_len,
-        data_len,
+        if width == 1 {
+            "byte-level"
+        } else {
+            "u32 token file"
+        },
+        a.vocab,
         a.batch,
         a.batch * a.seq
     );
@@ -550,9 +590,15 @@ fn run() -> Result<(), String> {
         }
         if a.sample_every > 0 && step % a.sample_every == 0 {
             refresh_host(&gpu, &cfg, &dev, &mut flat, &mut w)?;
-            let prompt: Vec<u32> = b"Once upon a time".iter().map(|&b| b as u32).collect();
+            let prompt: Vec<u32> = match &bpe {
+                Some(b) => b.encode("Once upon a time"),
+                None => b"Once upon a time".iter().map(|&b| b as u32).collect(),
+            };
             let out = generate(&gpu, &cfg, &w, &prompt, 60, 0.8, 40, step as u64);
-            let text: Vec<u8> = out.iter().map(|&t| t as u8).collect();
+            let text: Vec<u8> = match &bpe {
+                Some(b) => b.decode(&out),
+                None => out.iter().map(|&t| t as u8).collect(),
+            };
             bar.println(&format!(
                 "        sample: {}",
                 String::from_utf8_lossy(&text).replace('\n', " ")
