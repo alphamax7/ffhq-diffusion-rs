@@ -7,9 +7,11 @@
 //! extrapolation, combined stress) with the BFS oracle and the degree-matched negatives
 //! from `ffhq_diffusion_rs::k2::graph`.
 
+use ffhq_diffusion_rs::k2::audit;
 use ffhq_diffusion_rs::k2::cost;
 use ffhq_diffusion_rs::k2::data;
 use ffhq_diffusion_rs::k2::graph::{self, Sample, SplitSpec};
+use ffhq_diffusion_rs::k2::manifest;
 use ffhq_diffusion_rs::k2::model::{
     bce_grad, bce_with_logits, Cln0, Cln0Config, Deep, DeepConfig, Looped, LoopedConfig,
 };
@@ -29,10 +31,13 @@ fn usage() -> String {
     "k2 gen   --out DIR [--seed N] [--train N] [--val N] [--test N] [--len N] [--stress N]\n\
      k2 stats --data FILE\n\
      k2 cost  --model cln0|looped|deep [--d N --heads N --cycles N --layers N --k N --ff N --hops N]\n\
-              [--edges N --nzflags N]\n\
+              [--edges N --nzflags N] [--nodes N]\n\
      k2 match [--tol 0.02] [--out FILE]\n\
      k2 train --data DIR --out DIR [--model cln0] [--steps N] [--batch N] [--lr F] [--seed N]\n\
-     \x20        [--d N] [--k N] [--heads N] [--cycles N] [--ff N] [--eval-every N]"
+     \x20        [--d N] [--k N] [--heads N] [--cycles N] [--layers N] [--ff N] [--hops N]\n\
+     \x20        [--eval-every N] [--no-test]\n\
+     k2 audit --data DIR [--seed N] [--regen] [--out FILE]\n\
+     k2 manifest [--out FILE] [--validate FILE]"
         .to_string()
 }
 
@@ -71,6 +76,11 @@ fn run() -> Result<(), String> {
     let mut tol = 0.02f64;
     let mut edges = 0usize;
     let mut nzflags = 18usize;
+    let mut nodes = 0usize;
+    let mut regen = false;
+    let mut validate_file = String::new();
+    let mut no_test = false;
+    let mut seed_set = false;
     let mut i = 1usize;
     while i < argv.len() {
         match argv[i].as_str() {
@@ -86,6 +96,7 @@ fn run() -> Result<(), String> {
             "--seed" => {
                 i += 1;
                 seed = arg(&argv, &i, "--seed")?.parse().map_err(|_| "bad --seed".to_string())?;
+                seed_set = true;
             }
             "--train" => {
                 i += 1;
@@ -159,6 +170,10 @@ fn run() -> Result<(), String> {
                 i += 1;
                 nzflags = arg(&argv, &i, "--nzflags")?.parse().map_err(|_| "bad --nzflags".to_string())?;
             }
+            "--nodes" => {
+                i += 1;
+                nodes = arg(&argv, &i, "--nodes")?.parse().map_err(|_| "bad --nodes".to_string())?;
+            }
             "--tol" => {
                 i += 1;
                 tol = arg(&argv, &i, "--tol")?.parse().map_err(|_| "bad --tol".to_string())?;
@@ -166,6 +181,16 @@ fn run() -> Result<(), String> {
             "--eval-every" => {
                 i += 1;
                 eval_every = arg(&argv, &i, "--eval-every")?.parse().map_err(|_| "bad --eval-every".to_string())?;
+            }
+            "--regen" => {
+                regen = true;
+            }
+            "--validate" => {
+                i += 1;
+                validate_file = arg(&argv, &i, "--validate")?;
+            }
+            "--no-test" => {
+                no_test = true;
             }
             "--help" | "-h" => {
                 println!("{}", usage());
@@ -197,9 +222,9 @@ fn run() -> Result<(), String> {
                         heads,
                         cycles,
                         d_ff,
-                        enc_hops: 4,
+                        enc_hops: hops,
                     };
-                    train_cln0(&data_file, &out, cfg, steps, batch, lr, seed, eval_every)
+                    train_cln0(&data_file, &out, cfg, steps, batch, lr, seed, eval_every, !no_test)
                 }
                 "looped" => {
                     let cfg = LoopedConfig {
@@ -208,9 +233,9 @@ fn run() -> Result<(), String> {
                         heads,
                         cycles,
                         d_ff,
-                        enc_hops: 4,
+                        enc_hops: hops,
                     };
-                    train_looped(&data_file, &out, cfg, steps, batch, lr, seed, eval_every)
+                    train_looped(&data_file, &out, cfg, steps, batch, lr, seed, eval_every, !no_test)
                 }
                 "deep" => {
                     let cfg = DeepConfig {
@@ -219,15 +244,34 @@ fn run() -> Result<(), String> {
                         heads,
                         layers,
                         d_ff,
-                        enc_hops: 4,
+                        enc_hops: hops,
                     };
-                    train_deep(&data_file, &out, cfg, steps, batch, lr, seed, eval_every)
+                    train_deep(&data_file, &out, cfg, steps, batch, lr, seed, eval_every, !no_test)
                 }
                 other => Err(format!("--model must be cln0, looped or deep, got {other}")),
             }
         }
-        "cost" => cost_cmd(&model_name, d, k_lat, heads, cycles, layers, d_ff, hops, edges, nzflags),
+        "cost" => {
+            // a graph with `nodes` active nodes has `nodes + 2` nonzero flag entries
+            let nz = if nodes > 0 { nodes + 2 } else { nzflags };
+            cost_cmd(&model_name, d, k_lat, heads, cycles, layers, d_ff, hops, edges, nz, nodes)
+        }
         "match" => match_cmd(tol, if out_set { Some(out.as_str()) } else { None }),
+        "audit" => {
+            if data_file.is_empty() {
+                return Err(format!("audit needs --data (a directory of split files)\n{}", usage()));
+            }
+            audit_cmd(
+                &data_file,
+                if seed_set { Some(seed) } else { None },
+                regen,
+                if out_set { Some(out.as_str()) } else { None },
+            )
+        }
+        "manifest" => manifest_cmd(
+            if out_set { Some(out.as_str()) } else { None },
+            &validate_file,
+        ),
         other => Err(format!("unknown command: {other}\n{}", usage())),
     }
 }
@@ -252,17 +296,21 @@ fn gen(
         ("stress", graph::STRESS, n_stress),
     ];
     for (name, spec, n) in slices {
-        let (samples, rejected) = graph::gen_split(&mut rng, &spec, n);
+        let (samples, st) = graph::gen_split_stats(&mut rng, &spec, n);
         let path = format!("{out}/{name}.bin");
         data::save(&path, &samples)?;
         let pos = samples.iter().filter(|s| s.label).count();
         let mean_n: f64 = samples.iter().map(|s| s.n as f64).sum::<f64>() / samples.len().max(1) as f64;
         let mean_e: f64 = samples.iter().map(|s| s.edges() as f64).sum::<f64>() / samples.len().max(1) as f64;
         println!(
-            "{name:8} {path}: {} samples ({} reachable, {} unreachable), mean n {mean_n:.1}, mean edges {mean_e:.1}, {rejected} candidates rejected",
+            "{name:8} {path}: {} samples ({} reachable, {} unreachable), mean n {mean_n:.1}, mean edges {mean_e:.1}, {} candidates rejected ({} infeasible bucket, {} positive, {} negative)",
             samples.len(),
             pos,
             samples.len() - pos,
+            st.rejected_total(),
+            st.rejected_infeasible,
+            st.rejected_positive,
+            st.rejected_negative,
         );
     }
     Ok(())
@@ -346,6 +394,7 @@ fn train_cln0(
     lr: f32,
     seed: u64,
     eval_every: usize,
+    eval_test: bool,
 ) -> Result<(), String> {
     let mut enc_rng = Rng::new(seed ^ 0x5eed);
     let train = load_split(&format!("{data_dir}/train.bin"), &mut enc_rng)?;
@@ -417,8 +466,12 @@ fn train_cln0(
             );
         }
     }
-    let te = accuracy(&m, &test);
-    println!("test acc {te:.3} ({} samples)", test.len());
+    if eval_test {
+        let te = accuracy(&m, &test);
+        println!("test acc {te:.3} ({} samples)", test.len());
+    } else {
+        println!("test split not evaluated (--no-test): {} samples held back", test.len());
+    }
     std::fs::create_dir_all(out).map_err(|e| format!("mkdir {out}: {e}"))?;
     let path = format!("{out}/cln0.bin");
     let mut buf = Vec::with_capacity(24 + flat.len() * 4);
@@ -444,6 +497,7 @@ fn train_looped(
     lr: f32,
     seed: u64,
     eval_every: usize,
+    eval_test: bool,
 ) -> Result<(), String> {
     let mut enc_rng = Rng::new(seed ^ 0x5eed);
     let train = load_split(&format!("{data_dir}/train.bin"), &mut enc_rng)?;
@@ -525,8 +579,12 @@ fn train_looped(
             );
         }
     }
-    let te = acc_of(&m, &test);
-    println!("test acc {te:.3} ({} samples)", test.len());
+    if eval_test {
+        let te = acc_of(&m, &test);
+        println!("test acc {te:.3} ({} samples)", test.len());
+    } else {
+        println!("test split not evaluated (--no-test): {} samples held back", test.len());
+    }
     std::fs::create_dir_all(out).map_err(|e| format!("mkdir {out}: {e}"))?;
     let path = format!("{out}/looped.bin");
     let mut buf = Vec::with_capacity(24 + flat.len() * 4);
@@ -552,6 +610,7 @@ fn train_deep(
     lr: f32,
     seed: u64,
     eval_every: usize,
+    eval_test: bool,
 ) -> Result<(), String> {
     let mut enc_rng = Rng::new(seed ^ 0x5eed);
     let train = load_split(&format!("{data_dir}/train.bin"), &mut enc_rng)?;
@@ -633,8 +692,12 @@ fn train_deep(
             );
         }
     }
-    let te = acc_of(&m, &test);
-    println!("test acc {te:.3} ({} samples)", test.len());
+    if eval_test {
+        let te = acc_of(&m, &test);
+        println!("test acc {te:.3} ({} samples)", test.len());
+    } else {
+        println!("test split not evaluated (--no-test): {} samples held back", test.len());
+    }
     std::fs::create_dir_all(out).map_err(|e| format!("mkdir {out}: {e}"))?;
     let path = format!("{out}/deep.bin");
     let mut buf = Vec::with_capacity(24 + flat.len() * 4);
@@ -663,6 +726,7 @@ fn cost_cmd(
     hops: usize,
     edges: usize,
     nzflags: usize,
+    nodes: usize,
 ) -> Result<(), String> {
     let (name, cfg_text, c, params) = match model {
         "cln0" => {
@@ -725,7 +789,7 @@ fn cost_cmd(
     println!("    readout/head MACs    {}", c.head);
     println!("    total MACs / example {}", c.total);
     println!("    total FLOPs / example {}", c.flops);
-    println!("  mode B — graph-dependent executed work (edges {edges}, nonzero flags {nzflags}):");
+    println!("  mode B — graph-dependent executed work (active nodes {nodes}, edges {edges}, nonzero flags {nzflags}):");
     println!("    encoder MACs         {}", gc.encoder_macs);
     println!("    encoder adds         {} (neighbour aggregation, not MACs)", gc.encoder_adds);
     println!("    architecture MACs    {}", gc.arch);
@@ -793,4 +857,47 @@ fn match_cmd(tol: f64, out: Option<&str>) -> Result<(), String> {
             tol * 100.0
         )),
     }
+}
+
+/// `k2 audit` — audit the frozen split files (labels, pairs, duplicates, leakage, the
+/// degree-only shortcut baseline) and optionally re-derive them from a seed.
+fn audit_cmd(dir: &str, seed: Option<u64>, regen: bool, out: Option<&str>) -> Result<(), String> {
+    let rep = audit::audit_dir(dir, seed, regen)?;
+    print!("{}", rep.summary_text());
+    if let Some(path) = out {
+        std::fs::write(path, rep.to_json().to_string_pretty())
+            .map_err(|e| format!("write {path}: {e}"))?;
+        println!("wrote {path}");
+    }
+    Ok(())
+}
+
+/// `k2 manifest` — print (or write) the Cycle 009 experiment manifest, and/or validate a
+/// manifest file.
+fn manifest_cmd(out: Option<&str>, validate_file: &str) -> Result<(), String> {
+    if !validate_file.is_empty() {
+        let text = std::fs::read_to_string(validate_file)
+            .map_err(|e| format!("read {validate_file}: {e}"))?;
+        let m = ffhq_diffusion_rs::k2::json::parse(&text)
+            .map_err(|e| format!("{validate_file}: {e}"))?;
+        let errs = manifest::validate(&m);
+        if errs.is_empty() {
+            println!("{validate_file}: valid Cycle 009 manifest");
+        } else {
+            for e in &errs {
+                println!("  - {e}");
+            }
+            return Err(format!("{validate_file}: {} problems", errs.len()));
+        }
+    }
+    let m = manifest::manifest();
+    let text = m.to_string_pretty();
+    match out {
+        Some(path) => {
+            std::fs::write(path, &text).map_err(|e| format!("write {path}: {e}"))?;
+            println!("wrote {path}");
+        }
+        None => print!("{text}"),
+    }
+    Ok(())
 }

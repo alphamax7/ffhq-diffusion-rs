@@ -22,8 +22,8 @@ Transformer** (conventional). All three receive the same input encoding.
 | 2 | common data interface and graph encoding | **done** (`src/k2/data.rs`) |
 | 3 | CLN-0 | **host reference done** (`src/k2/model.rs`, finite-diff test, `k2 train`); device path next |
 | 4 | looped Transformer | **host reference done** (`Looped` in `src/k2/model.rs`) |
-| 5 | deep Transformer | |
-| 6 | parameter/FLOP accounting and a small pilot | |
+| 5 | deep Transformer | **host reference done** (`Deep` in `src/k2/model.rs`, Cycle 006) |
+| 6 | parameter/FLOP accounting and a small pilot | accounting **done** (Cycles 007–008); protocol frozen in Cycle 009 (`k2/PROTOCOL.md`); the pilot is gated on Cycle 010 |
 
 ## Step 1–2: the data
 
@@ -212,16 +212,56 @@ triple, the selection). Under the dense-equivalent mode 1 094 triples are feasib
 2 %; the selected one is an exact match at 755 216 MACs: CLN-0 d16 k8 cycles14 /
 Looped d16 cycles7 / Deep d16 layers7 (heads 2, ff 32, hops 2). Tests: `tests/k2_cost.rs`.
 
+## Cycle 009 — experiment readiness, protocol freeze, audit
+
+Cycle 009 adds no model change. It freezes the protocol and adds the audit tooling:
+
+| file | what |
+| --- | --- |
+| `k2/EXPERIMENT_MANIFEST.json` | the frozen manifest (schema 1, cycle 9): candidates, cost convention, grid/bounds/tolerance, splits, seed policy, protocol, metrics, success criterion, unresolved blockers, gate |
+| `k2/PROTOCOL.md` | the human-readable protocol and its blockers |
+| `k2/TRAINING_REPORT_TEMPLATE.md`, `k2/EVALUATION_REPORT_TEMPLATE.md` | what a pilot run and an evaluation must record |
+| `src/k2/json.rs` | zero-dependency JSON value, parser and writer |
+| `src/k2/manifest.rs` | builds and validates the manifest against the cost and model code |
+| `src/k2/audit.rs` | split audit, leakage checks, the degree-only shortcut baseline, regeneration check |
+
+`k2 audit --data DIR [--seed N] [--regen] [--out FILE]` reads the six `K2D1` files and
+recomputes everything with the BFS oracle: class balance, per-`n` and per-path buckets,
+invalid samples, label and distance mismatches, degree-mismatched pairs, unpaired
+samples, duplicate graphs, duplicate queries, relabelled duplicates (1-WL fingerprint),
+cross-split leakage, and a logistic-regression shortcut baseline on degree statistics
+only (`n`, edges, density, source out-degree, target in-degree, mean degree, max
+out-degree, max in-degree; 2000 full-batch GD steps, deterministic). `--regen` with
+`--seed` regenerates the splits from that seed and reports per-split mismatches.
+`--out FILE` writes the JSON report (`schema: k2-audit-v1`).
+
+`k2 manifest [--out FILE] [--validate FILE]` prints or writes the manifest and validates
+a manifest file (schema, SHA shape, candidate configs re-measured against
+`Cln0/Looped/Deep::init(..).n_params()` and the cost module, matched within the
+tolerance, splits equal to the `SplitSpec` constants, nulls stay null, gate closed).
+
+`k2 train ... --no-test` skips the test-split evaluation; the protocol requires every
+pilot run to pass it. `k2 train` now honours `--hops` (it hard-coded `enc_hops = 4`
+before Cycle 009). `graph::gen_split_stats` reports rejected candidates split into
+infeasible bucket / positive / negative, and `k2 gen` prints that breakdown.
+
+Tests: `tests/k2_audit.rs` (13), `tests/k2_manifest.rs` (10).
+
 ## Running it
 
 ```
 cargo run --release --bin k2 -- gen   --out k2data --seed 1
 cargo run --release --bin k2 -- stats --data k2data/test.bin
+cargo run --release --bin k2 -- audit --data k2data --seed 1 --regen --out k2/audit_report.json
+cargo run --release --bin k2 -- manifest --validate k2/EXPERIMENT_MANIFEST.json
 cargo run --release --bin k2 -- train --data k2data --out runs/k2_cln0 --model cln0 --steps 2000
 cargo run --release --bin k2 -- train --data k2data --out runs/k2_looped --model looped --steps 2000
 cargo run --release --bin k2 -- train --data k2data --out runs/k2_deep --model deep --steps 2000
 cargo test --release --test k2 -- --nocapture
 cargo test --release --test k2_model -- --nocapture
+cargo test --release --test k2_cost -- --nocapture
+cargo test --release --test k2_audit -- --nocapture
+cargo test --release --test k2_manifest -- --nocapture
 ```
 
 `gen` writes `k2data/{train,val,test,val_len,test_len,stress}.bin` (10 000 / 2 000 / 2 000

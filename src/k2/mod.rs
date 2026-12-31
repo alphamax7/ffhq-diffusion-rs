@@ -10,7 +10,10 @@
 //! - [`data`]: the graph encoding (one token per node, 32 slots) and the dataset file
 //! - models (CLN-0, looped Transformer, deep Transformer) — next
 
+pub mod audit;
 pub mod cost;
 pub mod data;
 pub mod graph;
+pub mod json;
+pub mod manifest;
 pub mod model;

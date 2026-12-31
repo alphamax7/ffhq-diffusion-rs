@@ -1,0 +1,287 @@
+{
+  "schema_version": 1,
+  "cycle": 9,
+  "status": "frozen_pending_cycle_010_authorization",
+  "ffhq_base_commit": "e44e81855910a09a8287a2cac36d2d752de8ffad",
+  "research_instruction_sha": "befa48e3f7f60220884efb408ec0db333ca2801c",
+  "generator": {
+    "version": "k2-graph-v1",
+    "dataset_format": "K2D1",
+    "split_file_order": [
+      "train",
+      "val",
+      "test",
+      "val_len",
+      "test_len",
+      "stress"
+    ],
+    "seed": null,
+    "seed_note": "the seed is a `k2 gen --seed N` argument; K2D1 files do not store it"
+  },
+  "candidates": [
+    {
+      "family": "cln0",
+      "config": {
+        "slots": 32,
+        "d": 16,
+        "k": 8,
+        "heads": 2,
+        "cycles": 14,
+        "d_ff": 32,
+        "enc_hops": 2
+      },
+      "params": 6593,
+      "dense_equiv_macs_per_example": 755216,
+      "nominal_flops_per_example": 1510432
+    },
+    {
+      "family": "looped",
+      "config": {
+        "slots": 32,
+        "d": 16,
+        "heads": 2,
+        "cycles": 7,
+        "d_ff": 32,
+        "enc_hops": 2
+      },
+      "params": 3329,
+      "dense_equiv_macs_per_example": 755216,
+      "nominal_flops_per_example": 1510432
+    },
+    {
+      "family": "deep",
+      "config": {
+        "slots": 32,
+        "d": 16,
+        "heads": 2,
+        "layers": 7,
+        "d_ff": 32,
+        "enc_hops": 2
+      },
+      "params": 16257,
+      "dense_equiv_macs_per_example": 755216,
+      "nominal_flops_per_example": 1510432
+    }
+  ],
+  "cost": {
+    "mode": "dense_equivalent_matrix_product_macs",
+    "convention": "1 MAC = 2 nominal FLOPs",
+    "encoder_aggregation_charge": "L*L*d per hop: a dense upper bound, not the executed work",
+    "graph_dependent_mode": "reported separately (k2 cost --edges N --nzflags N); adjacency additions stay out of the MAC total",
+    "excluded": [
+      "bias and residual additions",
+      "LayerNorm",
+      "SiLU",
+      "softmax",
+      "key mask",
+      "masked mean readout",
+      "memory movement"
+    ]
+  },
+  "matching": {
+    "tolerance": 0.02,
+    "tie_break": "smallest max relative deviation, then smallest budget, then enumeration order",
+    "grid": {
+      "slots": 32,
+      "d": [
+        16,
+        24,
+        32,
+        48,
+        64
+      ],
+      "ff_mult": [
+        2,
+        4
+      ],
+      "heads": [
+        2,
+        4
+      ],
+      "hops": [
+        2,
+        4
+      ],
+      "k": [
+        4,
+        8,
+        16
+      ]
+    },
+    "bounds": {
+      "cln0_cycles": 32,
+      "looped_cycles": 32,
+      "deep_layers": 16
+    },
+    "candidate_counts": {
+      "cln0": 3840,
+      "looped": 1280,
+      "deep": 640
+    },
+    "feasible_triples": 1094,
+    "selected_worst_relative_deviation": 0.0,
+    "report_command": "cargo run --release --bin k2 -- match --tol 0.02 --out k2match.json"
+  },
+  "splits": [
+    {
+      "name": "train",
+      "n_min": 8,
+      "n_max": 16,
+      "paths": [
+        2,
+        4,
+        6,
+        8
+      ],
+      "extra_per_node": 0.8
+    },
+    {
+      "name": "val",
+      "n_min": 17,
+      "n_max": 23,
+      "paths": [
+        2,
+        4,
+        6,
+        8
+      ],
+      "extra_per_node": 0.8
+    },
+    {
+      "name": "test",
+      "n_min": 24,
+      "n_max": 32,
+      "paths": [
+        2,
+        4,
+        6,
+        8
+      ],
+      "extra_per_node": 0.8
+    },
+    {
+      "name": "val_len",
+      "n_min": 16,
+      "n_max": 16,
+      "paths": [
+        10
+      ],
+      "extra_per_node": 0.8
+    },
+    {
+      "name": "test_len",
+      "n_min": 16,
+      "n_max": 16,
+      "paths": [
+        12,
+        14
+      ],
+      "extra_per_node": 0.8
+    },
+    {
+      "name": "stress",
+      "n_min": 24,
+      "n_max": 32,
+      "paths": [
+        12,
+        16,
+        20
+      ],
+      "extra_per_node": 0.8
+    }
+  ],
+  "measured": {
+    "dataset_seed": null,
+    "split_hashes_fnv1a64": {
+      "train": null,
+      "val": null,
+      "test": null,
+      "val_len": null,
+      "test_len": null,
+      "stress": null
+    },
+    "audit_report": null,
+    "note": "null until `k2 audit --data k2data --out k2/audit_report.json` is run on generated data"
+  },
+  "seed_policy": {
+    "training_seeds": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "init_seed": "the --seed value, passed to Cln0/Looped/Deep::init",
+    "slot_map_rng_seed": "seed ^ 0x5eed (k2 train: node -> slot map for every split)",
+    "data_order_rng_seed": "seed ^ 0x9e3779b97f4a7c15 (k2 train: shuffle per epoch)",
+    "data_generation_seed": null
+  },
+  "protocol": {
+    "training": {
+      "optimizer": "AdamW (adamw_step: beta1 0.9, beta2 0.999, eps 1e-8, weight_decay 0.01)",
+      "learning_rate": 0.001,
+      "lr_schedule": "constant: no warmup, no decay",
+      "batch_size": 32,
+      "steps": 2000,
+      "eval_every": 200,
+      "gradient_clipping": null,
+      "checkpoint_selection": "final step (no validation-based selection is implemented)",
+      "early_stopping": null,
+      "test_access_during_training": "off: pass --no-test to k2 train (added in Cycle 009)",
+      "budget_matching": "matched by steps, batch size and data order; NOT matched by training compute",
+      "provisional_fields": [
+        "learning_rate",
+        "batch_size",
+        "steps",
+        "eval_every"
+      ]
+    },
+    "evaluation": {
+      "primary_metric": "binary accuracy on the graph-size test slice (24-32 active nodes, path lengths 2,4,6,8)",
+      "secondary_metrics": [
+        "reachable_accuracy",
+        "unreachable_accuracy",
+        "per_size_bucket_accuracy",
+        "per_path_bucket_accuracy",
+        "path_length_extrapolation_accuracy",
+        "combined_stress_accuracy",
+        "adversarial_holdout_accuracy",
+        "accuracy_vs_compute"
+      ],
+      "decision_rule": "logit > 0 means reachable",
+      "aggregation": "per-seed accuracy on the same frozen examples, then mean over seeds; per-example predictions kept",
+      "test_access": "only after the protocol is frozen and every seed is trained with --no-test",
+      "clrs30": "excluded from this cycle"
+    },
+    "statistics": {
+      "resampling_unit": "seed (cluster), then example within seed",
+      "interval": "95% percentile interval over 10000 hierarchical bootstrap resamples",
+      "independence": "seeds are the independent unit; seed-example predictions are not independent"
+    }
+  },
+  "success_criterion": {
+    "min_mean_paired_gain": 0.05,
+    "comparison": "CLN-0 minus each neural baseline, paired on the same frozen examples and seeds",
+    "interval": "95% interval for each paired difference entirely above zero",
+    "min_seeds": 5,
+    "preconditions": [
+      "generator/oracle audit clean",
+      "no cross-split leakage",
+      "no degree-only shortcut"
+    ]
+  },
+  "unresolved": [
+    "k2 train evaluates the test split at the end of every run unless --no-test is passed; the pilot must pass it",
+    "no gradient clipping, LR schedule, early stopping or validation-based checkpoint selection in k2 train",
+    "training budgets are matched by steps only; parameter counts differ (6,593 / 3,329 / 16,257)",
+    "dataset seed and split hashes are not stored in K2D1 files: fill measured.* from k2 audit --data k2data",
+    "no adversarial holdout slice (cycles, distractor branches, high-degree endpoints) in the generator",
+    "per-seed and per-example prediction artifacts are not saved by k2 train yet",
+    "the audit has not been run in this cycle: the sandbox has no Rust toolchain; the user runs it on Windows",
+    "split sample counts are not frozen in this manifest: k2 gen defaults are 10000/2000/2000/2000/2000/2000"
+  ],
+  "gate": {
+    "pilot_authorized": false,
+    "reason": "Cycle 010 review, after user-run Rust test output for this commit"
+  }
+}

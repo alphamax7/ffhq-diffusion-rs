@@ -10,6 +10,11 @@ use crate::unet::Rng;
 /// 32 node slots in the tensor; `n` of them are active.
 pub const MAX_NODES: usize = 32;
 
+/// Version of the generator recipe (split specs, `extra_per_node`, path buckets). Bumped
+/// when a change to the recipe would alter the frozen data. Recorded in the Cycle 009
+/// experiment manifest.
+pub const GENERATOR_VERSION: &str = "k2-graph-v1";
+
 /// One reachability example.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sample {
@@ -263,30 +268,60 @@ pub const STRESS: SplitSpec = SplitSpec {
     extra_per_node: 0.8,
 };
 
-/// Generate `n_samples` balanced examples (half positive, each with its degree-matched
-/// negative). Returns the samples and the number of rejected positive candidates.
-pub fn gen_split(rng: &mut Rng, spec: &SplitSpec, n_samples: usize) -> (Vec<Sample>, usize) {
+/// Counters for one [`gen_split_stats`] call. A candidate is "rejected" when the
+/// requested bucket is infeasible, the positive cannot be drawn in 64 attempts, or the
+/// degree-preserving negative cannot be built in 64 attempts. None of these is silently
+/// turned into a negative: the whole candidate is dropped and the loop tries again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GenStats {
+    /// (positive, negative) pairs actually emitted.
+    pub pairs: usize,
+    /// candidates dropped because the bucket (n, p) is infeasible (p + 1 > n).
+    pub rejected_infeasible: usize,
+    /// positive draws that failed (64 attempts, BFS shortest path not exactly p).
+    pub rejected_positive: usize,
+    /// negative rewires that failed (64 attempts, target still reachable).
+    pub rejected_negative: usize,
+}
+
+impl GenStats {
+    pub fn rejected_total(&self) -> usize {
+        self.rejected_infeasible + self.rejected_positive + self.rejected_negative
+    }
+}
+
+/// [`gen_split`] with the rejection counters kept apart.
+pub fn gen_split_stats(rng: &mut Rng, spec: &SplitSpec, n_samples: usize) -> (Vec<Sample>, GenStats) {
     let mut out = Vec::with_capacity(n_samples);
-    let mut rejected = 0usize;
+    let mut st = GenStats::default();
     let pairs = n_samples / 2;
     while out.len() / 2 < pairs {
         let n = spec.n_min + rng.below(spec.n_max - spec.n_min + 1);
         let p = spec.paths[rng.below(spec.paths.len())];
         if p + 1 > n {
-            rejected += 1;
+            st.rejected_infeasible += 1;
             continue;
         }
         let Some(pos) = gen_positive(rng, n, p, spec.extra_per_node) else {
-            rejected += 1;
+            st.rejected_positive += 1;
             continue;
         };
         let pos = permute(rng, &pos);
         let Some(neg) = gen_negative(rng, &pos) else {
-            rejected += 1;
+            st.rejected_negative += 1;
             continue;
         };
         out.push(pos);
         out.push(neg);
+        st.pairs += 1;
     }
-    (out, rejected)
+    (out, st)
+}
+
+/// Generate `n_samples` balanced examples (half positive, each with its degree-matched
+/// negative). Returns the samples and the number of rejected candidates (infeasible
+/// bucket, failed positive, failed negative — see [`GenStats`] for the split).
+pub fn gen_split(rng: &mut Rng, spec: &SplitSpec, n_samples: usize) -> (Vec<Sample>, usize) {
+    let (out, st) = gen_split_stats(rng, spec, n_samples);
+    (out, st.rejected_total())
 }

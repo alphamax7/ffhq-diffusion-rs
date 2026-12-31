@@ -22,7 +22,7 @@ use super::data::{GraphInput, FLAGS};
 use crate::unet::Rng;
 
 /// Shapes of a CLN-0 model.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cln0Config {
     pub slots: usize,
     pub d: usize,
@@ -1011,7 +1011,7 @@ impl Cln0 {
 // ---------------------------------------------------------------------------------------
 
 /// Shapes of a looped Transformer.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoopedConfig {
     pub slots: usize,
     pub d: usize,
@@ -1362,7 +1362,7 @@ impl Looped {
 // ---------------------------------------------------------------------------------------
 
 /// Shapes of the deep (non-recurrent) Transformer.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeepConfig {
     pub slots: usize,
     pub d: usize,
