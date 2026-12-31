@@ -434,177 +434,172 @@ pub struct Cln0Cache {
 
 const EPS: f32 = 1e-5;
 
+fn attn_fwd(
+    d: usize,
+    heads: usize,
+    xq: &[f32],
+    kv: &[f32],
+    key_mask: Option<&[u8]>,
+    nq: usize,
+    nk: usize,
+    ln_w: &[f32],
+    ln_b: &[f32],
+    wq: &[f32],
+    wk: &[f32],
+    wv: &[f32],
+    wo: &[f32],
+) -> AttnCache {
+    let h = heads;
+    let hd = d / heads;
+    let scale = 1.0 / (hd as f32).sqrt();
+    let (qn, mean, rstd) = ln_fwd(xq, nq, d, ln_w, ln_b, EPS);
+    let q = mm(&qn, nq, d, wq, d);
+    let k = mm(kv, nk, d, wk, d);
+    let v = mm(kv, nk, d, wv, d);
+    let mut p = vec![0f32; h * nq * nk];
+    let mut attn = vec![0f32; nq * d];
+    for hi in 0..h {
+        let off = hi * hd;
+        for i in 0..nq {
+            let mut sc = vec![0f32; nk];
+            for j in 0..nk {
+                let mut s = 0f32;
+                for t in 0..hd {
+                    s += q[i * d + off + t] * k[j * d + off + t];
+                }
+                sc[j] = s * scale;
+                if let Some(m) = key_mask {
+                    if m[j] == 0 {
+                        sc[j] = -1e30;
+                    }
+                }
+            }
+            let mx = sc.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+            let mut sum = 0f32;
+            for j in 0..nk {
+                sc[j] = (sc[j] - mx).exp();
+                sum += sc[j];
+            }
+            for j in 0..nk {
+                let pv = sc[j] / sum;
+                p[(hi * nq + i) * nk + j] = pv;
+            }
+            for t in 0..hd {
+                let mut acc = 0f32;
+                for j in 0..nk {
+                    acc += p[(hi * nq + i) * nk + j] * v[j * d + off + t];
+                }
+                attn[i * d + off + t] = acc;
+            }
+        }
+    }
+    let _ = wo; // out = attn @ wo is applied by the caller via mm
+    AttnCache {
+        xq: xq.to_vec(),
+        kv: kv.to_vec(),
+        ln_mean: mean,
+        ln_rstd: rstd,
+        qn,
+        q,
+        k,
+        v,
+        p,
+        attn,
+        nq,
+        nk,
+    }
+}
+
+/// Backward of [`Cln0::attn_fwd`]: returns (dxq, dkv) and accumulates the weight grads.
+#[allow(clippy::too_many_arguments)]
+fn attn_bwd(
+    d: usize,
+    heads: usize,
+    c: &AttnCache,
+    dout: &[f32],
+    ln_w: &[f32],
+    _ln_b: &[f32],
+    wq: &[f32],
+    wk: &[f32],
+    wv: &[f32],
+    wo: &[f32],
+    dln_w: &mut [f32],
+    dln_b: &mut [f32],
+    dwq: &mut [f32],
+    dwk: &mut [f32],
+    dwv: &mut [f32],
+    dwo: &mut [f32],
+) -> (Vec<f32>, Vec<f32>) {
+    let h = heads;
+    let hd = d / heads;
+    let scale = 1.0 / (hd as f32).sqrt();
+    let nq = c.nq;
+    let nk = c.nk;
+    // out = attn @ wo
+    let dattn = mm_bwd(&c.attn, nq, d, wo, d, dout, dwo);
+    // per head: dp = dattn_h @ v_h^T; dv_h = p_h^T @ dattn_h; ds = softmax_bwd(p, dp)
+    let mut dq = vec![0f32; nq * d];
+    let mut dk = vec![0f32; nk * d];
+    let mut dv = vec![0f32; nk * d];
+    for hi in 0..h {
+        let off = hi * hd;
+        for i in 0..nq {
+            // dp_j = Σ_t dattn[i, off+t] * v[j, off+t]
+            let mut dp = vec![0f32; nk];
+            for j in 0..nk {
+                let mut s = 0f32;
+                for t in 0..hd {
+                    s += dattn[i * d + off + t] * c.v[j * d + off + t];
+                }
+                dp[j] = s;
+            }
+            // softmax backward
+            let mut dot = 0f32;
+            for j in 0..nk {
+                dot += c.p[(hi * nq + i) * nk + j] * dp[j];
+            }
+            let mut ds = vec![0f32; nk];
+            for j in 0..nk {
+                ds[j] = c.p[(hi * nq + i) * nk + j] * (dp[j] - dot);
+            }
+            for j in 0..nk {
+                // dv[j] += p_ij * dattn[i]
+                let pv = c.p[(hi * nq + i) * nk + j];
+                for t in 0..hd {
+                    dv[j * d + off + t] += pv * dattn[i * d + off + t];
+                }
+            }
+            for t in 0..hd {
+                // dq[i, off+t] = scale * Σ_j ds_j k[j, off+t]
+                let mut s = 0f32;
+                for j in 0..nk {
+                    s += ds[j] * c.k[j * d + off + t];
+                }
+                dq[i * d + off + t] = s * scale;
+            }
+            for j in 0..nk {
+                for t in 0..hd {
+                    dk[j * d + off + t] += ds[j] * c.q[i * d + off + t] * scale;
+                }
+            }
+        }
+    }
+    // projections
+    let dqn = mm_bwd(&c.qn, nq, d, wq, d, &dq, dwq);
+    // wk and wv act on the key/value input, so their weight gradients use `kv`,
+    // not the projected k / v
+    let dkv_k = mm_bwd(&c.kv, nk, d, wk, d, &dk, dwk);
+    let dkv_v = mm_bwd(&c.kv, nk, d, wv, d, &dv, dwv);
+    let mut dkv = dkv_k;
+    for i in 0..dkv.len() {
+        dkv[i] += dkv_v[i];
+    }
+    let dxq = ln_bwd(&c.xq, nq, d, ln_w, c.ln_mean.as_slice(), c.ln_rstd.as_slice(), &dqn, dln_w, dln_b);
+    (dxq, dkv)
+}
+
+
 impl Cln0 {
-    fn heads_dim(&self) -> usize {
-        self.cfg.d / self.cfg.heads
-    }
-
-    /// Multi-head attention: queries `xq` [nq, d] (pre-norm), keys/values `kv` [nk, d].
-    /// `key_mask` (optional, len nk) masks keys where 0.
-    fn attn_fwd(
-        &self,
-        xq: &[f32],
-        kv: &[f32],
-        key_mask: Option<&[u8]>,
-        nq: usize,
-        nk: usize,
-        ln_w: &[f32],
-        ln_b: &[f32],
-        wq: &[f32],
-        wk: &[f32],
-        wv: &[f32],
-        wo: &[f32],
-    ) -> AttnCache {
-        let d = self.cfg.d;
-        let h = self.cfg.heads;
-        let hd = self.heads_dim();
-        let scale = 1.0 / (hd as f32).sqrt();
-        let (qn, mean, rstd) = ln_fwd(xq, nq, d, ln_w, ln_b, EPS);
-        let q = mm(&qn, nq, d, wq, d);
-        let k = mm(kv, nk, d, wk, d);
-        let v = mm(kv, nk, d, wv, d);
-        let mut p = vec![0f32; h * nq * nk];
-        let mut attn = vec![0f32; nq * d];
-        for hi in 0..h {
-            let off = hi * hd;
-            for i in 0..nq {
-                let mut sc = vec![0f32; nk];
-                for j in 0..nk {
-                    let mut s = 0f32;
-                    for t in 0..hd {
-                        s += q[i * d + off + t] * k[j * d + off + t];
-                    }
-                    sc[j] = s * scale;
-                    if let Some(m) = key_mask {
-                        if m[j] == 0 {
-                            sc[j] = -1e30;
-                        }
-                    }
-                }
-                let mx = sc.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                let mut sum = 0f32;
-                for j in 0..nk {
-                    sc[j] = (sc[j] - mx).exp();
-                    sum += sc[j];
-                }
-                for j in 0..nk {
-                    let pv = sc[j] / sum;
-                    p[(hi * nq + i) * nk + j] = pv;
-                }
-                for t in 0..hd {
-                    let mut acc = 0f32;
-                    for j in 0..nk {
-                        acc += p[(hi * nq + i) * nk + j] * v[j * d + off + t];
-                    }
-                    attn[i * d + off + t] = acc;
-                }
-            }
-        }
-        let _ = wo; // out = attn @ wo is applied by the caller via mm
-        AttnCache {
-            xq: xq.to_vec(),
-            kv: kv.to_vec(),
-            ln_mean: mean,
-            ln_rstd: rstd,
-            qn,
-            q,
-            k,
-            v,
-            p,
-            attn,
-            nq,
-            nk,
-        }
-    }
-
-    /// Backward of [`Cln0::attn_fwd`]: returns (dxq, dkv) and accumulates the weight grads.
-    #[allow(clippy::too_many_arguments)]
-    fn attn_bwd(
-        &self,
-        c: &AttnCache,
-        dout: &[f32],
-        ln_w: &[f32],
-        _ln_b: &[f32],
-        wq: &[f32],
-        wk: &[f32],
-        wv: &[f32],
-        wo: &[f32],
-        dln_w: &mut [f32],
-        dln_b: &mut [f32],
-        dwq: &mut [f32],
-        dwk: &mut [f32],
-        dwv: &mut [f32],
-        dwo: &mut [f32],
-    ) -> (Vec<f32>, Vec<f32>) {
-        let d = self.cfg.d;
-        let h = self.cfg.heads;
-        let hd = self.heads_dim();
-        let scale = 1.0 / (hd as f32).sqrt();
-        let nq = c.nq;
-        let nk = c.nk;
-        // out = attn @ wo
-        let dattn = mm_bwd(&c.attn, nq, d, wo, d, dout, dwo);
-        // per head: dp = dattn_h @ v_h^T; dv_h = p_h^T @ dattn_h; ds = softmax_bwd(p, dp)
-        let mut dq = vec![0f32; nq * d];
-        let mut dk = vec![0f32; nk * d];
-        let mut dv = vec![0f32; nk * d];
-        for hi in 0..h {
-            let off = hi * hd;
-            for i in 0..nq {
-                // dp_j = Σ_t dattn[i, off+t] * v[j, off+t]
-                let mut dp = vec![0f32; nk];
-                for j in 0..nk {
-                    let mut s = 0f32;
-                    for t in 0..hd {
-                        s += dattn[i * d + off + t] * c.v[j * d + off + t];
-                    }
-                    dp[j] = s;
-                }
-                // softmax backward
-                let mut dot = 0f32;
-                for j in 0..nk {
-                    dot += c.p[(hi * nq + i) * nk + j] * dp[j];
-                }
-                let mut ds = vec![0f32; nk];
-                for j in 0..nk {
-                    ds[j] = c.p[(hi * nq + i) * nk + j] * (dp[j] - dot);
-                }
-                for j in 0..nk {
-                    // dv[j] += p_ij * dattn[i]
-                    let pv = c.p[(hi * nq + i) * nk + j];
-                    for t in 0..hd {
-                        dv[j * d + off + t] += pv * dattn[i * d + off + t];
-                    }
-                }
-                for t in 0..hd {
-                    // dq[i, off+t] = scale * Σ_j ds_j k[j, off+t]
-                    let mut s = 0f32;
-                    for j in 0..nk {
-                        s += ds[j] * c.k[j * d + off + t];
-                    }
-                    dq[i * d + off + t] = s * scale;
-                }
-                for j in 0..nk {
-                    for t in 0..hd {
-                        dk[j * d + off + t] += ds[j] * c.q[i * d + off + t] * scale;
-                    }
-                }
-            }
-        }
-        // projections
-        let dqn = mm_bwd(&c.qn, nq, d, wq, d, &dq, dwq);
-        // wk and wv act on the key/value input, so their weight gradients use `kv`,
-        // not the projected k / v
-        let dkv_k = mm_bwd(&c.kv, nk, d, wk, d, &dk, dwk);
-        let dkv_v = mm_bwd(&c.kv, nk, d, wv, d, &dv, dwv);
-        let mut dkv = dkv_k;
-        for i in 0..dkv.len() {
-            dkv[i] += dkv_v[i];
-        }
-        let dxq = ln_bwd(&c.xq, nq, d, ln_w, c.ln_mean.as_slice(), c.ln_rstd.as_slice(), &dqn, dln_w, dln_b);
-        (dxq, dkv)
-    }
-
     /// Forward one sample: `x` is `[slots * features]`, `mask` is `[slots]`.
     pub fn forward(&self, x: &[f32], mask: &[u8], target: f32) -> (f32, Cln0Cache) {
         let cfg = &self.cfg;
@@ -622,7 +617,7 @@ impl Cln0 {
         let h: Vec<f32> = h_pre.iter().map(|v| silu(*v)).collect();
 
         // S_0 = E_S + CrossAttn(LN(E_S), H, H)
-        let s0_ca = self.attn_fwd(
+        let s0_ca = attn_fwd(self.cfg.d, self.cfg.heads, 
             &self.lat, &h, Some(mask), k, l, &self.ca_ln_w, &self.ca_ln_b, &self.ca_wq, &self.ca_wk,
             &self.ca_wv, &self.ca_wo,
         );
@@ -631,13 +626,13 @@ impl Cln0 {
 
         let mut cycles = Vec::with_capacity(cfg.cycles);
         for _ in 0..cfg.cycles {
-            let ca = self.attn_fwd(
+            let ca = attn_fwd(self.cfg.d, self.cfg.heads, 
                 &s, &h, Some(mask), k, l, &self.ca_ln_w, &self.ca_ln_b, &self.ca_wq, &self.ca_wk,
                 &self.ca_wv, &self.ca_wo,
             );
             let a = mm(&ca.attn, k, d, &self.ca_wo, d);
             let u: Vec<f32> = s.iter().zip(a.iter()).map(|(x, y)| x + y).collect();
-            let sa = self.attn_fwd(
+            let sa = attn_fwd(self.cfg.d, self.cfg.heads, 
                 &u, &u, None, k, k, &self.sa_ln_w, &self.sa_ln_b, &self.sa_wq, &self.sa_wk, &self.sa_wv,
                 &self.sa_wo,
             );
@@ -775,7 +770,7 @@ impl Cln0 {
 
             // V = U + SelfAttn(LN(U)) → dU = dV, plus through self-attention
             let mut du = dv.clone();
-            let (du_sa, dkv_sa) = self.attn_bwd(
+            let (du_sa, dkv_sa) = attn_bwd(self.cfg.d, self.cfg.heads, 
                 &cy.sa, &dv, &self.sa_ln_w, &self.sa_ln_b, &self.sa_wq, &self.sa_wk, &self.sa_wv,
                 &self.sa_wo, &mut g.sa_ln_w, &mut g.sa_ln_b, &mut g.sa_wq, &mut g.sa_wk,
                 &mut g.sa_wv, &mut g.sa_wo,
@@ -788,7 +783,7 @@ impl Cln0 {
 
             // U = S_t + CrossAttn(LN(S_t), H, H) → dS_t = dU + through cross-attention,
             // and dH += dkv
-            let (ds_ca, dkv) = self.attn_bwd(
+            let (ds_ca, dkv) = attn_bwd(self.cfg.d, self.cfg.heads, 
                 &cy.ca, &du, &self.ca_ln_w, &self.ca_ln_b, &self.ca_wq, &self.ca_wk, &self.ca_wv,
                 &self.ca_wo, &mut g.ca_ln_w, &mut g.ca_ln_b, &mut g.ca_wq, &mut g.ca_wk,
                 &mut g.ca_wv, &mut g.ca_wo,
@@ -805,7 +800,7 @@ impl Cln0 {
         }
 
         // S_0 = E_S + CrossAttn(LN(E_S), H, H): ds is now dS_0
-        let (dlat_ca, dkv0) = self.attn_bwd(
+        let (dlat_ca, dkv0) = attn_bwd(self.cfg.d, self.cfg.heads, 
             &c.s0_ca, &ds, &self.ca_ln_w, &self.ca_ln_b, &self.ca_wq, &self.ca_wk, &self.ca_wv,
             &self.ca_wo, &mut g.ca_ln_w, &mut g.ca_ln_b, &mut g.ca_wq, &mut g.ca_wk, &mut g.ca_wv,
             &mut g.ca_wo,
@@ -822,6 +817,337 @@ impl Cln0 {
         let dh_pre: Vec<f32> = dh.iter().zip(&c.h_pre).map(|(dy, x)| dy * silu_bwd_v(*x)).collect();
         let dx = mm_bwd(&c.x, l, f, &self.enc_w, d, &dh_pre, &mut g.enc_w);
         let _ = dx;
+        for i in 0..l {
+            for j in 0..d {
+                g.enc_b[j] += dh_pre[i * d + j];
+            }
+        }
+        g
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Looped Transformer baseline: one shared Transformer block applied `cycles` times to the
+// full node-token sequence (no latent bottleneck). Same input encoding, same output head.
+// ---------------------------------------------------------------------------------------
+
+/// Shapes of a looped Transformer.
+#[derive(Clone, Copy, Debug)]
+pub struct LoopedConfig {
+    pub slots: usize,
+    pub features: usize,
+    pub d: usize,
+    pub heads: usize,
+    pub cycles: usize,
+    pub d_ff: usize,
+}
+
+impl LoopedConfig {
+    pub fn small() -> LoopedConfig {
+        LoopedConfig {
+            slots: 32,
+            features: 35,
+            d: 64,
+            heads: 4,
+            cycles: 8,
+            d_ff: 256,
+        }
+    }
+}
+
+pub struct Looped {
+    pub cfg: LoopedConfig,
+    pub enc_w: Vec<f32>,
+    pub enc_b: Vec<f32>,
+    pub ln1_w: Vec<f32>,
+    pub ln1_b: Vec<f32>,
+    pub wq: Vec<f32>,
+    pub wk: Vec<f32>,
+    pub wv: Vec<f32>,
+    pub wo: Vec<f32>,
+    pub ln2_w: Vec<f32>,
+    pub ln2_b: Vec<f32>,
+    pub w1: Vec<f32>,
+    pub b1: Vec<f32>,
+    pub w2: Vec<f32>,
+    pub b2: Vec<f32>,
+    pub dec_w: Vec<f32>,
+    pub dec_b: Vec<f32>,
+}
+
+pub struct LoopedGrads {
+    pub enc_w: Vec<f32>,
+    pub enc_b: Vec<f32>,
+    pub ln1_w: Vec<f32>,
+    pub ln1_b: Vec<f32>,
+    pub wq: Vec<f32>,
+    pub wk: Vec<f32>,
+    pub wv: Vec<f32>,
+    pub wo: Vec<f32>,
+    pub ln2_w: Vec<f32>,
+    pub ln2_b: Vec<f32>,
+    pub w1: Vec<f32>,
+    pub b1: Vec<f32>,
+    pub w2: Vec<f32>,
+    pub b2: Vec<f32>,
+    pub dec_w: Vec<f32>,
+    pub dec_b: Vec<f32>,
+}
+
+impl LoopedGrads {
+    pub fn to_flat(&self) -> Vec<f32> {
+        let mut v = Vec::new();
+        for part in [
+            &self.enc_w, &self.enc_b, &self.ln1_w, &self.ln1_b, &self.wq, &self.wk, &self.wv,
+            &self.wo, &self.ln2_w, &self.ln2_b, &self.w1, &self.b1, &self.w2, &self.b2,
+            &self.dec_w, &self.dec_b,
+        ] {
+            v.extend_from_slice(part);
+        }
+        v
+    }
+}
+
+struct LoopedCycle {
+    a: AttnCache,
+    h_mid: Vec<f32>,
+    ln: (Vec<f32>, Vec<f32>, Vec<f32>),
+    h1: Vec<f32>,
+    h2: Vec<f32>,
+}
+
+pub struct LoopedCache {
+    x: Vec<f32>,
+    h_pre: Vec<f32>,
+    mask: Vec<u8>,
+    n_active: usize,
+    cycles: Vec<LoopedCycle>,
+    pooled: Vec<f32>,
+}
+
+impl Looped {
+    pub fn init(cfg: LoopedConfig, seed: u64) -> Looped {
+        let mut rng = Rng::new(seed);
+        let d = cfg.d;
+        let f = cfg.features;
+        let ff = cfg.d_ff;
+        Looped {
+            cfg,
+            enc_w: init_vec(&mut rng, f * d, f),
+            enc_b: vec![0f32; d],
+            ln1_w: vec![1f32; d],
+            ln1_b: vec![0f32; d],
+            wq: init_vec(&mut rng, d * d, d),
+            wk: init_vec(&mut rng, d * d, d),
+            wv: init_vec(&mut rng, d * d, d),
+            wo: init_vec(&mut rng, d * d, d),
+            ln2_w: vec![1f32; d],
+            ln2_b: vec![0f32; d],
+            w1: init_vec(&mut rng, d * ff, d),
+            b1: vec![0f32; ff],
+            w2: init_vec(&mut rng, ff * d, ff),
+            b2: vec![0f32; d],
+            dec_w: init_vec(&mut rng, d, d),
+            dec_b: vec![0f32],
+        }
+    }
+
+    pub fn n_params(&self) -> usize {
+        let d = self.cfg.d;
+        let f = self.cfg.features;
+        let ff = self.cfg.d_ff;
+        f * d + d + 4 * d + 4 * d * d + 2 * d + d * ff + ff + ff * d + d + d + 1
+    }
+
+    pub fn to_flat(&self) -> Vec<f32> {
+        let mut v = Vec::with_capacity(self.n_params());
+        for part in [
+            &self.enc_w, &self.enc_b, &self.ln1_w, &self.ln1_b, &self.wq, &self.wk, &self.wv,
+            &self.wo, &self.ln2_w, &self.ln2_b, &self.w1, &self.b1, &self.w2, &self.b2,
+            &self.dec_w, &self.dec_b,
+        ] {
+            v.extend_from_slice(part);
+        }
+        v
+    }
+
+    pub fn from_flat(cfg: LoopedConfig, flat: &[f32]) -> Looped {
+        let d = cfg.d;
+        let f = cfg.features;
+        let ff = cfg.d_ff;
+        let mut p = 0usize;
+        let mut take = |n: usize| -> Vec<f32> {
+            let v = flat[p..p + n].to_vec();
+            p += n;
+            v
+        };
+        Looped {
+            cfg,
+            enc_w: take(f * d),
+            enc_b: take(d),
+            ln1_w: take(d),
+            ln1_b: take(d),
+            wq: take(d * d),
+            wk: take(d * d),
+            wv: take(d * d),
+            wo: take(d * d),
+            ln2_w: take(d),
+            ln2_b: take(d),
+            w1: take(d * ff),
+            b1: take(ff),
+            w2: take(ff * d),
+            b2: take(d),
+            dec_w: take(d),
+            dec_b: take(1),
+        }
+    }
+
+    /// Forward one sample: `x` is `[slots * features]`, `mask` is `[slots]`.
+    pub fn forward(&self, x: &[f32], mask: &[u8]) -> (f32, LoopedCache) {
+        let cfg = &self.cfg;
+        let l = cfg.slots;
+        let d = cfg.d;
+        let f = cfg.features;
+        let ff = cfg.d_ff;
+        let mut h_pre = mm(x, l, f, &self.enc_w, d);
+        for i in 0..l {
+            for j in 0..d {
+                h_pre[i * d + j] += self.enc_b[j];
+            }
+        }
+        let mut h: Vec<f32> = h_pre.iter().map(|v| silu(*v)).collect();
+        let mut cycles = Vec::with_capacity(cfg.cycles);
+        for _ in 0..cfg.cycles {
+            let a = attn_fwd(
+                d, cfg.heads, &h, &h, Some(mask), l, l, &self.ln1_w, &self.ln1_b, &self.wq,
+                &self.wk, &self.wv, &self.wo,
+            );
+            let ao = mm(&a.attn, l, d, &self.wo, d);
+            let h_mid: Vec<f32> = h.iter().zip(ao.iter()).map(|(x, y)| x + y).collect();
+            let (ln, mean, rstd) = ln_fwd(&h_mid, l, d, &self.ln2_w, &self.ln2_b, EPS);
+            let mut h1 = mm(&ln, l, d, &self.w1, ff);
+            for i in 0..l {
+                for j in 0..ff {
+                    h1[i * ff + j] += self.b1[j];
+                }
+            }
+            let h2: Vec<f32> = h1.iter().map(|v| silu(*v)).collect();
+            let mut mo = mm(&h2, l, ff, &self.w2, d);
+            for i in 0..l {
+                for j in 0..d {
+                    mo[i * d + j] += self.b2[j];
+                }
+            }
+            h = h_mid.iter().zip(mo.iter()).map(|(x, y)| x + y).collect();
+            cycles.push(LoopedCycle {
+                a,
+                h_mid,
+                ln: (ln, mean, rstd),
+                h1,
+                h2,
+            });
+        }
+        let mut pooled = vec![0f32; d];
+        let mut cnt = 0usize;
+        for i in 0..l {
+            if mask[i] != 0 {
+                cnt += 1;
+                for j in 0..d {
+                    pooled[j] += h[i * d + j];
+                }
+            }
+        }
+        let cntf = cnt.max(1) as f32;
+        for j in 0..d {
+            pooled[j] /= cntf;
+        }
+        let logit: f32 = pooled.iter().zip(&self.dec_w).map(|(a, b)| a * b).sum::<f32>() + self.dec_b[0];
+        (
+            logit,
+            LoopedCache {
+                x: x.to_vec(),
+                h_pre,
+                mask: mask.to_vec(),
+                n_active: cnt,
+                cycles,
+                pooled,
+            },
+        )
+    }
+
+    pub fn backward(&self, c: &LoopedCache, dlogit: f32) -> LoopedGrads {
+        let cfg = &self.cfg;
+        let l = cfg.slots;
+        let d = cfg.d;
+        let f = cfg.features;
+        let ff = cfg.d_ff;
+        let mut g = LoopedGrads {
+            enc_w: vec![0f32; f * d],
+            enc_b: vec![0f32; d],
+            ln1_w: vec![0f32; d],
+            ln1_b: vec![0f32; d],
+            wq: vec![0f32; d * d],
+            wk: vec![0f32; d * d],
+            wv: vec![0f32; d * d],
+            wo: vec![0f32; d * d],
+            ln2_w: vec![0f32; d],
+            ln2_b: vec![0f32; d],
+            w1: vec![0f32; d * ff],
+            b1: vec![0f32; ff],
+            w2: vec![0f32; ff * d],
+            b2: vec![0f32; d],
+            dec_w: vec![0f32; d],
+            dec_b: vec![0f32; 1],
+        };
+        for j in 0..d {
+            g.dec_w[j] += dlogit * c.pooled[j];
+        }
+        g.dec_b[0] += dlogit;
+        // pooled = mean over the active slots of the last H
+        let mut dh = vec![0f32; l * d];
+        let n_act = c.n_active.max(1) as f32;
+        for j in 0..d {
+            let dpool = dlogit * self.dec_w[j];
+            for i in 0..l {
+                if c.mask[i] != 0 {
+                    dh[i * d + j] = dpool / n_act;
+                }
+            }
+        }
+        for ci in (0..cfg.cycles).rev() {
+            let cy = &c.cycles[ci];
+            let mut dh_mid = dh.clone();
+            let dh2 = mm_bwd(&cy.h2, l, ff, &self.w2, d, &dh, &mut g.w2);
+            for i in 0..l {
+                for j in 0..d {
+                    g.b2[j] += dh[i * d + j];
+                }
+            }
+            let dh1: Vec<f32> = dh2.iter().zip(&cy.h1).map(|(dy, x)| dy * silu_bwd_v(*x)).collect();
+            let dln = mm_bwd(&cy.ln.0, l, d, &self.w1, ff, &dh1, &mut g.w1);
+            for i in 0..l {
+                for j in 0..ff {
+                    g.b1[j] += dh1[i * ff + j];
+                }
+            }
+            let dh_ln = ln_bwd(
+                &cy.h_mid, l, d, &self.ln2_w, &cy.ln.1, &cy.ln.2, &dln, &mut g.ln2_w, &mut g.ln2_b,
+            );
+            for i in 0..dh_mid.len() {
+                dh_mid[i] += dh_ln[i];
+            }
+            // self-attention: queries and keys/values are the same H
+            let (dq, dkv) = attn_bwd(
+                d, cfg.heads, &cy.a, &dh_mid, &self.ln1_w, &self.ln1_b, &self.wq, &self.wk,
+                &self.wv, &self.wo, &mut g.ln1_w, &mut g.ln1_b, &mut g.wq, &mut g.wk, &mut g.wv,
+                &mut g.wo,
+            );
+            for i in 0..dh.len() {
+                dh[i] = dh_mid[i] + dq[i] + dkv[i];
+            }
+        }
+        let dh_pre: Vec<f32> = dh.iter().zip(&c.h_pre).map(|(dy, x)| dy * silu_bwd_v(*x)).collect();
+        let _ = mm_bwd(&c.x, l, f, &self.enc_w, d, &dh_pre, &mut g.enc_w);
         for i in 0..l {
             for j in 0..d {
                 g.enc_b[j] += dh_pre[i * d + j];

@@ -9,7 +9,9 @@
 
 use ffhq_diffusion_rs::k2::data;
 use ffhq_diffusion_rs::k2::graph::{self, Sample, SplitSpec};
-use ffhq_diffusion_rs::k2::model::{bce_grad, bce_with_logits, Cln0, Cln0Config};
+use ffhq_diffusion_rs::k2::model::{
+    bce_grad, bce_with_logits, Cln0, Cln0Config, Looped, LoopedConfig,
+};
 use ffhq_diffusion_rs::print_version;
 use ffhq_diffusion_rs::unet::Rng;
 
@@ -155,19 +157,32 @@ fn run() -> Result<(), String> {
             if data_file.is_empty() {
                 return Err(format!("train needs --data (a directory of split files)\n{}", usage()));
             }
-            if model_name != "cln0" {
-                return Err(format!("--model must be cln0 for now, got {model_name}"));
+            match model_name.as_str() {
+                "cln0" => {
+                    let cfg = Cln0Config {
+                        slots: 32,
+                        features: 35,
+                        d,
+                        k: k_lat,
+                        heads,
+                        cycles,
+                        d_ff,
+                    };
+                    train_cln0(&data_file, &out, cfg, steps, batch, lr, seed, eval_every)
+                }
+                "looped" => {
+                    let cfg = LoopedConfig {
+                        slots: 32,
+                        features: 35,
+                        d,
+                        heads,
+                        cycles,
+                        d_ff,
+                    };
+                    train_looped(&data_file, &out, cfg, steps, batch, lr, seed, eval_every)
+                }
+                other => Err(format!("--model must be cln0 or looped, got {other}")),
             }
-            let cfg = Cln0Config {
-                slots: 32,
-                features: 35,
-                d,
-                k: k_lat,
-                heads,
-                cycles,
-                d_ff,
-            };
-            train_cln0(&data_file, &out, cfg, steps, batch, lr, seed, eval_every)
         }
         other => Err(format!("unknown command: {other}\n{}", usage())),
     }
@@ -361,6 +376,113 @@ fn train_cln0(
     let mut buf = Vec::with_capacity(24 + flat.len() * 4);
     buf.extend_from_slice(b"K2W1");
     for v in [cfg.slots, cfg.features, cfg.d, cfg.k, cfg.heads, cfg.cycles, cfg.d_ff] {
+        buf.extend_from_slice(&(v as u32).to_le_bytes());
+    }
+    for v in &flat {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    std::fs::write(&path, &buf).map_err(|e| format!("write {path}: {e}"))?;
+    println!("wrote {path}");
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn train_looped(
+    data_dir: &str,
+    out: &str,
+    cfg: LoopedConfig,
+    steps: usize,
+    batch: usize,
+    lr: f32,
+    seed: u64,
+    eval_every: usize,
+) -> Result<(), String> {
+    let train = load_split(&format!("{data_dir}/train.bin"))?;
+    let val = load_split(&format!("{data_dir}/val.bin"))?;
+    let test = load_split(&format!("{data_dir}/test.bin"))?;
+    println!(
+        "looped: d {} heads {} cycles {} ff {} — {} params; train {} val {} test {}",
+        cfg.d,
+        cfg.heads,
+        cfg.cycles,
+        cfg.d_ff,
+        Looped::init(cfg, seed).n_params(),
+        train.len(),
+        val.len(),
+        test.len()
+    );
+    let mut m = Looped::init(cfg, seed);
+    let mut flat = m.to_flat();
+    let mut mm = vec![0f32; flat.len()];
+    let mut vv = vec![0f32; flat.len()];
+    let mut rng = Rng::new(seed ^ 0x9e3779b97f4a7c15);
+    let mut order: Vec<usize> = (0..train.len()).collect();
+    let mut cursor = order.len();
+    let mut acc = vec![0f32; flat.len()];
+    let t0 = std::time::Instant::now();
+
+    let acc_of = |m: &Looped, set: &[Ex]| -> f32 {
+        let mut ok = 0usize;
+        for (x, mask, y) in set {
+            let (logit, _) = m.forward(x, mask);
+            let pred = if logit > 0.0 { 1.0 } else { 0.0 };
+            if (pred - *y).abs() < 0.5 {
+                ok += 1;
+            }
+        }
+        ok as f32 / set.len().max(1) as f32
+    };
+
+    for step in 1..=steps {
+        for a in acc.iter_mut() {
+            *a = 0f32;
+        }
+        let mut loss = 0f32;
+        for _ in 0..batch {
+            if cursor >= order.len() {
+                for i in (1..order.len()).rev() {
+                    let j = rng.below(i + 1);
+                    order.swap(i, j);
+                }
+                cursor = 0;
+            }
+            let idx = order[cursor];
+            cursor += 1;
+            let (x, mask, y) = &train[idx];
+            let (logit, cache) = m.forward(x, mask);
+            loss += bce_with_logits(logit, *y);
+            let g = m.backward(&cache, bce_grad(logit, *y)).to_flat();
+            for i in 0..acc.len() {
+                acc[i] += g[i];
+            }
+        }
+        let n = batch as f32;
+        for a in acc.iter_mut() {
+            *a /= n;
+        }
+        ffhq_diffusion_rs::llm_model::adamw_step(
+            &mut flat, &acc, &mut mm, &mut vv, step, lr, 0.9, 0.999, 1e-8, 0.01,
+        );
+        m = Looped::from_flat(cfg, &flat);
+        if step % eval_every == 0 || step == steps {
+            let tr = acc_of(&m, &train[..train.len().min(2000)]);
+            let va = acc_of(&m, &val);
+            println!(
+                "step {step:5}  loss {:.4}  train acc {:.3}  val acc {:.3}  {:.1} s",
+                loss / n,
+                tr,
+                va,
+                t0.elapsed().as_secs_f64()
+            );
+        }
+    }
+    let te = acc_of(&m, &test);
+    println!("test acc {te:.3} ({} samples)", test.len());
+    std::fs::create_dir_all(out).map_err(|e| format!("mkdir {out}: {e}"))?;
+    let path = format!("{out}/looped.bin");
+    let mut buf = Vec::with_capacity(24 + flat.len() * 4);
+    buf.extend_from_slice(b"K2W1");
+    for v in [cfg.slots, cfg.features, cfg.d, 0, cfg.heads, cfg.cycles, cfg.d_ff] {
         buf.extend_from_slice(&(v as u32).to_le_bytes());
     }
     for v in &flat {

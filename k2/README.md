@@ -21,7 +21,7 @@ Transformer** (conventional). All three receive the same input encoding.
 | 1 | generator + BFS oracle + unit tests | **done** (`src/k2/graph.rs`, `tests/k2.rs`) |
 | 2 | common data interface and graph encoding | **done** (`src/k2/data.rs`) |
 | 3 | CLN-0 | **host reference done** (`src/k2/model.rs`, finite-diff test, `k2 train`); device path next |
-| 4 | looped Transformer | |
+| 4 | looped Transformer | **host reference done** (`Looped` in `src/k2/model.rs`) |
 | 5 | deep Transformer | |
 | 6 | parameter/FLOP accounting and a small pilot | |
 
@@ -73,12 +73,21 @@ primary score is the size slice only.
 `tests/k2_model.rs` checks the analytic gradient against finite differences on a tiny
 config, and that the model can overfit a 16-sample batch.
 
+## Step 4: looped Transformer
+
+`Looped` — the full node-token sequence `H [L, d]` is the state; one shared Transformer
+block (`H += Attn(LN(H), H, H)`, `H += MLP(LN(H))`, masked to the active slots) is applied
+`cycles` times, then mean-pooled over the active nodes → one logit. Same encoder, same
+mask, same head as CLN-0; the block weights are shared across cycles (full BPTT), which is
+the point of the comparison.
+
 ## Running it
 
 ```
 cargo run --release --bin k2 -- gen   --out k2data --seed 1
 cargo run --release --bin k2 -- stats --data k2data/test.bin
 cargo run --release --bin k2 -- train --data k2data --out runs/k2_cln0 --model cln0 --steps 2000
+cargo run --release --bin k2 -- train --data k2data --out runs/k2_looped --model looped --steps 2000
 cargo test --release --test k2 -- --nocapture
 cargo test --release --test k2_model -- --nocapture
 ```

@@ -1,7 +1,9 @@
 //! CLN-0: a numerical gradient check and a tiny overfit run (procedure step 11).
 
 use ffhq_diffusion_rs::k2::graph::{gen_split, TRAIN};
-use ffhq_diffusion_rs::k2::model::{bce_grad, bce_with_logits, Cln0, Cln0Config};
+use ffhq_diffusion_rs::k2::model::{
+    bce_grad, bce_with_logits, Cln0, Cln0Config, Looped, LoopedConfig,
+};
 use ffhq_diffusion_rs::k2::data;
 use ffhq_diffusion_rs::unet::Rng;
 
@@ -119,4 +121,49 @@ fn cln0_can_overfit_a_tiny_batch() {
     }
     println!("cln0 overfit: loss {first:.4} -> {last:.4} over 60 steps");
     assert!(last < first * 0.7, "loss did not fall: {first} -> {last}");
+}
+
+/// The looped Transformer's manual backward, checked the same way.
+#[test]
+fn looped_gradients_match_finite_differences() {
+    let cfg = LoopedConfig {
+        slots: 4,
+        features: 6,
+        d: 8,
+        heads: 2,
+        cycles: 2,
+        d_ff: 12,
+    };
+    let m = Looped::init(cfg, 3);
+    let x: Vec<f32> = (0..cfg.slots * cfg.features)
+        .map(|i| ((i * 7) % 11) as f32 * 0.1 - 0.5)
+        .collect();
+    let mask = vec![1u8, 1, 1, 0];
+    let target = 1.0f32;
+
+    let (logit, cache) = m.forward(&x, &mask);
+    let g = m.backward(&cache, bce_grad(logit, target)).to_flat();
+    let flat = m.to_flat();
+    assert_eq!(g.len(), flat.len());
+    assert!(g.iter().all(|v| v.is_finite()));
+
+    let eps = 1e-2f32;
+    let mut worst = 0f32;
+    let mut worst_i = 0usize;
+    for i in (0..flat.len()).step_by(29) {
+        let mut p1 = flat.clone();
+        p1[i] += eps;
+        let mut p2 = flat.clone();
+        p2[i] -= eps;
+        let l1 = bce_with_logits(Looped::from_flat(cfg, &p1).forward(&x, &mask).0, target);
+        let l2 = bce_with_logits(Looped::from_flat(cfg, &p2).forward(&x, &mask).0, target);
+        let num = (l1 - l2) / (2.0 * eps);
+        let d = (num - g[i]).abs();
+        if d > worst {
+            worst = d;
+            worst_i = i;
+        }
+    }
+    println!("looped finite diff: worst abs diff {worst:.2e} at param {worst_i}");
+    assert!(worst < 2e-2, "gradient mismatch {worst} at {worst_i}");
 }
