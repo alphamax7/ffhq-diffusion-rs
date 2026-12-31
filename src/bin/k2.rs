@@ -166,6 +166,7 @@ fn run() -> Result<(), String> {
                         heads,
                         cycles,
                         d_ff,
+                        enc_hops: 4,
                     };
                     train_cln0(&data_file, &out, cfg, steps, batch, lr, seed, eval_every)
                 }
@@ -176,6 +177,7 @@ fn run() -> Result<(), String> {
                         heads,
                         cycles,
                         d_ff,
+                        enc_hops: 4,
                     };
                     train_looped(&data_file, &out, cfg, steps, batch, lr, seed, eval_every)
                 }

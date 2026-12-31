@@ -30,6 +30,8 @@ pub struct Cln0Config {
     pub heads: usize,
     pub cycles: usize,
     pub d_ff: usize,
+    /// message-passing rounds of the shared graph encoder (4 by default, see Cycle 004)
+    pub enc_hops: usize,
 }
 
 impl Cln0Config {
@@ -42,6 +44,7 @@ impl Cln0Config {
             heads: 4,
             cycles: 8,
             d_ff: 256,
+            enc_hops: 4,
         }
     }
 }
@@ -279,30 +282,37 @@ fn init_vec(rng: &mut Rng, n: usize, fan_in: usize) -> Vec<f32> {
 
 
 // ---------------------------------------------------------------------------------------
-// The shared permutation-equivariant graph input encoder.
+// The shared permutation-equivariant graph input encoder: a small message-passing stack.
 //
-//   u_i   = silu(bf + W_f F_i)                 node flags (source, target, active)
-//   agg_i = sum_{j: A[i,j]=1} u_j              out-neighbour aggregation of the relation
-//   h_i   = silu(bh + u_i W_s + agg_i W_n)     node state
+//   u_i      = silu(bf + W_f F_i)                     node flags (source, target, active)
+//   h_i^(0)  = u_i
+//   agg_i^r  = sum_{j: A[i,j]=1} h_j^(r)              out-neighbour aggregation (relation)
+//   h_i^(r+1)= silu(bh_r + h_i^(r) W_s[r] + agg_i^r W_n[r])     for r = 0 .. hops-1
+//   H        = h^(hops)
 //
-// Every step is shared across nodes; the adjacency enters as a pairwise relation (the
-// aggregation sums over the neighbour set), never as fixed per-coordinate weights. Under
-// a slot permutation P: u -> P u, agg -> P agg, h -> P h, so
-// Encode(P A P^T, P F, P m) = P Encode(A, F, m).
+// Every step is shared across nodes; the adjacency enters only as the pairwise relation in
+// the aggregation, never as fixed per-coordinate weights. Under a slot permutation P:
+// h^(r) -> P h^(r) for every r, so Encode(P A P^T, P F, P m) = P Encode(A, F, m).
+//
+// One round (Cycle 003) was too weak: every node carried only its own flags plus the sum
+// of its neighbours' flag embeddings, so the encoded graphs of different samples were
+// almost identical (logit spread 0.009 at init, loss stuck at ln 2 for ~120 steps).
+// Deeper message passing restores sample-specific structure (Cycle 004).
 // ---------------------------------------------------------------------------------------
 
 /// Cache of the graph encoder (one sample).
 struct EncCache {
     zf: Vec<f32>,  // [L, d] pre-silu flag embedding
-    u: Vec<f32>,   // [L, d] flag embedding
-    agg: Vec<f32>, // [L, d] out-neighbour sum
-    z: Vec<f32>,   // [L, d] pre-silu node state
+    hs: Vec<f32>,  // [hops + 1, L, d]: hs[0] = u, hs[r + 1] = silu(z[r])
+    agg: Vec<f32>, // [hops, L, d] out-neighbour sum for each round
+    z: Vec<f32>,   // [hops, L, d] pre-silu node state for each round
 }
 
 #[allow(clippy::too_many_arguments)]
 fn enc_forward(
     d: usize,
     l: usize,
+    hops: usize,
     wf: &[f32],
     bf: &[f32],
     ws: &[f32],
@@ -326,34 +336,43 @@ fn enc_forward(
         }
     }
     let u: Vec<f32> = zf.iter().map(|v| silu(*v)).collect();
-    // agg_i = sum_j A[i,j] u_j  (out-neighbours)
-    let mut agg = vec![0f32; l * d];
-    for i in 0..l {
-        for j in 0..l {
-            if g.adj[i * l + j] != 0.0 {
-                for t in 0..d {
-                    agg[i * d + t] += u[j * d + t];
+    let mut hs = Vec::with_capacity((hops + 1) * l * d);
+    hs.extend_from_slice(&u);
+    let mut agg = vec![0f32; hops * l * d];
+    let mut z = vec![0f32; hops * l * d];
+    for r in 0..hops {
+        let h_in = hs[r * l * d..(r + 1) * l * d].to_vec();
+        let ag = &mut agg[r * l * d..(r + 1) * l * d];
+        for i in 0..l {
+            for j in 0..l {
+                if g.adj[i * l + j] != 0.0 {
+                    for t in 0..d {
+                        ag[i * d + t] += h_in[j * d + t];
+                    }
                 }
             }
         }
-    }
-    // z = bh + u W_s + agg W_n
-    let us = mm(&u, l, d, ws, d);
-    let an = mm(&agg, l, d, wn, d);
-    let mut z = vec![0f32; l * d];
-    for i in 0..l {
-        for j in 0..d {
-            z[i * d + j] = bh[j] + us[i * d + j] + an[i * d + j];
+        let ws_r = &ws[r * d * d..(r + 1) * d * d];
+        let wn_r = &wn[r * d * d..(r + 1) * d * d];
+        let us = mm(&h_in, l, d, ws_r, d);
+        let an = mm(ag, l, d, wn_r, d);
+        for i in 0..l {
+            for j in 0..d {
+                z[r * l * d + i * d + j] = bh[r * d + j] + us[i * d + j] + an[i * d + j];
+            }
         }
+        let h_out: Vec<f32> = z[r * l * d..(r + 1) * l * d].iter().map(|v| silu(*v)).collect();
+        hs.extend_from_slice(&h_out);
     }
-    let h: Vec<f32> = z.iter().map(|v| silu(*v)).collect();
-    (h, EncCache { zf, u, agg, z })
+    let h = hs[hops * l * d..(hops + 1) * l * d].to_vec();
+    (h, EncCache { zf, hs, agg, z })
 }
 
 #[allow(clippy::too_many_arguments)]
 fn enc_backward(
     d: usize,
     l: usize,
+    hops: usize,
     ws: &[f32],
     wn: &[f32],
     c: &EncCache,
@@ -365,28 +384,39 @@ fn enc_backward(
     dwn: &mut [f32],
     dbh: &mut [f32],
 ) {
-    // h = silu(z)
-    let dz: Vec<f32> = dh.iter().zip(&c.z).map(|(g, z)| g * silu_bwd_v(*z)).collect();
-    let du = mm_bwd(&c.u, l, d, ws, d, &dz, dws);
-    let dagg = mm_bwd(&c.agg, l, d, wn, d, &dz, dwn);
-    for i in 0..l {
-        for j in 0..d {
-            dbh[j] += dz[i * d + j];
+    let mut dh_cur = dh.to_vec();
+    for r in (0..hops).rev() {
+        let dz: Vec<f32> = dh_cur
+            .iter()
+            .zip(&c.z[r * l * d..(r + 1) * l * d])
+            .map(|(g, z)| g * silu_bwd_v(*z))
+            .collect();
+        let h_in = c.hs[r * l * d..(r + 1) * l * d].to_vec();
+        let ag = c.agg[r * l * d..(r + 1) * l * d].to_vec();
+        let ws_r = &ws[r * d * d..(r + 1) * d * d];
+        let wn_r = &wn[r * d * d..(r + 1) * d * d];
+        let dh_in = mm_bwd(&h_in, l, d, ws_r, d, &dz, &mut dws[r * d * d..(r + 1) * d * d]);
+        let dagg = mm_bwd(&ag, l, d, wn_r, d, &dz, &mut dwn[r * d * d..(r + 1) * d * d]);
+        for i in 0..l {
+            for j in 0..d {
+                dbh[r * d + j] += dz[i * d + j];
+            }
         }
-    }
-    // agg_i = sum_j A[i,j] u_j  ->  du_j += sum_i A[i,j] dagg_i
-    let mut du2 = du;
-    for i in 0..l {
-        for j in 0..l {
-            if g.adj[i * l + j] != 0.0 {
-                for t in 0..d {
-                    du2[j * d + t] += dagg[i * d + t];
+        // agg_i = sum_j A[i,j] h_j  ->  dh_j += sum_i A[i,j] dagg_i
+        let mut dh_prev = dh_in;
+        for i in 0..l {
+            for j in 0..l {
+                if g.adj[i * l + j] != 0.0 {
+                    for t in 0..d {
+                        dh_prev[j * d + t] += dagg[i * d + t];
+                    }
                 }
             }
         }
+        dh_cur = dh_prev;
     }
-    // u = silu(zf), zf = bf + F W_f
-    let dzf: Vec<f32> = du2.iter().zip(&c.zf).map(|(g, z)| g * silu_bwd_v(*z)).collect();
+    // h^(0) = u = silu(zf), zf = bf + F W_f
+    let dzf: Vec<f32> = dh_cur.iter().zip(&c.zf).map(|(g, z)| g * silu_bwd_v(*z)).collect();
     for i in 0..l {
         for j in 0..d {
             dbf[j] += dzf[i * d + j];
@@ -408,13 +438,14 @@ impl Cln0 {
         let d = cfg.d;
         let ff = cfg.d_ff;
         let k = cfg.k;
+        let hops = cfg.enc_hops.max(1);
         Cln0 {
             cfg,
             wf: init_vec(&mut rng, FLAGS * d, FLAGS),
             bf: vec![0f32; d],
-            ws: init_vec(&mut rng, d * d, d),
-            wn: init_vec(&mut rng, d * d, d),
-            bh: vec![0f32; d],
+            ws: init_vec(&mut rng, hops * d * d, d),
+            wn: init_vec(&mut rng, hops * d * d, d),
+            bh: vec![0f32; hops * d],
             lat: init_vec(&mut rng, k * d, d),
             ca_ln_w: vec![1f32; d],
             ca_ln_b: vec![0f32; d],
@@ -442,7 +473,8 @@ impl Cln0 {
     /// The encoder output `H [L, d]` for a graph input (the shared equivariant encoder).
     pub fn encode(&self, g: &GraphInput) -> Vec<f32> {
         let (h, _) = enc_forward(
-            self.cfg.d, self.cfg.slots, &self.wf, &self.bf, &self.ws, &self.wn, &self.bh, g,
+            self.cfg.d, self.cfg.slots, self.cfg.enc_hops.max(1), &self.wf, &self.bf, &self.ws,
+            &self.wn, &self.bh, g,
         );
         h
     }
@@ -451,8 +483,9 @@ impl Cln0 {
         let d = self.cfg.d;
         let ff = self.cfg.d_ff;
         let k = self.cfg.k;
-        // encoder: W_f (3 x d) + b_f (d) + W_s (d x d) + W_n (d x d) + b_h (d)
-        FLAGS * d + d + 2 * d * d + d
+        let hops = self.cfg.enc_hops.max(1);
+        // encoder: W_f (3 x d) + b_f (d) + hops x (W_s (d x d) + W_n (d x d) + b (d))
+        FLAGS * d + d + hops * (2 * d * d + d)
             + k * d
             + 4 * (2 * d + 4 * d * d) // cross + self attention: ln (w,b) + 4 matrices
             + 2 * d + d * ff + ff + ff * d + d
@@ -505,11 +538,12 @@ impl Cln0 {
             p += n;
             v
         };
+        let hops = cfg.enc_hops.max(1);
         let wf = take(FLAGS * d);
         let bf = take(d);
-        let ws = take(d * d);
-        let wn = take(d * d);
-        let bh = take(d);
+        let ws = take(hops * d * d);
+        let wn = take(hops * d * d);
+        let bh = take(hops * d);
         let lat = take(k * d);
         let ca_ln_w = take(d);
         let ca_ln_b = take(d);
@@ -758,7 +792,9 @@ impl Cln0 {
         let k = cfg.k;
         let mask: &[u8] = &g.mask;
         // the shared permutation-equivariant encoder
-        let (h, enc) = enc_forward(d, l, &self.wf, &self.bf, &self.ws, &self.wn, &self.bh, g);
+        let (h, enc) = enc_forward(
+            d, l, cfg.enc_hops.max(1), &self.wf, &self.bf, &self.ws, &self.wn, &self.bh, g,
+        );
 
         // S_0 = E_S + CrossAttn(LN(E_S), H, H)
         let s0_ca = attn_fwd(self.cfg.d, self.cfg.heads, 
@@ -838,12 +874,13 @@ impl Cln0 {
         let d = cfg.d;
         let k = cfg.k;
         let ff = cfg.d_ff;
+        let hops = cfg.enc_hops.max(1);
         let mut g = Cln0Grads {
             wf: vec![0f32; FLAGS * d],
             bf: vec![0f32; d],
-            ws: vec![0f32; d * d],
-            wn: vec![0f32; d * d],
-            bh: vec![0f32; d],
+            ws: vec![0f32; hops * d * d],
+            wn: vec![0f32; hops * d * d],
+            bh: vec![0f32; hops * d],
             lat: vec![0f32; k * d],
             ca_ln_w: vec![0f32; d],
             ca_ln_b: vec![0f32; d],
@@ -961,8 +998,8 @@ impl Cln0 {
         }
         // the shared permutation-equivariant encoder
         enc_backward(
-            d, l, &self.ws, &self.wn, &c.enc, &c.g, &dh, &mut g.wf, &mut g.bf, &mut g.ws,
-            &mut g.wn, &mut g.bh,
+            d, l, cfg.enc_hops.max(1), &self.ws, &self.wn, &c.enc, &c.g, &dh, &mut g.wf,
+            &mut g.bf, &mut g.ws, &mut g.wn, &mut g.bh,
         );
         g
     }
@@ -981,6 +1018,8 @@ pub struct LoopedConfig {
     pub heads: usize,
     pub cycles: usize,
     pub d_ff: usize,
+    /// message-passing rounds of the shared graph encoder (4 by default, see Cycle 004)
+    pub enc_hops: usize,
 }
 
 impl LoopedConfig {
@@ -991,6 +1030,7 @@ impl LoopedConfig {
             heads: 4,
             cycles: 8,
             d_ff: 256,
+            enc_hops: 4,
         }
     }
 }
@@ -1076,13 +1116,14 @@ impl Looped {
         let mut rng = Rng::new(seed);
         let d = cfg.d;
         let ff = cfg.d_ff;
+        let hops = cfg.enc_hops.max(1);
         Looped {
             cfg,
             wf: init_vec(&mut rng, FLAGS * d, FLAGS),
             bf: vec![0f32; d],
-            ws: init_vec(&mut rng, d * d, d),
-            wn: init_vec(&mut rng, d * d, d),
-            bh: vec![0f32; d],
+            ws: init_vec(&mut rng, hops * d * d, d),
+            wn: init_vec(&mut rng, hops * d * d, d),
+            bh: vec![0f32; hops * d],
             ln1_w: vec![1f32; d],
             ln1_b: vec![0f32; d],
             wq: init_vec(&mut rng, d * d, d),
@@ -1103,7 +1144,8 @@ impl Looped {
     /// The encoder output `H [L, d]` for a graph input (the shared equivariant encoder).
     pub fn encode(&self, g: &GraphInput) -> Vec<f32> {
         let (h, _) = enc_forward(
-            self.cfg.d, self.cfg.slots, &self.wf, &self.bf, &self.ws, &self.wn, &self.bh, g,
+            self.cfg.d, self.cfg.slots, self.cfg.enc_hops.max(1), &self.wf, &self.bf, &self.ws,
+            &self.wn, &self.bh, g,
         );
         h
     }
@@ -1111,7 +1153,9 @@ impl Looped {
     pub fn n_params(&self) -> usize {
         let d = self.cfg.d;
         let ff = self.cfg.d_ff;
-        FLAGS * d + d + 2 * d * d + d + 4 * d + 4 * d * d + 2 * d + d * ff + ff + ff * d + d + d + 1
+        let hops = self.cfg.enc_hops.max(1);
+        FLAGS * d + d + hops * (2 * d * d + d) + 4 * d + 4 * d * d + 2 * d + d * ff + ff + ff * d
+            + d + d + 1
     }
 
     pub fn to_flat(&self) -> Vec<f32> {
@@ -1135,13 +1179,14 @@ impl Looped {
             p += n;
             v
         };
+        let hops = cfg.enc_hops.max(1);
         Looped {
             cfg,
             wf: take(FLAGS * d),
             bf: take(d),
-            ws: take(d * d),
-            wn: take(d * d),
-            bh: take(d),
+            ws: take(hops * d * d),
+            wn: take(hops * d * d),
+            bh: take(hops * d),
             ln1_w: take(d),
             ln1_b: take(d),
             wq: take(d * d),
@@ -1166,8 +1211,9 @@ impl Looped {
         let d = cfg.d;
         let ff = cfg.d_ff;
         let mask: &[u8] = &g.mask;
-        let (mut h, enc) =
-            enc_forward(d, l, &self.wf, &self.bf, &self.ws, &self.wn, &self.bh, g);
+        let (mut h, enc) = enc_forward(
+            d, l, cfg.enc_hops.max(1), &self.wf, &self.bf, &self.ws, &self.wn, &self.bh, g,
+        );
         let mut cycles = Vec::with_capacity(cfg.cycles);
         for _ in 0..cfg.cycles {
             let a = attn_fwd(
@@ -1232,12 +1278,13 @@ impl Looped {
         let l = cfg.slots;
         let d = cfg.d;
         let ff = cfg.d_ff;
+        let hops = cfg.enc_hops.max(1);
         let mut g = LoopedGrads {
             wf: vec![0f32; FLAGS * d],
             bf: vec![0f32; d],
-            ws: vec![0f32; d * d],
-            wn: vec![0f32; d * d],
-            bh: vec![0f32; d],
+            ws: vec![0f32; hops * d * d],
+            wn: vec![0f32; hops * d * d],
+            bh: vec![0f32; hops * d],
             ln1_w: vec![0f32; d],
             ln1_b: vec![0f32; d],
             wq: vec![0f32; d * d],
@@ -1301,8 +1348,8 @@ impl Looped {
             }
         }
         enc_backward(
-            d, l, &self.ws, &self.wn, &c.enc, &c.g, &dh, &mut g.wf, &mut g.bf, &mut g.ws,
-            &mut g.wn, &mut g.bh,
+            d, l, cfg.enc_hops.max(1), &self.ws, &self.wn, &c.enc, &c.g, &dh, &mut g.wf,
+            &mut g.bf, &mut g.ws, &mut g.wn, &mut g.bh,
         );
         g
     }

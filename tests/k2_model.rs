@@ -15,6 +15,7 @@ fn tiny_cfg() -> Cln0Config {
         heads: 2,
         cycles: 2,
         d_ff: 12,
+        enc_hops: 2,
     }
 }
 
@@ -94,6 +95,7 @@ fn cln0_can_overfit_a_tiny_batch() {
         heads: 4,
         cycles: 4,
         d_ff: 64,
+        enc_hops: 4,
     };
     let mut m = Cln0::init(cfg, 7);
     let mut flat = m.to_flat();
@@ -164,6 +166,7 @@ fn looped_gradients_match_finite_differences() {
         heads: 2,
         cycles: 2,
         d_ff: 12,
+        enc_hops: 2,
     };
     let m = Looped::init(cfg, 3);
     let g0 = tiny_graph(cfg.slots, 17);
@@ -316,6 +319,7 @@ fn encoder_is_permutation_equivariant() {
         heads: 4,
         cycles: 4,
         d_ff: 64,
+        enc_hops: 4,
     };
     let m = Cln0::init(cfg, 7);
     let (s, map) = invariance_fixture();
@@ -344,6 +348,7 @@ fn encoder_is_permutation_equivariant() {
             heads: 4,
             cycles: 4,
             d_ff: 64,
+            enc_hops: 4,
         },
         7,
     );
@@ -368,6 +373,7 @@ fn cln0_is_invariant_to_slot_permutation() {
         heads: 4,
         cycles: 4,
         d_ff: 64,
+        enc_hops: 4,
     };
     let m = Cln0::init(cfg, 7);
     let (s, map) = invariance_fixture();
@@ -396,6 +402,7 @@ fn looped_is_invariant_to_slot_permutation() {
         heads: 4,
         cycles: 4,
         d_ff: 64,
+        enc_hops: 4,
     };
     let m = Looped::init(cfg, 7);
     let (s, map) = invariance_fixture();

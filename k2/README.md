@@ -101,21 +101,32 @@ config, and that the model can overfit a 16-sample batch.
 
 ## The shared graph encoder (Cycle 003)
 
-Both models use the same encoder, with shared weights across nodes:
+Both models use the same encoder, with shared weights across nodes: a small
+message-passing stack of `enc_hops` rounds (4 by default).
 
 ```
-u_i   = silu(bf + W_f F_i)                 node flags (source, target, active)
-agg_i = sum_{j: A[i,j] = 1} u_j            out-neighbour aggregation of the relation
-h_i   = silu(bh + u_i W_s + agg_i W_n)     node state H_i  [L, d]
+u_i        = silu(bf + W_f F_i)                node flags (source, target, active)
+h_i^(0)    = u_i
+agg_i^r    = sum_{j: A[i,j] = 1} h_j^(r)       out-neighbour aggregation (the relation)
+h_i^(r+1)  = silu(bh_r + h_i^(r) W_s[r] + agg_i^r W_n[r])       r = 0 .. enc_hops-1
+H          = h^(enc_hops)
 ```
 
-`W_f: 3 x d`, `W_s: d x d`, `W_n: d x d`, biases `bf`, `bh`. Every step is node-wise and
+`W_f: 3 x d`; per round `W_s[r], W_n[r]: d x d` and `bh_r: d`. Every step is node-wise and
 shared; the adjacency enters only as the pairwise relation in the aggregation (a sum over
 the neighbour set), never as fixed per-coordinate weights. Under a slot permutation `P`
-the flags, both adjacency axes and the mask permute together and `u`, `agg`, `h` permute
+the flags, both adjacency axes and the mask permute together and every `h^(r)` permutes
 with them: `Encode(P A P^T, P F, P m) = P Encode(A, F, m)`. Since the rest of each model
 is a shared attention block plus a mean-over-active-slots readout, the logit is then
 invariant to the slot permutation.
+
+Why 4 rounds (Cycle 004): with a single round every node carried only its own flags plus
+the sum of its neighbours' flag embeddings, so the encoded graphs of different samples
+were almost identical — the initial logit spread over a 16-sample batch was 0.009 (vs
+0.044 for the old dense encoder) and the loss sat at ln 2 for ~120 AdamW steps, failing
+the 80-step overfit test. Deepening the message passing restores sample-specific
+structure: measured on the same deterministic batch, 80-step best loss is 0.693 (1 round),
+0.54 (2), 0.34 (4), 0.20 (8); with `enc_hops = 4` the overfit test passes on seeds 7/8/9.
 
 `tests/k2_model.rs` checks all three numerically: encoder equivariance (`encode()` on a
 permuted input must equal the permuted `H`), CLN-0 logit invariance and looped logit
