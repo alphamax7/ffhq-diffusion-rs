@@ -1,6 +1,6 @@
 //! CLN-0: a numerical gradient check and a tiny overfit run (procedure step 11).
 
-use ffhq_diffusion_rs::k2::graph::{gen_split, TRAIN};
+use ffhq_diffusion_rs::k2::graph::{gen_split, Sample, MAX_NODES, TRAIN};
 use ffhq_diffusion_rs::k2::model::{
     bce_grad, bce_with_logits, Cln0, Cln0Config, Looped, LoopedConfig,
 };
@@ -184,4 +184,153 @@ fn looped_gradients_match_finite_differences() {
     }
     println!("looped finite diff: worst abs diff {worst:.2e} at param {worst_i}");
     assert!(worst < 2e-2, "gradient mismatch {worst} at {worst_i}");
+}
+
+// ---------------------------------------------------------------------------------------
+// Cycle 002 — model-level node-permutation invariance (proof ledger R4).
+//
+// A permutation p of the 32 slots (old slot i -> new slot p[i]) is applied to an already
+// encoded sample: adjacency columns follow the slot map, identity bits follow it too,
+// the three flags are copied, and the mask moves with the slot. The same graph and query
+// must then produce the same logit.
+// ---------------------------------------------------------------------------------------
+
+/// Permute an encoded sample: old slot `i` moves to new slot `p[i]` (a bijection of 0..32).
+fn permute_encoded(x: &[f32], mask: &[u8], p: &[usize]) -> (Vec<f32>, Vec<u8>) {
+    let f = data::FEATURES;
+    assert_eq!(p.len(), MAX_NODES);
+    let mut seen = [false; MAX_NODES];
+    for &v in p {
+        assert!(v < MAX_NODES && !seen[v], "p must be a bijection of 0..32");
+        seen[v] = true;
+    }
+    let mut nx = vec![0f32; MAX_NODES * f];
+    let mut nm = vec![0u8; MAX_NODES];
+    for i in 0..MAX_NODES {
+        let ni = p[i];
+        nm[ni] = mask[i];
+        for j in 0..MAX_NODES {
+            nx[ni * f + p[j]] = x[i * f + j];
+            nx[ni * f + data::F_ID + p[j]] = x[i * f + data::F_ID + j];
+        }
+        for k in [data::F_SRC, data::F_DST, data::F_ACTIVE] {
+            nx[ni * f + k] = x[i * f + k];
+        }
+    }
+    (nx, nm)
+}
+
+/// A nontrivial bijection of 0..32 (gcd(7, 32) = 1); it moves active and inactive slots.
+fn fixed_perm() -> Vec<usize> {
+    (0..MAX_NODES).map(|i| (i * 7 + 3) % MAX_NODES).collect()
+}
+
+/// A 4-node graph 0 -> 1 -> 2 -> 3, source 0, target 3, on scattered slots [5, 9, 30, 2].
+fn invariance_fixture() -> (Sample, Vec<u32>) {
+    let s = Sample {
+        n: 4,
+        adj: vec![0b0010, 0b0100, 0b1000, 0b0000],
+        src: 0,
+        dst: 3,
+        label: true,
+        dist: Some(3),
+    };
+    (s, vec![5u32, 9, 30, 2])
+}
+
+#[test]
+fn permute_encoded_helper_is_consistent() {
+    let (s, map) = invariance_fixture();
+    let (x, mask) = data::encode(&s, &map).unwrap();
+    let p = fixed_perm();
+    let (xp, mp) = permute_encoded(&x, &mask, &p);
+    let f = data::FEATURES;
+
+    let before: usize = mask.iter().map(|&v| v as usize).sum();
+    let after: usize = mp.iter().map(|&v| v as usize).sum();
+    assert_eq!(before, 4);
+    assert_eq!(before, after, "active-slot count is preserved");
+
+    for i in 0..MAX_NODES {
+        assert_eq!(mp[p[i]], mask[i], "mask moves with the slot");
+        for j in 0..MAX_NODES {
+            assert_eq!(xp[p[i] * f + p[j]], x[i * f + j], "adjacency column j -> p[j]");
+            assert_eq!(
+                xp[p[i] * f + data::F_ID + p[j]],
+                x[i * f + data::F_ID + j],
+                "identity bit j -> p[j]"
+            );
+        }
+        for k in [data::F_SRC, data::F_DST, data::F_ACTIVE] {
+            assert_eq!(xp[p[i] * f + k], x[i * f + k], "flag {k} is copied");
+        }
+    }
+    // the active slots moved, and each active token's identity one-hot sits on its own slot
+    let active: Vec<usize> = (0..MAX_NODES).filter(|&i| mp[i] == 1).collect();
+    let mut expect = vec![p[5], p[9], p[30], p[2]];
+    expect.sort_unstable();
+    assert_eq!(active, expect);
+    assert_ne!(active, vec![5, 9, 30, 2], "the permutation must move the active slots");
+    for &a in &active {
+        assert_eq!(xp[a * f + data::F_ID + a], 1.0, "identity one-hot of slot {a}");
+    }
+}
+
+#[test]
+fn cln0_is_invariant_to_slot_permutation() {
+    let cfg = Cln0Config {
+        slots: 32,
+        features: 67,
+        d: 32,
+        k: 4,
+        heads: 4,
+        cycles: 4,
+        d_ff: 64,
+    };
+    let m = Cln0::init(cfg, 7);
+    let (s, map) = invariance_fixture();
+    let (x, mask) = data::encode(&s, &map).unwrap();
+    let p = fixed_perm();
+    let (xp, mp) = permute_encoded(&x, &mask, &p);
+    let (l1, _) = m.forward(&x, &mask, 0.0);
+    let (l2, _) = m.forward(&xp, &mp, 0.0);
+    println!(
+        "cln0 permutation: logit {l1:.6} vs {l2:.6}, |diff| {:.2e}",
+        (l1 - l2).abs()
+    );
+    assert!(l1.is_finite() && l2.is_finite());
+    assert!(
+        (l1 - l2).abs() < 1e-4,
+        "CLN-0 logit must not change under a slot permutation (diff {:.2e})",
+        (l1 - l2).abs()
+    );
+}
+
+#[test]
+fn looped_is_invariant_to_slot_permutation() {
+    let cfg = LoopedConfig {
+        slots: 32,
+        features: 67,
+        d: 32,
+        heads: 4,
+        cycles: 4,
+        d_ff: 64,
+    };
+    let m = Looped::init(cfg, 7);
+    let (s, map) = invariance_fixture();
+    let (x, mask) = data::encode(&s, &map).unwrap();
+    let p = fixed_perm();
+    let (xp, mp) = permute_encoded(&x, &mask, &p);
+    let (l1, _) = m.forward(&x, &mask);
+    let (l2, _) = m.forward(&xp, &mp);
+    println!(
+        "looped permutation: logit {l1:.6} vs {l2:.6}, |diff| {:.2e}",
+        (l1 - l2).abs()
+    );
+    assert!(l1.is_finite() && l2.is_finite());
+    assert!(
+        (l1 - l2).abs() < 1e-4,
+        "Looped logit must not change under a slot permutation (diff {:.2e})",
+        (l1 - l2).abs()
+    );
 }
