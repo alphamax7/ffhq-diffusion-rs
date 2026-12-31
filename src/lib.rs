@@ -19,6 +19,7 @@ pub mod data;
 pub mod diffusion;
 pub mod gpu;
 pub mod jepa;
+pub mod k2;
 pub mod kernels;
 pub mod llm;
 pub mod llm_model;

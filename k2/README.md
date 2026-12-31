@@ -1,0 +1,75 @@
+# k2 — the MicroMind experiment
+
+`k2` is the model family for the MicroMind study (`unknown-xenon-star/ai_research`,
+MICROMIND-EXP-001): does recurrent latent-state computation beat full-sequence baselines
+on out-of-distribution directed-graph reachability at a matched inference-FLOP budget?
+
+The question, from `research.md` / `findings.md`:
+
+> At a matched inference-compute budget, does repeatedly updating a compact latent state
+> improve out-of-distribution directed-graph reachability compared with (a) a conventional
+> full-sequence Transformer and (b) a recurrent full-sequence Transformer?
+
+The three models are **CLN-0** (Cognitive Loop Network, latent slots + shared recurrent
+block), the **looped Transformer** (shared block over the full sequence) and the **deep
+Transformer** (conventional). All three receive the same input encoding.
+
+## Implementation order (MICROMIND-PROCEDURE-001)
+
+| step | what | state |
+| --- | --- | --- |
+| 1 | generator + BFS oracle + unit tests | **done** (`src/k2/graph.rs`, `tests/k2.rs`) |
+| 2 | common data interface and graph encoding | **done** (`src/k2/data.rs`) |
+| 3 | CLN-0 | next |
+| 4 | looped Transformer | |
+| 5 | deep Transformer | |
+| 6 | parameter/FLOP accounting and a small pilot | |
+
+## Step 1–2: the data
+
+A sample is a directed graph on `n <= 32` active nodes (a `u32` bitmask per node: bit `j`
+of `adj[i]` is the edge `i -> j`), a source, a target, and a binary label.
+
+- **BFS oracle** (`graph::bfs`): shortest directed path length, `None` when unreachable.
+  The oracle defines the labels, never the model. Tested on the six hand-built cases in
+  the procedure (direct edge, chain, cycle, disconnected, one-way, `s == t`).
+- **Positives** (`graph::gen_positive`): plant a simple path of exactly `p` edges, add
+  distractor edges, then keep the graph only if BFS returns exactly `p`.
+- **Hard negatives** (`graph::gen_negative`): degree-preserving two-edge rewiring
+  `(a,b),(c,d) -> (a,d),(c,b)` until the target is unreachable, so every node keeps its
+  in- and out-degree (the positive/negative classes then match on degree statistics).
+- **Node permutation** (`graph::permute`): node ids are shuffled per sample (rows,
+  columns, source, target together), so index position carries no information.
+- **Encoding** (`data::encode`): one token per node in 32 slots, 35 features per token —
+  the 32-bit outgoing adjacency row, source flag, target flag, active flag — plus an
+  active-slot mask. Inactive slots are zero.
+
+### Frozen splits (`graph::TRAIN` / `VAL` / `TEST` / `VAL_LEN` / `TEST_LEN` / `STRESS`)
+
+| slice | active nodes | positive shortest-path lengths |
+| --- | --- | --- |
+| train | 8–16 | 2, 4, 6, 8 |
+| val | 17–23 | 2, 4, 6, 8 |
+| test (primary) | 24–32 | 2, 4, 6, 8 |
+| val_len | 16 | 10 |
+| test_len | 16 | 12, 14 |
+| stress | 24–32 | 12, 16, 20 where feasible |
+
+The graph-size shift and the path-length shift are separate slices on purpose: the
+primary score is the size slice only.
+
+## Running it
+
+```
+cargo run --release --bin k2 -- gen   --out k2data --seed 1
+cargo run --release --bin k2 -- stats --data k2data/test.bin
+cargo test --release --test k2 -- --nocapture
+```
+
+`gen` writes `k2data/{train,val,test,val_len,test_len,stress}.bin` (10 000 / 2 000 / 2 000
+/ 2 000 / 2 000 / 2 000 by default) in the `K2D1` format (`data.rs`).
+
+Measured generation rates (same algorithm, simulated): for the primary buckets the
+positive generator succeeds ~100 % of the time and the degree-preserving negative ~96–100 %;
+for the stress bucket the long paths are rare by construction (`n=24, p=20` succeeds ~1 %
+of attempts), so that slice is slow to fill — it is "where feasible", as the procedure says.
