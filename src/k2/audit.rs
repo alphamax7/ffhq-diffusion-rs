@@ -188,8 +188,13 @@ pub fn isomorphic(a: &Sample, b: &Sample, marks: bool) -> bool {
     order.sort_by_key(|&i| cand[i].len());
     let mut map = vec![usize::MAX; n];
     let mut used = vec![false; n];
-    iso_backtrack(a, b, &cand, &order, 0, &mut map, &mut used)
+    let mut steps = 0usize;
+    iso_backtrack(a, b, &cand, &order, 0, &mut map, &mut used, &mut steps)
 }
+
+/// Upper bound on backtracking nodes for one isomorphism test, so a pathological pair can
+/// never hang the audit. Far above what any 32-node graph needs after the 1-WL refinement.
+pub const ISO_STEP_BUDGET: usize = 50_000_000;
 
 fn iso_backtrack(
     a: &Sample,
@@ -199,9 +204,14 @@ fn iso_backtrack(
     k: usize,
     map: &mut Vec<usize>,
     used: &mut Vec<bool>,
+    steps: &mut usize,
 ) -> bool {
     if k == order.len() {
         return true;
+    }
+    *steps += 1;
+    if *steps > ISO_STEP_BUDGET {
+        return false;
     }
     let i = order[k];
     for &j in &cand[i] {
@@ -225,7 +235,7 @@ fn iso_backtrack(
         }
         map[i] = j;
         used[j] = true;
-        if iso_backtrack(a, b, cand, order, k + 1, map, used) {
+        if iso_backtrack(a, b, cand, order, k + 1, map, used, steps) {
             return true;
         }
         used[j] = false;

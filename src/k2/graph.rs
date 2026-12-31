@@ -483,24 +483,9 @@ pub fn gen_adv_positive(rng: &mut Rng, kind: AdvKind, n: usize, p: usize) -> Opt
             }
         }
         AdvKind::HighDegree => {
-            // s -> X and Y -> t with X, Y disjoint off-path sets: no shortcut exists
-            let need = HIGH_DEG_MIN.saturating_sub(1);
-            if off.len() < 2 * need {
-                return None;
-            }
-            let mut pool = off.clone();
-            for i in (1..pool.len()).rev() {
-                let j = rng.below(i + 1);
-                pool.swap(i, j);
-            }
-            let xs = &pool[0..need];
-            let ys = &pool[need..2 * need];
-            for x in xs {
-                adj[s] |= 1 << x;
-            }
-            for y in ys {
-                adj[*y] |= 1 << t;
-            }
+            // built by `highdeg_pair` (an explicit degree-matched pair): a random
+            // degree-preserving rewire cannot disconnect this degree sequence
+            return None;
         }
         AdvKind::DegreeMatched => {
             // the standard positive: distractor edges, then the BFS check below
@@ -554,6 +539,111 @@ pub fn gen_adv_positive(rng: &mut Rng, kind: AdvKind, n: usize, p: usize) -> Opt
     })
 }
 
+/// The HighDegree slice is built as an explicit degree-matched pair. A random
+/// degree-preserving rewire cannot disconnect a source of out-degree 4 from a target of
+/// in-degree 4 with this construction: with three dead-end slots the fourth edge out of
+/// the source must enter the path, so every realization keeps the target reachable.
+///
+/// Node roles (a random permutation of the ids): `s`, `t`, the path interior
+/// `v[0..p-1]`, four dead ends `d[0..4]` (in-degree 1, out-degree 0), the feeder `g` and
+/// three entry nodes `e[0..3]` (in-degree 0, out-degree 1).
+/// Positive: the path `s -> v.. -> t`, `s -> d[0..3]`, `e[..] -> t`, `v[0] -> g -> d[3]`.
+/// Negative: the same in/out degrees with `s -> d[0..4]`, `v[0] -> g, t`, `g -> t`,
+/// `e[0] -> t`, `e[1] -> t`, `e[2] -> v[0]`, and the remaining `v` nodes in a cycle.
+/// `p` is 2, 4, 6 or 8, so the leftover `v` nodes are 0, 2, 4 or 6 (never 1, which would
+/// need a self-loop).
+pub fn highdeg_pair(rng: &mut Rng, n: usize, p: usize) -> Option<(Sample, Sample)> {
+    if p < 2 || p % 2 != 0 || n < p + 9 || n > MAX_NODES {
+        return None;
+    }
+    let perm = shuffled(rng, n);
+    let s = perm[0];
+    let t = perm[1];
+    let mut idx = 2usize;
+    let mut v = Vec::with_capacity(p - 1);
+    for _ in 0..p - 1 {
+        v.push(perm[idx]);
+        idx += 1;
+    }
+    let mut d = Vec::with_capacity(4);
+    for _ in 0..4 {
+        d.push(perm[idx]);
+        idx += 1;
+    }
+    let g = perm[idx];
+    idx += 1;
+    let mut e = Vec::with_capacity(3);
+    for _ in 0..3 {
+        e.push(perm[idx]);
+        idx += 1;
+    }
+    // positive
+    let mut ap = vec![0u32; n];
+    let mut path = Vec::with_capacity(p + 1);
+    path.push(s);
+    path.extend_from_slice(&v);
+    path.push(t);
+    for w in path.windows(2) {
+        ap[w[0]] |= 1 << w[1];
+    }
+    for x in &d[0..3] {
+        ap[s] |= 1 << x;
+    }
+    for x in &e {
+        ap[*x] |= 1 << t;
+    }
+    ap[v[0]] |= 1 << g;
+    ap[g] |= 1 << d[3];
+    // negative
+    let mut an = vec![0u32; n];
+    for x in &d {
+        an[s] |= 1 << x;
+    }
+    an[v[0]] |= 1 << g;
+    an[v[0]] |= 1 << t;
+    an[g] |= 1 << t;
+    an[e[0]] |= 1 << t;
+    an[e[1]] |= 1 << t;
+    an[e[2]] |= 1 << v[0];
+    let rest = &v[1..];
+    if rest.len() == 1 {
+        return None; // would need a self-loop
+    }
+    if rest.len() >= 2 {
+        for i in 0..rest.len() {
+            an[rest[i]] |= 1 << rest[(i + 1) % rest.len()];
+        }
+    }
+    if bfs(&ap, s, t) != Some(p) || bfs(&an, s, t).is_some() {
+        return None;
+    }
+    let pos = Sample {
+        n,
+        adj: ap,
+        src: s,
+        dst: t,
+        label: true,
+        dist: Some(p),
+    };
+    let neg = Sample {
+        n,
+        adj: an,
+        src: s,
+        dst: t,
+        label: false,
+        dist: None,
+    };
+    if pos.out_deg() != neg.out_deg() || pos.in_deg() != neg.in_deg() {
+        return None;
+    }
+    let od = pos.out_deg();
+    let id = pos.in_deg();
+    if od[s] < HIGH_DEG_MIN || id[t] < HIGH_DEG_MIN {
+        return None;
+    }
+    Some((pos, neg))
+}
+
 /// Generate `n_samples` adversarial pairs (positive, degree-preserving negative) at the
 /// test graph size `n` in 24..=32 and path lengths 2, 4, 6, 8.
 pub fn gen_adv_split(rng: &mut Rng, kind: AdvKind, n_samples: usize) -> (Vec<Sample>, GenStats) {
@@ -564,6 +654,18 @@ pub fn gen_adv_split(rng: &mut Rng, kind: AdvKind, n_samples: usize) -> (Vec<Sam
     while out.len() / 2 < pairs {
         let n = 24 + rng.below(9);
         let p = paths[rng.below(paths.len())];
+        if kind == AdvKind::HighDegree {
+            // an explicit degree-matched pair: the random rewire cannot disconnect it
+            match highdeg_pair(rng, n, p) {
+                Some((pos, neg)) => {
+                    out.push(pos);
+                    out.push(neg);
+                    st.pairs += 1;
+                }
+                None => st.rejected_positive += 1,
+            }
+            continue;
+        }
         let Some(pos) = gen_adv_positive(rng, kind, n, p) else {
             st.rejected_positive += 1;
             continue;

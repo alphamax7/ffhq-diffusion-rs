@@ -259,8 +259,11 @@ fn checked_in_final_manifest_and_its_sha256() {
         .expect("k2/CYCLE010_MANIFEST.sha256 must be checked in");
     let want = recorded.trim().split_whitespace().next().unwrap_or("");
     assert_eq!(want.len(), 64, "sha256 file must hold a 64-hex digest");
+    // the recorded hash is of the committed (LF) file: normalise the line endings so a
+    // Windows checkout (CRLF) hashes to the same digest
+    let normalized = text.replace("\r\n", "\n");
     assert_eq!(
-        sha256_hex(text.as_bytes()),
+        sha256_hex(normalized.as_bytes()),
         want,
         "the recorded SHA-256 must be the hash of the checked-in manifest"
     );
