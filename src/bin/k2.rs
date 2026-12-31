@@ -15,13 +15,13 @@ use ffhq_diffusion_rs::k2::model::{
 use ffhq_diffusion_rs::print_version;
 use ffhq_diffusion_rs::unet::Rng;
 
-fn arg(argv: &[String], i: &mut usize, name: &str) -> Result<String, String> {
+/// The value that follows a flag. `i` points at the value; the caller's loop advances
+/// past it (so this must not also increment `i`).
+fn arg(argv: &[String], i: &usize, name: &str) -> Result<String, String> {
     if *i >= argv.len() {
         return Err(format!("{name} needs a value"));
     }
-    let v = argv[*i].clone();
-    *i += 1;
-    Ok(v)
+    Ok(argv[*i].clone())
 }
 
 fn usage() -> String {
@@ -66,75 +66,75 @@ fn run() -> Result<(), String> {
         match argv[i].as_str() {
             "--out" => {
                 i += 1;
-                out = arg(&argv, &mut i, "--out")?;
+                out = arg(&argv, &i, "--out")?;
             }
             "--data" => {
                 i += 1;
-                data_file = arg(&argv, &mut i, "--data")?;
+                data_file = arg(&argv, &i, "--data")?;
             }
             "--seed" => {
                 i += 1;
-                seed = arg(&argv, &mut i, "--seed")?.parse().map_err(|_| "bad --seed".to_string())?;
+                seed = arg(&argv, &i, "--seed")?.parse().map_err(|_| "bad --seed".to_string())?;
             }
             "--train" => {
                 i += 1;
-                n_train = arg(&argv, &mut i, "--train")?.parse().map_err(|_| "bad --train".to_string())?;
+                n_train = arg(&argv, &i, "--train")?.parse().map_err(|_| "bad --train".to_string())?;
             }
             "--val" => {
                 i += 1;
-                n_val = arg(&argv, &mut i, "--val")?.parse().map_err(|_| "bad --val".to_string())?;
+                n_val = arg(&argv, &i, "--val")?.parse().map_err(|_| "bad --val".to_string())?;
             }
             "--test" => {
                 i += 1;
-                n_test = arg(&argv, &mut i, "--test")?.parse().map_err(|_| "bad --test".to_string())?;
+                n_test = arg(&argv, &i, "--test")?.parse().map_err(|_| "bad --test".to_string())?;
             }
             "--len" => {
                 i += 1;
-                n_len = arg(&argv, &mut i, "--len")?.parse().map_err(|_| "bad --len".to_string())?;
+                n_len = arg(&argv, &i, "--len")?.parse().map_err(|_| "bad --len".to_string())?;
             }
             "--stress" => {
                 i += 1;
-                n_stress = arg(&argv, &mut i, "--stress")?.parse().map_err(|_| "bad --stress".to_string())?;
+                n_stress = arg(&argv, &i, "--stress")?.parse().map_err(|_| "bad --stress".to_string())?;
             }
             "--model" => {
                 i += 1;
-                model_name = arg(&argv, &mut i, "--model")?;
+                model_name = arg(&argv, &i, "--model")?;
             }
             "--steps" => {
                 i += 1;
-                steps = arg(&argv, &mut i, "--steps")?.parse().map_err(|_| "bad --steps".to_string())?;
+                steps = arg(&argv, &i, "--steps")?.parse().map_err(|_| "bad --steps".to_string())?;
             }
             "--batch" => {
                 i += 1;
-                batch = arg(&argv, &mut i, "--batch")?.parse().map_err(|_| "bad --batch".to_string())?;
+                batch = arg(&argv, &i, "--batch")?.parse().map_err(|_| "bad --batch".to_string())?;
             }
             "--lr" => {
                 i += 1;
-                lr = arg(&argv, &mut i, "--lr")?.parse().map_err(|_| "bad --lr".to_string())?;
+                lr = arg(&argv, &i, "--lr")?.parse().map_err(|_| "bad --lr".to_string())?;
             }
             "--d" => {
                 i += 1;
-                d = arg(&argv, &mut i, "--d")?.parse().map_err(|_| "bad --d".to_string())?;
+                d = arg(&argv, &i, "--d")?.parse().map_err(|_| "bad --d".to_string())?;
             }
             "--k" => {
                 i += 1;
-                k_lat = arg(&argv, &mut i, "--k")?.parse().map_err(|_| "bad --k".to_string())?;
+                k_lat = arg(&argv, &i, "--k")?.parse().map_err(|_| "bad --k".to_string())?;
             }
             "--heads" => {
                 i += 1;
-                heads = arg(&argv, &mut i, "--heads")?.parse().map_err(|_| "bad --heads".to_string())?;
+                heads = arg(&argv, &i, "--heads")?.parse().map_err(|_| "bad --heads".to_string())?;
             }
             "--cycles" => {
                 i += 1;
-                cycles = arg(&argv, &mut i, "--cycles")?.parse().map_err(|_| "bad --cycles".to_string())?;
+                cycles = arg(&argv, &i, "--cycles")?.parse().map_err(|_| "bad --cycles".to_string())?;
             }
             "--ff" => {
                 i += 1;
-                d_ff = arg(&argv, &mut i, "--ff")?.parse().map_err(|_| "bad --ff".to_string())?;
+                d_ff = arg(&argv, &i, "--ff")?.parse().map_err(|_| "bad --ff".to_string())?;
             }
             "--eval-every" => {
                 i += 1;
-                eval_every = arg(&argv, &mut i, "--eval-every")?.parse().map_err(|_| "bad --eval-every".to_string())?;
+                eval_every = arg(&argv, &i, "--eval-every")?.parse().map_err(|_| "bad --eval-every".to_string())?;
             }
             "--help" | "-h" => {
                 println!("{}", usage());
