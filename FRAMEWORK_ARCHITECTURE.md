@@ -102,7 +102,8 @@ src/
 
   functional/                L4 — pure ops over `Tensor`; depends on core, tensor, backend
     elementwise.rs  matmul.rs  conv.rs  norm.rs  attn.rs  softmax.rs
-    loss.rs  embed.rs  shape.rs (reshape/transpose/permute/contiguous)
+    loss.rs  embed.rs  reduce.rs  shape.rs (reshape/transpose/permute/contiguous
+                                           + the shape-contract table)
 
   autograd/                  L5 — depends on core, tensor, functional
     graph.rs                 `Node`, `Edge`, tape
@@ -188,6 +189,24 @@ weights by handle clone), and `Mode` is a `Cell<Mode>` per module so `set_mode` 
 the tree with shared references. `nn` imports `core`, `tensor` and `autograd` only; the
 rule is enforced by `tests/nn_module.rs::nn_layer_source_rules`. `core::Error` gains the
 additive variant `Error::State(String)`. Details: `docs/MODULE_CONTRACT.md`.
+
+**F05 note.** The functional layer is built as `functional/{elementwise,reduce,matmul,
+shape,softmax,loss,norm,embed,attn,conv}` — the families of §4.4 plus an explicit
+`reduce.rs` for the axis reductions, which the §4.4 sketch had folded into `shape.rs`.
+The shape-contract table lives in the module docs of `functional/shape.rs` and is
+machine-checked (`tests/functional.rs::shape_contract_table_covers_the_public_api`).
+There is **one** implementation per op and one dispatch point, `functional::host_data`:
+a host tensor runs the CPU reference path, a device tensor is `Error::Unsupported`
+("host tensors only, no implicit download"). F05 therefore adds no CUDA dispatch and no
+second formula — the CUDA path for these ops, reusing the PTX launchers behind
+`crate::kernels`, belongs to F11/F12; the legacy `kernels::*` and `llm::*` wrappers are
+untouched. `functional` imports `core`, `tensor` and itself only (source-text check in
+`tests/functional.rs::functional_layer_source_rules`). The §4.4 sketch also assumed
+F03's forward half would move here; it did not, because the F03 source rule
+(`tests/autograd.rs`) allows `core`, `tensor`, `autograd` only — instead
+`tests/functional.rs::functional_matches_the_f03_autograd_kernels_bit_for_bit` pins
+bit-identical results for the shared ops (`add`, `mul`, `relu`, `silu`, `matmul`,
+`sum_all`, `mean_all`). Details: `docs/FUNCTIONAL_CONTRACT.md`.
 
 Forbidden edges, enforced by review in every task from F02 on:
 
@@ -536,7 +555,7 @@ fixes *what* each step is allowed to touch so the pointer order is implementable
 | F02 | `core/{error,dtype,shape,device}`, `tensor/{mod,storage,device}` over the existing `Buffer` and `Vec<f32>`; `Device` owns the context (`Device`/`DeviceBuf` in `tensor::device`, see the §3 correction) | `gpu.rs` untouched; `Tensor::from_gpu_buffer`/`to_gpu_buffer` bridge; new module not yet used by models |
 | F03 | `autograd/{graph,engine}`; proof migration = JEPA predictor (`src/jepa/predictor.rs`, host-only [V]) | predictor keeps its public functions; a new autograd path is tested against the hand-written one |
 | F04 | `nn::{module,param}`, `StateDict`, named traversal; `checkpoint` v1 envelope with `FFHQCHK2`/`LLMCKPT3`/`K2W1` adapters | old traversal fns stay as adapters; round-trip tests load old files and re-save byte-identically |
-| F05 | `functional/*` with shape contracts, split by family from `kernels.rs` host wrappers and `llm.rs` | `kernels::*` names re-exported from the new split files |
+| F05 | `functional/*` with shape contracts, split by family (CPU reference path only; see the §3.1 F05 note) | `kernels::*`/`llm::*` wrappers unchanged; the CUDA dispatch of these ops is F11/F12 |
 | F06 | `nn::layers` (Linear, Conv2d, GroupNorm, RMSNorm, Attention, SwiGLU, Embedding) | layers used only by tests and one small model until F12 |
 | F07 | `optim::{AdamW, clip, sched, ema}` reproducing `llm_model::adamw_step` and `adamw_ema_multi_raw` numerics | binaries still use their inline loops; a test asserts new == old on a fixed seed |
 | F08 | `data::{Dataset, Sampler, Batch, DataLoader}` over `data::Dataset` and `k2::data` | `K2D1`/`FFHQ64B\0` bytes unchanged |

@@ -19,6 +19,7 @@ pub mod ckpt;
 pub mod core;
 pub mod data;
 pub mod diffusion;
+pub mod functional;
 pub mod gpu;
 pub mod jepa;
 pub mod k2;
