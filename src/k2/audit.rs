@@ -819,7 +819,7 @@ impl AuditReport {
                     e.set("mismatches", Json::uint(*bad as u64));
                     a.push(e);
                 }
-                o.set("regen_check", a);
+                o.set("regen_check", a)
             }
             None => o.set("regen_check", Json::Null),
         };
