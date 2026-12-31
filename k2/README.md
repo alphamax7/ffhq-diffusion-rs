@@ -161,12 +161,23 @@ Tests: `deep_transformer_can_overfit_a_tiny_batch` (same 16-example batch, seeds
 80-step / 85 % criterion), `deep_gradients_match_finite_differences`,
 `deep_is_invariant_to_slot_permutation`, `deep_parameter_roundtrip_and_forward`.
 
-## Inference-cost accounting (Cycle 007)
+## Inference-cost accounting (Cycle 007, refined in Cycle 008)
 
-`src/k2/cost.rs` — one convention for all three models: **1 MAC = 2 FLOPs**, analytical
-dense counts of the matrix/vector products the forward pass executes per example
-(batch 1). Excluded: bias/residual adds, LayerNorm, SiLU, softmax, the key mask, the
-adjacency sparsity test, the masked mean readout and memory movement.
+`src/k2/cost.rs` — one convention for all three models: **1 MAC = 2 FLOPs**, per example
+(batch 1). Two clearly named measures:
+
+- **dense-equivalent upper bound** (`Cost`, `cln0_cost`, `looped_cost`, `deep_cost`):
+  every projection counted as if dense; the encoder aggregation charged at `L²·d` per
+  round and the flags projection at `3·L·d`. An upper bound, not executed work.
+- **graph-dependent executed work** (`GraphCost`, `cln0_graph_cost`, ...): from the loops
+  of `enc_forward` — flags projection only for nonzero flag entries (`nonzero_flags·d`
+  multiply-adds), neighbour aggregation only for present edges (`hops·edges·d`
+  **additions**, reported apart from the MACs), the two per-round projections dense
+  (`hops·2·L·d²`). `GraphCost { encoder_macs, encoder_adds, arch, head, total_macs,
+  total_adds, flops }`.
+
+Excluded in both: bias/residual adds, LayerNorm, SiLU, softmax, the key mask, the masked
+mean readout, the `mm` zero-input skip on dense activations and memory movement.
 
 | component | MACs |
 | --- | --- |
@@ -182,16 +193,24 @@ adjacency sparsity test, the masked mean readout and memory movement.
 executed aggregation cost (`edges·d` per round) as an optional bound.
 
 ```
-cargo run --release --bin k2 -- cost --model cln0 --d 32 --k 4 --heads 4 --cycles 4 --ff 64 --hops 4
-cargo run --release --bin k2 -- match --tol 0.02
+cargo run --release --bin k2 -- cost --model cln0 --d 32 --k 4 --heads 4 --cycles 4 --ff 64 --hops 4 --edges 120 --nzflags 18
+cargo run --release --bin k2 -- match --tol 0.02 [--out k2match.json]
 ```
 
 At d 32, heads 4, cycles/layers 4, ff 64, hops 4: CLN-0 941 088 MACs, Looped 1 707 040,
-Deep 1 707 040. `k2 match` searches the documented grid (d ∈ {16,24,32,48,64},
-ff ∈ {2d,4d}, heads ∈ {2,4}, hops ∈ {2,4}, k ∈ {4,8,16}, cycles/layers ≤ 32 / 16) for a
-triple with the same encoder configuration whose costs are within the tolerance; e.g. an
-exact match at 755 216 MACs is CLN-0 d16 k8 cycles14 / Looped d16 cycles7 / Deep d16
-layers7 (heads 2, ff 32, hops 2). Tests: `tests/k2_cost.rs`.
+Deep 1 707 040 (dense-equivalent); graph-dependent, for edges 120 / nonzero flags 18 the
+encoder is 262 720 MACs + 15 360 adds (CLN-0 total 807 520 MACs).
+
+`k2 match --tol 0.02` searches the grid (slots 32, d ∈ {16,24,32,48,64}, ff ∈ {2d,4d},
+heads ∈ {2,4} dividing d, hops ∈ {2,4}, k ∈ {4,8,16}; **CLN-0 cycles 1..=32, Looped
+cycles 1..=32, Deep layers 1..=16** — no tie between looped cycles and deep layers) for
+triples sharing one encoder configuration whose three costs lie within the tolerance of
+the looped cost (the budget). It prints the candidate counts, the feasible-triple count
+and the selected triple (smallest max relative deviation, then smallest budget), and
+`--out FILE` writes a deterministic JSON report (grid, bounds, counts, every feasible
+triple, the selection). Under the dense-equivalent mode 1 094 triples are feasible at
+2 %; the selected one is an exact match at 755 216 MACs: CLN-0 d16 k8 cycles14 /
+Looped d16 cycles7 / Deep d16 layers7 (heads 2, ff 32, hops 2). Tests: `tests/k2_cost.rs`.
 
 ## Running it
 

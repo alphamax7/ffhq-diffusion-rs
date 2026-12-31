@@ -29,7 +29,8 @@ fn usage() -> String {
     "k2 gen   --out DIR [--seed N] [--train N] [--val N] [--test N] [--len N] [--stress N]\n\
      k2 stats --data FILE\n\
      k2 cost  --model cln0|looped|deep [--d N --heads N --cycles N --layers N --k N --ff N --hops N]\n\
-     k2 match [--tol 0.02]\n\
+              [--edges N --nzflags N]\n\
+     k2 match [--tol 0.02] [--out FILE]\n\
      k2 train --data DIR --out DIR [--model cln0] [--steps N] [--batch N] [--lr F] [--seed N]\n\
      \x20        [--d N] [--k N] [--heads N] [--cycles N] [--ff N] [--eval-every N]"
         .to_string()
@@ -47,6 +48,7 @@ fn run() -> Result<(), String> {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let cmd = argv.first().cloned().unwrap_or_default();
     let mut out = String::from("k2data");
+    let mut out_set = false;
     let mut data_file = String::new();
     let mut seed = 1u64;
     let mut n_train = 10_000usize;
@@ -67,12 +69,15 @@ fn run() -> Result<(), String> {
     let mut layers = 4usize;
     let mut hops = 4usize;
     let mut tol = 0.02f64;
+    let mut edges = 0usize;
+    let mut nzflags = 18usize;
     let mut i = 1usize;
     while i < argv.len() {
         match argv[i].as_str() {
             "--out" => {
                 i += 1;
                 out = arg(&argv, &i, "--out")?;
+                out_set = true;
             }
             "--data" => {
                 i += 1;
@@ -146,6 +151,14 @@ fn run() -> Result<(), String> {
                 i += 1;
                 hops = arg(&argv, &i, "--hops")?.parse().map_err(|_| "bad --hops".to_string())?;
             }
+            "--edges" => {
+                i += 1;
+                edges = arg(&argv, &i, "--edges")?.parse().map_err(|_| "bad --edges".to_string())?;
+            }
+            "--nzflags" => {
+                i += 1;
+                nzflags = arg(&argv, &i, "--nzflags")?.parse().map_err(|_| "bad --nzflags".to_string())?;
+            }
             "--tol" => {
                 i += 1;
                 tol = arg(&argv, &i, "--tol")?.parse().map_err(|_| "bad --tol".to_string())?;
@@ -213,8 +226,8 @@ fn run() -> Result<(), String> {
                 other => Err(format!("--model must be cln0, looped or deep, got {other}")),
             }
         }
-        "cost" => cost_cmd(&model_name, d, k_lat, heads, cycles, layers, d_ff, hops),
-        "match" => match_cmd(tol),
+        "cost" => cost_cmd(&model_name, d, k_lat, heads, cycles, layers, d_ff, hops, edges, nzflags),
+        "match" => match_cmd(tol, if out_set { Some(out.as_str()) } else { None }),
         other => Err(format!("unknown command: {other}\n{}", usage())),
     }
 }
@@ -648,6 +661,8 @@ fn cost_cmd(
     layers: usize,
     d_ff: usize,
     hops: usize,
+    edges: usize,
+    nzflags: usize,
 ) -> Result<(), String> {
     let (name, cfg_text, c, params) = match model {
         "cln0" => {
@@ -701,23 +716,55 @@ fn cost_cmd(
         }
         other => return Err(format!("--model must be cln0, looped or deep, got {other}")),
     };
+    let gc = cost::graph_cost(c, 32, d, hops, edges, nzflags);
     println!("{name}: {cfg_text}");
-    println!("  parameters          {params}");
-    println!("  encoder MACs        {}", c.encoder);
-    println!("  architecture MACs   {}", c.arch);
-    println!("  readout/head MACs   {}", c.head);
-    println!("  total MACs / example {}", c.total);
-    println!("  total FLOPs / example {}", c.flops);
-    println!("  convention: 1 MAC = 2 FLOPs, dense analytical counts of the forward matrix products;");
-    println!("  excluded: bias/residual adds, LayerNorm, SiLU, softmax, mask, masked mean, memory moves");
+    println!("  parameters {params}");
+    println!("  mode A — dense-equivalent upper bound (encoder aggregation charged at L^2*d):");
+    println!("    encoder MACs         {}", c.encoder);
+    println!("    architecture MACs    {}", c.arch);
+    println!("    readout/head MACs    {}", c.head);
+    println!("    total MACs / example {}", c.total);
+    println!("    total FLOPs / example {}", c.flops);
+    println!("  mode B — graph-dependent executed work (edges {edges}, nonzero flags {nzflags}):");
+    println!("    encoder MACs         {}", gc.encoder_macs);
+    println!("    encoder adds         {} (neighbour aggregation, not MACs)", gc.encoder_adds);
+    println!("    architecture MACs    {}", gc.arch);
+    println!("    readout/head MACs    {}", gc.head);
+    println!("    total MACs / example {}", gc.total_macs);
+    println!("    total adds           {}", gc.total_adds);
+    println!("    total FLOPs / example {}", gc.flops);
+    println!("  convention: 1 MAC = 2 FLOPs; excluded: bias/residual adds, LayerNorm, SiLU, softmax,");
+    println!("  key mask, masked mean readout, memory movement");
     Ok(())
 }
 
 /// `k2 match` — find a (CLN-0, Looped, Deep) triple within `tol` of a common FLOP budget.
-fn match_cmd(tol: f64) -> Result<(), String> {
+/// With `out` the full deterministic JSON report (grid, bounds, candidate counts, every
+/// feasible triple, the selected one) is written there.
+fn match_cmd(tol: f64, out: Option<&str>) -> Result<(), String> {
+    let all = cost::enumerate_matched(tol);
+    let (nc, nl, nd) = cost::candidate_counts();
+    println!(
+        "grid: slots 32, d {{16,24,32,48,64}}, ff {{2d,4d}}, heads {{2,4}}, hops {{2,4}}, k {{4,8,16}}"
+    );
+    println!(
+        "bounds: cln0 cycles 1..={}, looped cycles 1..={}, deep layers 1..={}",
+        cost::MAX_CYCLES,
+        cost::MAX_CYCLES,
+        cost::MAX_LAYERS
+    );
+    println!("candidates: cln0 {nc}, looped {nl}, deep {nd}");
+    println!(
+        "cost mode: dense-equivalent (encoder aggregation at L^2*d), 1 MAC = 2 FLOPs"
+    );
+    println!("feasible triples within {:.1}%: {}", tol * 100.0, all.len());
     match cost::find_matched_triple(tol) {
         Some(m) => {
-            println!("matched triple within {:.1}% of budget {} MACs / example ({} FLOPs)", tol * 100.0, m.budget, m.budget * 2);
+            println!(
+                "selected (smallest max relative deviation, then smallest budget): budget {} MACs / example ({} FLOPs)",
+                m.budget,
+                m.budget * 2
+            );
             println!(
                 "  cln0   d {} k {} heads {} cycles {} ff {} hops {} — {} MACs, {} params",
                 m.cln0.d, m.cln0.k, m.cln0.heads, m.cln0.cycles, m.cln0.d_ff, m.cln0.enc_hops,
@@ -733,8 +780,17 @@ fn match_cmd(tol: f64) -> Result<(), String> {
                 m.deep.d, m.deep.heads, m.deep.layers, m.deep.d_ff, m.deep.enc_hops,
                 m.deep_cost.total, Deep::init(m.deep, 0).n_params()
             );
+            println!("  worst relative deviation {:.4}%", m.worst_rel * 100.0);
+            if let Some(path) = out {
+                let report = cost::search_report(tol);
+                std::fs::write(path, report).map_err(|e| format!("write {path}: {e}"))?;
+                println!("wrote {path} ({} feasible triples, JSON)", all.len());
+            }
             Ok(())
         }
-        None => Err(format!("no triple within {:.1}% of a common budget exists on the grid", tol * 100.0)),
+        None => Err(format!(
+            "no triple within {:.1}% of a common budget exists on the grid",
+            tol * 100.0
+        )),
     }
 }

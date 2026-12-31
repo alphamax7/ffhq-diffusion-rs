@@ -1,8 +1,10 @@
 //! Cycle 007 — inference-cost accounting for the three K2 models.
 
 use ffhq_diffusion_rs::k2::cost::{
-    attn_macs, cln0_cost, deep_cost, encoder_edge_macs, encoder_macs, find_matched_triple,
-    looped_cost, mlp_macs,
+    attn_macs, candidate_counts, cln0_cost, cln0_graph_cost, deep_cost, deep_graph_cost,
+    encoder_edge_macs, encoder_exec_adds, encoder_exec_macs, encoder_macs, enumerate_matched,
+    find_matched_triple, graph_cost, looped_cost, looped_graph_cost, mlp_macs, search_report,
+    MAX_CYCLES, MAX_LAYERS,
 };
 use ffhq_diffusion_rs::k2::model::{Cln0Config, DeepConfig, LoopedConfig};
 
@@ -171,18 +173,72 @@ fn tiny_config_matches_a_hand_calculation() {
 }
 
 #[test]
+fn graph_dependent_encoder_work_is_hand_computable() {
+    // slots 4, d 2, hops 1, a 2-edge graph on 2 active nodes (nzflags = 2 + 2 = 4)
+    // flags projection: 4 * 2 = 8 MACs; projections: 1 * 2 * 4 * 2 * 2 = 32 MACs
+    assert_eq!(encoder_exec_macs(4, 2, 1, 4), 8 + 32);
+    // aggregation: hops * edges * d = 1 * 2 * 2 = 4 additions
+    assert_eq!(encoder_exec_adds(2, 1, 2), 4);
+    // with every flag nonzero and every edge present the executed work is the dense bound
+    assert_eq!(encoder_exec_macs(4, 2, 1, 4 * 3), encoder_macs(4, 2, 1));
+    assert_eq!(encoder_exec_adds(2, 1, 4 * 4), 4 * 4 * 2);
+}
+
+#[test]
+fn graph_dependent_boundaries_and_scaling() {
+    // zero edges: no aggregation additions, MACs unaffected
+    assert_eq!(encoder_exec_adds(32, 1, 0), 0);
+    assert_eq!(encoder_exec_adds(32, 4, 0), 0);
+    assert_eq!(encoder_exec_macs(32, 32, 4, 0), 4 * 2 * 32 * 32 * 32);
+    // full edges: adds reach hops * L^2 * d
+    assert_eq!(encoder_exec_adds(32, 4, 32 * 32), 4 * 32 * 32 * 32);
+    // sparse flags: more nonzero flags costs more, up to the dense 3*L*d bound
+    assert!(encoder_exec_macs(32, 32, 4, 20) < encoder_exec_macs(32, 32, 4, 40));
+    assert_eq!(encoder_exec_macs(32, 32, 4, 3 * 32), encoder_macs(32, 32, 4));
+    // executed work never exceeds the dense-equivalent bound
+    assert!(encoder_exec_macs(32, 32, 4, 34) <= encoder_macs(32, 32, 4));
+    assert!(encoder_exec_adds(32, 4, 200) <= 4 * 32 * 32 * 32);
+}
+
+#[test]
+fn graph_cost_decomposes_and_keeps_adds_separate() {
+    let cfg = cln0_cfg();
+    let dense = cln0_cost(&cfg);
+    let gc = cln0_graph_cost(&cfg, 120, 18);
+    assert_eq!(gc.encoder_macs, encoder_exec_macs(32, 32, 4, 18));
+    assert_eq!(gc.encoder_adds, encoder_exec_adds(32, 4, 120));
+    assert_eq!(gc.arch, dense.arch, "the architecture term is the same in both modes");
+    assert_eq!(gc.head, dense.head);
+    assert_eq!(gc.total_macs, gc.encoder_macs + gc.arch + gc.head);
+    assert_eq!(gc.total_adds, gc.encoder_adds, "adds are not folded into the MAC total");
+    assert_eq!(gc.flops, 2 * gc.total_macs);
+    assert!(gc.total_macs < dense.total, "executed work is below the dense bound");
+
+    // all three families use the same encoder accounting and the same arch term
+    let lc = looped_graph_cost(&looped_cfg(), 120, 18);
+    let dc = deep_graph_cost(&deep_cfg(), 120, 18);
+    assert_eq!(lc.encoder_macs, gc.encoder_macs);
+    assert_eq!(dc.encoder_macs, gc.encoder_macs);
+    assert_eq!(lc.encoder_adds, gc.encoder_adds);
+    assert_eq!(dc.encoder_adds, gc.encoder_adds);
+    assert_eq!(lc.total_macs, looped_cost(&looped_cfg()).total - (dense.encoder - gc.encoder_macs));
+    // graph_cost() is the generic form of the three helpers
+    assert_eq!(graph_cost(dense, 32, 32, 4, 120, 18), gc);
+}
+
+#[test]
 fn matched_triple_is_within_tolerance_and_deterministic() {
     let m = find_matched_triple(0.02).expect("a matched triple exists on the grid");
     let b = m.budget as f64;
+    assert_eq!(m.looped_cost.total, m.budget, "the budget is the looped cost");
     for c in [m.cln0_cost.total, m.looped_cost.total, m.deep_cost.total] {
         let rel = (c as f64 - b).abs() / b;
         assert!(rel <= 0.02, "cost {c} is {:.3}% from budget {b}", rel * 100.0);
     }
-    assert_eq!(m.looped_cost.total, m.budget);
-    assert_eq!(m.deep_cost.total, m.budget, "deep layers == looped cycles");
-    assert_eq!(m.looped.cycles, m.deep.layers);
+    assert!(m.worst_rel <= 0.02);
+    // the triple shares one encoder configuration
     assert_eq!(m.cln0.enc_hops, m.looped.enc_hops);
-    assert_eq!(m.looped.enc_hops, m.deep.enc_hops, "same encoder hops across the triple");
+    assert_eq!(m.looped.enc_hops, m.deep.enc_hops);
     assert_eq!(m.cln0.d, m.looped.d);
     assert_eq!(m.looped.d, m.deep.d);
     assert_eq!(m.cln0.d_ff, m.looped.d_ff);
@@ -199,4 +255,57 @@ fn matched_triple_is_within_tolerance_and_deterministic() {
         m.budget, m.cln0.d, m.cln0.k, m.cln0.cycles, m.looped.d, m.looped.cycles, m.deep.d,
         m.deep.layers
     );
+}
+
+#[test]
+fn search_bounds_and_candidate_validity() {
+    // declared bounds
+    assert_eq!(MAX_CYCLES, 32);
+    assert_eq!(MAX_LAYERS, 16);
+    let (nc, nl, nd) = candidate_counts();
+    assert!(nc > 0 && nl > 0 && nd > 0);
+    // every candidate obeys the bounds and the model constraints
+    for c in ffhq_diffusion_rs::k2::cost::cln0_candidates() {
+        assert!(c.cycles >= 1 && c.cycles <= MAX_CYCLES);
+        assert_eq!(c.d % c.heads, 0, "heads divide d");
+        assert!(c.k >= 1 && c.d_ff >= 1 && c.enc_hops >= 1);
+    }
+    for c in ffhq_diffusion_rs::k2::cost::looped_candidates() {
+        assert!(c.cycles >= 1 && c.cycles <= MAX_CYCLES);
+        assert_eq!(c.d % c.heads, 0);
+    }
+    for c in ffhq_diffusion_rs::k2::cost::deep_candidates() {
+        assert!(c.layers >= 1 && c.layers <= MAX_LAYERS, "deep layers stay within 1..=16");
+        assert_eq!(c.d % c.heads, 0);
+    }
+    // every feasible triple obeys the bounds too
+    let all = enumerate_matched(0.02);
+    assert!(!all.is_empty(), "feasible triples exist within 2%");
+    for m in &all {
+        assert!(m.cln0.cycles <= MAX_CYCLES);
+        assert!(m.looped.cycles <= MAX_CYCLES);
+        assert!(m.deep.layers <= MAX_LAYERS);
+        assert!(m.worst_rel <= 0.02);
+        assert_eq!(m.cln0.d, m.looped.d);
+        assert_eq!(m.looped.d, m.deep.d);
+    }
+    println!("feasible triples within 2%: {}", all.len());
+}
+
+#[test]
+fn search_report_is_deterministic_and_matches_the_enumeration() {
+    let tol = 0.02;
+    let all = enumerate_matched(tol);
+    let r1 = search_report(tol);
+    let r2 = search_report(tol);
+    assert_eq!(r1, r2, "the report is deterministic");
+    assert!(r1.contains("\"mode\": \"dense-equivalent\""), "the cost mode is named");
+    assert!(r1.contains(&format!("\"feasible_triples\": {}", all.len())), "count matches the enumeration");
+    assert!(r1.contains(&format!("\"deep_layers\": [1, {}]", MAX_LAYERS)), "bounds are reported");
+    assert!(r1.contains("\"selected\": {"), "a selected triple is reported");
+    let (nc, nl, nd) = candidate_counts();
+    assert!(r1.contains(&format!("\"candidates\": {{\"cln0\": {}, \"looped\": {}, \"deep\": {}}}", nc, nl, nd)));
+    // one JSON object per feasible triple in the triples array, plus the selected one
+    let triple_lines = r1.matches("\"worst_rel\":").count();
+    assert_eq!(triple_lines, all.len() + 1, "selected + every feasible triple");
 }
