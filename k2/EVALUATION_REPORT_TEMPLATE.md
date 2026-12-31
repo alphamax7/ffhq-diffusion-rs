@@ -8,9 +8,9 @@ Cycle: 9
 Repository: alphamax7/ffhq-diffusion-rs
 Branch:
 Commit tested (full SHA):
-Manifest: k2/EXPERIMENT_MANIFEST.json (schema 1, cycle 9)
+Manifest: k2/CYCLE010_MANIFEST.json (schema 2, cycle 10)
 Protocol: k2/PROTOCOL.md
-Audit report: k2/audit_report.json (schema k2-audit-v1)
+Audit report: k2/audit_report.json (schema k2-audit-v2)
 
 Frozen examples:
   split hashes (train / val / test / val_len / test_len / stress):

@@ -121,10 +121,10 @@ def hierarchical_bootstrap(rng, per_seed_pairs, reps):
 
 
 def percentile(sorted_vals, q):
+    """The q-quantile of an already-sorted list (0.0 when the list is empty)."""
     if not sorted_vals:
-        return (0.0, 0.0)
-    lo = sorted_vals[int(q * (len(sorted_vals) - 1))]
-    return lo
+        return 0.0
+    return sorted_vals[int(q * (len(sorted_vals) - 1))]
 
 
 def main():

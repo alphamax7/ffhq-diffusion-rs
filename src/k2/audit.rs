@@ -615,18 +615,6 @@ impl CrossLeaks {
         o.set("duplicate_graphs", Json::uint(self.duplicate_graphs as u64));
         o.set("duplicate_queries", Json::uint(self.duplicate_queries as u64));
         o.set("relabelled_duplicates", Json::uint(self.relabelled_duplicates as u64));
-        o.set("same_graph_other_query", Json::uint(self.same_graph_other_query as u64));
-        o.set("wl_false_positives", Json::uint(self.wl_false_positives as u64));
-        o.set("isomorphism_method", Json::str(ISOMORPHISM_METHOD));
-        let mut rc = Json::arr();
-        for (a, b, v) in &self.relabel_candidates {
-            let mut e = Json::obj();
-            e.set("a", Json::uint(*a as u64));
-            e.set("b", Json::uint(*b as u64));
-            e.set("verdict", Json::str(v));
-            rc.push(e);
-        }
-        o.set("relabel_candidates", rc);
         let mut a = Json::arr();
         for e in &self.examples {
             a.push(Json::str(e));

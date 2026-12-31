@@ -233,7 +233,8 @@ cross-split leakage, and a logistic-regression shortcut baseline on degree stati
 only (`n`, edges, density, source out-degree, target in-degree, mean degree, max
 out-degree, max in-degree; 2000 full-batch GD steps, deterministic). `--regen` with
 `--seed` regenerates the splits from that seed and reports per-split mismatches.
-`--out FILE` writes the JSON report (`schema: k2-audit-v1`).
+`--out FILE` writes the JSON report (`schema: k2-audit-v2`; Cycle 010 added the exact
+isomorphism verdicts, the provenance block and the adversarial slices).
 
 `k2 manifest [--out FILE] [--validate FILE]` prints or writes the manifest and validates
 a manifest file (schema, SHA shape, candidate configs re-measured against
