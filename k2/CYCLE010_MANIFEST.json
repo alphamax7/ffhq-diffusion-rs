@@ -240,7 +240,7 @@
       "gradient_clipping": null,
       "checkpoint_selection": "best validation accuracy, earliest step on ties (implemented in Cycle 010)",
       "early_stopping": null,
-      "test_access_during_training": "off: k2 train --no-test; k2 eval refuses test/test_len without --allow-test",
+      "test_access_during_training": "off: k2 train --no-test; k2 eval refuses every held-out split (all but train and val) without --allow-test",
       "budget_matching": "matched by steps, batch size and data order; NOT matched by training compute",
       "provisional_fields": [
         "learning_rate",
@@ -358,7 +358,7 @@
     "four adversarial holdout slices added (cycles, distractor branch, high-degree endpoints, degree-matched)",
     "shortcut baseline reports fit split, deterministic fit, and a 1000-rep example-bootstrap 95% interval",
     "k2 train selects the checkpoint by validation accuracy (earliest step on ties) instead of the final step",
-    "k2 eval exports per-example predictions and per-slice metrics; refuses test/test_len without --allow-test",
+    "k2 eval exports per-example predictions and per-slice metrics; refuses every held-out split without --allow-test",
     "k2 gen writes the adversarial slices after the six primary splits (the primary RNG stream is unchanged)",
     "k2 manifest --final --fill fills measured hashes and seed from the audit report; k2 manifest --hash prints the SHA-256"
   ],

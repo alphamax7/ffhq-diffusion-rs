@@ -279,7 +279,8 @@ python tools/k2_stats.py --pred-dir runs/pred --split test --out k2/stats_report
 count is recovered from the parameter count), scores one split with the deterministic
 slot-map RNG `seed ^ 0x5eed`, and writes per-example predictions (`k2-pred-v1`) plus
 accuracy, reachable/unreachable accuracy, the confusion matrix and per-`n` / per-path
-accuracies. It refuses the `test` and `test_len` splits unless `--allow-test` is passed.
+accuracies. It refuses every held-out split (anything except `train` and `val`) unless
+`--allow-test` is passed.
 `k2 train` now saves the checkpoint with the best validation accuracy (earliest step on
 ties) instead of the final step.
 

@@ -157,7 +157,7 @@ This is the final cycle. **No Cycle 011 is planned.** The machine-readable twin 
 | shortcut baseline | point accuracy | + fit split, deterministic fit note, 1000-rep example bootstrap 95 % CI |
 | checkpoint selection | final step | best validation accuracy, earliest step on ties |
 | predictions | not saved | `k2 eval` writes per-example predictions (`k2-pred-v1`) |
-| test access | `k2 train --no-test` | + `k2 eval` refuses `test`/`test_len` without `--allow-test` |
+| test access | `k2 train --no-test` | + `k2 eval` refuses every held-out split (all but `train` and `val`) without `--allow-test` |
 | statistics | described | `tools/k2_stats.py` implements the hierarchical bootstrap |
 
 The frozen candidates are unchanged: CLN-0 d16 K8 heads2 cycles14 ff32 hops2 (6,593

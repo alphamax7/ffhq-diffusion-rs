@@ -66,18 +66,19 @@ checkpoints; they are not committed.
 for S in 1 2 3 4 5; do
   for F in cln0 looped deep; do
     cargo run --release --bin k2 -- eval --data k2data --ckpt runs/${F}_s$S/${F}.bin --split test     --out runs/pred/${F}_seed${S}_test.json     --seed $S --allow-test
-    cargo run --release --bin k2 -- eval --data k2data --ckpt runs/${F}_s$S/${F}.bin --split val_len  --out runs/pred/${F}_seed${S}_val_len.json  --seed $S
+    cargo run --release --bin k2 -- eval --data k2data --ckpt runs/${F}_s$S/${F}.bin --split val_len  --out runs/pred/${F}_seed${S}_val_len.json  --seed $S --allow-test
     cargo run --release --bin k2 -- eval --data k2data --ckpt runs/${F}_s$S/${F}.bin --split test_len --out runs/pred/${F}_seed${S}_test_len.json --seed $S --allow-test
-    cargo run --release --bin k2 -- eval --data k2data --ckpt runs/${F}_s$S/${F}.bin --split stress   --out runs/pred/${F}_seed${S}_stress.json   --seed $S
+    cargo run --release --bin k2 -- eval --data k2data --ckpt runs/${F}_s$S/${F}.bin --split stress   --out runs/pred/${F}_seed${S}_stress.json   --seed $S --allow-test
     for A in adv_cycles adv_branch adv_highdeg adv_degmatch; do
-      cargo run --release --bin k2 -- eval --data k2data --ckpt runs/${F}_s$S/${F}.bin --split $A --out runs/pred/${F}_seed${S}_${A}.json --seed $S
+      cargo run --release --bin k2 -- eval --data k2data --ckpt runs/${F}_s$S/${F}.bin --split $A --out runs/pred/${F}_seed${S}_${A}.json --seed $S --allow-test
     done
   done
 done
 ```
 
-`k2 eval` refuses `test` and `test_len` without `--allow-test`. The primary endpoint is
-`test`; `val_len`, `test_len`, `stress` and the four `adv_*` slices are secondary.
+`k2 eval` refuses every held-out split (anything except `train` and `val`) without
+`--allow-test`. The primary endpoint is `test`; `val_len`, `test_len`, `stress` and the
+four `adv_*` slices are secondary.
 
 ## 5. Statistics
 

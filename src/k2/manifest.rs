@@ -477,7 +477,7 @@ pub fn final_manifest() -> Json {
             );
             tr.set(
                 "test_access_during_training",
-                Json::str("off: k2 train --no-test; k2 eval refuses test/test_len without --allow-test"),
+                Json::str("off: k2 train --no-test; k2 eval refuses every held-out split (all but train and val) without --allow-test"),
             );
             tr.set(
                 "prediction_export",
@@ -498,7 +498,7 @@ pub fn final_manifest() -> Json {
             "four adversarial holdout slices added (cycles, distractor branch, high-degree endpoints, degree-matched)",
             "shortcut baseline reports fit split, deterministic fit, and a 1000-rep example-bootstrap 95% interval",
             "k2 train selects the checkpoint by validation accuracy (earliest step on ties) instead of the final step",
-            "k2 eval exports per-example predictions and per-slice metrics; refuses test/test_len without --allow-test",
+            "k2 eval exports per-example predictions and per-slice metrics; refuses every held-out split without --allow-test",
             "k2 gen writes the adversarial slices after the six primary splits (the primary RNG stream is unchanged)",
             "k2 manifest --final --fill fills measured hashes and seed from the audit report; k2 manifest --hash prints the SHA-256",
         ]),

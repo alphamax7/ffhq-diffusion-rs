@@ -1069,10 +1069,12 @@ fn eval_cmd(
     seed: u64,
     allow_test: bool,
 ) -> Result<(), String> {
-    let is_test = split == "test" || split == "test_len";
-    if is_test && !allow_test {
+    // every split except train and val is held out for the frozen evaluation: the
+    // primary test slice, the extrapolation and stress slices, and the adversarial slices
+    let held_out = split != "train" && split != "val";
+    if held_out && !allow_test {
         return Err(format!(
-            "refusing to read the {split} split without --allow-test (the test split is read once, after the freeze)"
+            "refusing to read the held-out {split} split without --allow-test (train and val are the only unguarded splits)"
         ));
     }
     let bytes = std::fs::read(ckpt).map_err(|e| format!("read {ckpt}: {e}"))?;
@@ -1237,7 +1239,7 @@ fn eval_cmd(
         unreach_n,
     );
     println!("  checkpoint {ckpt} ({family}, d {d}, heads {heads}, ff {d_ff}, hops {hops_used}, {} params)", flat.len());
-    println!("  test access: {}", if is_test { "YES (--allow-test)" } else { "no" });
+    println!("  held-out access: {}", if held_out { "YES (--allow-test)" } else { "no" });
     if let Some(path) = out {
         let mut j = ffhq_diffusion_rs::k2::json::Json::obj();
         j.set("schema", ffhq_diffusion_rs::k2::json::Json::str("k2-pred-v1"));
@@ -1249,7 +1251,7 @@ fn eval_cmd(
             ffhq_diffusion_rs::k2::json::Json::str(&ffhq_diffusion_rs::k2::sha256::sha256_hex(&bytes)),
         );
         j.set("seed", ffhq_diffusion_rs::k2::json::Json::uint(seed));
-        j.set("test_access", ffhq_diffusion_rs::k2::json::Json::bool(is_test));
+        j.set("held_out_access", ffhq_diffusion_rs::k2::json::Json::bool(held_out));
         j.set("samples", ffhq_diffusion_rs::k2::json::Json::uint(samples.len() as u64));
         let mut sm = ffhq_diffusion_rs::k2::json::Json::obj();
         sm.set("accuracy", ffhq_diffusion_rs::k2::json::Json::num(acc));
