@@ -3,8 +3,8 @@
 **Programme:** MicroMind reusable Rust neural framework
 **Implementation repository:** `alphamax7/ffhq-diffusion-rs`
 **Instruction repository:** `unknown-xenon-star/ai_research`
-**Status:** Not started
-**Current task:** `F00_REPOSITORY_AUDIT.md`
+**Status:** F00 VERIFIED; F01 not started
+**Current task:** `F01_ARCHITECTURE_BOUNDARIES.md`
 
 ## Mandatory execution rules
 1. Read `framework/QUALITY_GATE.md` before every task attempt.
@@ -18,7 +18,12 @@
 9. One task maximum per scheduled run. No work on the next task in the same invocation.
 
 ## Evidence log
-- No framework tasks completed yet.
+- **F00_REPOSITORY_AUDIT.md — VERIFIED** (implementation commit `9f4a035991a3264df226369e19c35831c7ecef21`, pushed to main and verified with `git ls-remote`; parent `cfd3c5d`).
+  - Deliverable: `FRAMEWORK_AUDIT.md` at the repository root (389 lines), the only file changed by the F00 commit.
+  - Acceptance: no implementation files changed — PASS (the F00 commit touches only `FRAMEWORK_AUDIT.md`); all listed subsystems covered (gpu, kernels, llm, llm_model, unet, jepa, k2, all six binaries, data, bpe, ckpt, tests, docs) — PASS (§2 inventory, §3–§9); every claim referenced or labelled `[V]`/`[H]`/`[I]`/`[X]` — PASS; proposed module tree assumes only capabilities the backend has (single CUDA context, f32 buffers, PTX-by-string, `cuLaunchKernel`) — PASS (§11); commit SHA and paths reported — PASS.
+  - Verification pass: re-read the F00 task file against `FRAMEWORK_AUDIT.md`; diff of the F00 commit shows one added file only; `research/` mirror, `k2/` artifacts, `tests/data/`, `ptx/` untouched.
+  - Tests: NOT RUN for this task — the scheduled sandbox has no Rust toolchain (`cargo`/`rustc` absent, `static.rust-lang.org` not allowlisted) and F00 is audit-only (no build or test required). GPU checks: SKIPPED (requires the user's RTX 3050; user command: `cargo test --release -- --nocapture`).
+  - Stale docs noted in the report only (not edited): `AUDIT.md` §1 line counts for `kernels.rs` / `unet.rs`; `tools/__pycache__/*.pyc` is tracked in git.
 
 ## Ordered task pointer
 1. F00_REPOSITORY_AUDIT.md
