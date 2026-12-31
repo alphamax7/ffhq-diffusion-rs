@@ -27,6 +27,9 @@ pub enum Error {
     Format(String),
     /// An autograd operation was requested on a graph/node that cannot provide it.
     Autograd(String),
+    /// A module's declared state is invalid: a duplicate, empty or dotted name, a
+    /// conflicting registration, or a state tensor that is currently borrowed.
+    State(String),
     /// The operation is not implemented for this dtype/device combination.
     Unsupported(String),
     /// Anything else, including errors converted from the legacy `String` results.
@@ -52,6 +55,7 @@ impl Error {
             Error::Io(_) => "io",
             Error::Format(_) => "format",
             Error::Autograd(_) => "autograd",
+            Error::State(_) => "state",
             Error::Unsupported(_) => "unsupported",
             Error::Other(_) => "other",
         }
@@ -66,6 +70,7 @@ impl Error {
             | Error::Io(m)
             | Error::Format(m)
             | Error::Autograd(m)
+            | Error::State(m)
             | Error::Unsupported(m)
             | Error::Other(m) => m,
             Error::Backend { msg, .. } => msg,
@@ -83,6 +88,7 @@ impl fmt::Display for Error {
             Error::Io(m) => write!(f, "io error: {m}"),
             Error::Format(m) => write!(f, "format error: {m}"),
             Error::Autograd(m) => write!(f, "autograd error: {m}"),
+            Error::State(m) => write!(f, "state error: {m}"),
             Error::Unsupported(m) => write!(f, "unsupported: {m}"),
             Error::Other(m) => write!(f, "{m}"),
         }

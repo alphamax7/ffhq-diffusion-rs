@@ -25,6 +25,7 @@ pub mod k2;
 pub mod kernels;
 pub mod llm;
 pub mod llm_model;
+pub mod nn;
 pub mod prof;
 pub mod progress;
 pub mod tensor;

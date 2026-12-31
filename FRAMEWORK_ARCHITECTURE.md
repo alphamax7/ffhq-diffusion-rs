@@ -173,6 +173,22 @@ CUDA parity wait for F05 (functional ops) and F11 (backend split). `autograd` im
 `core` and `tensor` only; the rule is enforced by `tests/autograd.rs` (the F02
 `tests/architecture.rs` file is left unchanged). Details: `docs/AUTOGRAD_CONTRACT.md`.
 
+**F04 note.** The `nn` layer is built as `nn/{module,param,traverse}`: `param.rs` holds
+`Parameter` and `Buffer`, `module.rs` the `Module` trait, the `Registrar` callback,
+`Mode`/`ModeCell` and the separate `Forward` trait with `ForwardCtx`, and `traverse.rs`
+the named traversal (`named_state`, `named_parameters`, `named_buffers`, `named_modules`,
+`tied_parameters`, `validate`, `validate_unique_parameters`, `set_mode`, `load_state`).
+Rust has no field reflection, so a module declares its own state and children explicitly
+in `Module::register(&'a self, &mut Registrar<'a>)` — there is no registry, no `static`
+and no `Any`. `Module` stays object safe (`&dyn Module` is what traversal walks), which
+is why `forward` is a separate trait: associated `Input`/`Output` types would make
+`dyn Module` impossible. State is host-only like F03's autograd, a `Parameter`/`Buffer`
+is an `Rc` handle over a `RefCell<Tensor<'static>>` (mutation through `&self`, tied
+weights by handle clone), and `Mode` is a `Cell<Mode>` per module so `set_mode` can walk
+the tree with shared references. `nn` imports `core`, `tensor` and `autograd` only; the
+rule is enforced by `tests/nn_module.rs::nn_layer_source_rules`. `core::Error` gains the
+additive variant `Error::State(String)`. Details: `docs/MODULE_CONTRACT.md`.
+
 Forbidden edges, enforced by review in every task from F02 on:
 
 - `core` importing anything else; `backend` importing `tensor`/`functional`/`nn`/`models`;
