@@ -686,7 +686,7 @@ impl Cln0 {
         for j in 0..d {
             pooled[j] /= k as f32;
         }
-        let logit: f32 = pooled.iter().zip(&self.dec_w).sum::<f32>() + self.dec_b[0];
+        let logit: f32 = pooled.iter().zip(&self.dec_w).map(|(a, b)| a * b).sum::<f32>() + self.dec_b[0];
         let cache = Cln0Cache {
             x: x.to_vec(),
             h_pre,
