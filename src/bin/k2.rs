@@ -9,6 +9,7 @@
 
 use ffhq_diffusion_rs::k2::data;
 use ffhq_diffusion_rs::k2::graph::{self, Sample, SplitSpec};
+use ffhq_diffusion_rs::k2::model::{bce_grad, bce_with_logits, Cln0, Cln0Config};
 use ffhq_diffusion_rs::print_version;
 use ffhq_diffusion_rs::unet::Rng;
 
@@ -23,7 +24,9 @@ fn arg(argv: &[String], i: &mut usize, name: &str) -> Result<String, String> {
 
 fn usage() -> String {
     "k2 gen   --out DIR [--seed N] [--train N] [--val N] [--test N] [--len N] [--stress N]\n\
-     k2 stats --data FILE"
+     k2 stats --data FILE\n\
+     k2 train --data DIR --out DIR [--model cln0] [--steps N] [--batch N] [--lr F] [--seed N]\n\
+     \x20        [--d N] [--k N] [--heads N] [--cycles N] [--ff N] [--eval-every N]"
         .to_string()
 }
 
@@ -46,6 +49,16 @@ fn run() -> Result<(), String> {
     let mut n_test = 2_000usize;
     let mut n_len = 2_000usize;
     let mut n_stress = 2_000usize;
+    let mut model_name = String::from("cln0");
+    let mut steps = 2000usize;
+    let mut batch = 32usize;
+    let mut lr = 1e-3f32;
+    let mut d = 64usize;
+    let mut k_lat = 8usize;
+    let mut heads = 4usize;
+    let mut cycles = 8usize;
+    let mut d_ff = 256usize;
+    let mut eval_every = 200usize;
     let mut i = 1usize;
     while i < argv.len() {
         match argv[i].as_str() {
@@ -81,6 +94,46 @@ fn run() -> Result<(), String> {
                 i += 1;
                 n_stress = arg(&argv, &mut i, "--stress")?.parse().map_err(|_| "bad --stress".to_string())?;
             }
+            "--model" => {
+                i += 1;
+                model_name = arg(&argv, &mut i, "--model")?;
+            }
+            "--steps" => {
+                i += 1;
+                steps = arg(&argv, &mut i, "--steps")?.parse().map_err(|_| "bad --steps".to_string())?;
+            }
+            "--batch" => {
+                i += 1;
+                batch = arg(&argv, &mut i, "--batch")?.parse().map_err(|_| "bad --batch".to_string())?;
+            }
+            "--lr" => {
+                i += 1;
+                lr = arg(&argv, &mut i, "--lr")?.parse().map_err(|_| "bad --lr".to_string())?;
+            }
+            "--d" => {
+                i += 1;
+                d = arg(&argv, &mut i, "--d")?.parse().map_err(|_| "bad --d".to_string())?;
+            }
+            "--k" => {
+                i += 1;
+                k_lat = arg(&argv, &mut i, "--k")?.parse().map_err(|_| "bad --k".to_string())?;
+            }
+            "--heads" => {
+                i += 1;
+                heads = arg(&argv, &mut i, "--heads")?.parse().map_err(|_| "bad --heads".to_string())?;
+            }
+            "--cycles" => {
+                i += 1;
+                cycles = arg(&argv, &mut i, "--cycles")?.parse().map_err(|_| "bad --cycles".to_string())?;
+            }
+            "--ff" => {
+                i += 1;
+                d_ff = arg(&argv, &mut i, "--ff")?.parse().map_err(|_| "bad --ff".to_string())?;
+            }
+            "--eval-every" => {
+                i += 1;
+                eval_every = arg(&argv, &mut i, "--eval-every")?.parse().map_err(|_| "bad --eval-every".to_string())?;
+            }
             "--help" | "-h" => {
                 println!("{}", usage());
                 return Ok(());
@@ -97,6 +150,24 @@ fn run() -> Result<(), String> {
                 return Err(format!("stats needs --data\n{}", usage()));
             }
             stats(&data_file)
+        }
+        "train" => {
+            if data_file.is_empty() {
+                return Err(format!("train needs --data (a directory of split files)\n{}", usage()));
+            }
+            if model_name != "cln0" {
+                return Err(format!("--model must be cln0 for now, got {model_name}"));
+            }
+            let cfg = Cln0Config {
+                slots: 32,
+                features: 35,
+                d,
+                k: k_lat,
+                heads,
+                cycles,
+                d_ff,
+            };
+            train_cln0(&data_file, &out, cfg, steps, batch, lr, seed, eval_every)
         }
         other => Err(format!("unknown command: {other}\n{}", usage())),
     }
@@ -175,5 +246,127 @@ fn stats(path: &str) -> Result<(), String> {
         }
     }
     println!("  degree-mismatched positive/negative pairs: {mismatches}");
+    Ok(())
+}
+
+/// One encoded sample: features, mask, label.
+type Ex = (Vec<f32>, Vec<u8>, f32);
+
+fn load_split(path: &str) -> Result<Vec<Ex>, String> {
+    let s = data::load(path)?;
+    Ok(s.iter()
+        .map(|x| {
+            let (feat, mask) = data::encode(x);
+            (feat, mask, x.label as u8 as f32)
+        })
+        .collect())
+}
+
+fn accuracy(m: &Cln0, set: &[Ex]) -> f32 {
+    let mut ok = 0usize;
+    for (x, mask, y) in set {
+        let (logit, _) = m.forward(x, mask, *y);
+        let pred = if logit > 0.0 { 1.0 } else { 0.0 };
+        if (pred - *y).abs() < 0.5 {
+            ok += 1;
+        }
+    }
+    ok as f32 / set.len().max(1) as f32
+}
+
+#[allow(clippy::too_many_arguments)]
+fn train_cln0(
+    data_dir: &str,
+    out: &str,
+    cfg: Cln0Config,
+    steps: usize,
+    batch: usize,
+    lr: f32,
+    seed: u64,
+    eval_every: usize,
+) -> Result<(), String> {
+    let train = load_split(&format!("{data_dir}/train.bin"))?;
+    let val = load_split(&format!("{data_dir}/val.bin"))?;
+    let test = load_split(&format!("{data_dir}/test.bin"))?;
+    println!(
+        "cln0: d {} k {} heads {} cycles {} ff {} — {} params; train {} val {} test {}",
+        cfg.d,
+        cfg.k,
+        cfg.heads,
+        cfg.cycles,
+        cfg.d_ff,
+        Cln0::init(cfg, seed).n_params(),
+        train.len(),
+        val.len(),
+        test.len()
+    );
+    let mut m = Cln0::init(cfg, seed);
+    let mut flat = m.to_flat();
+    let mut mm = vec![0f32; flat.len()];
+    let mut vv = vec![0f32; flat.len()];
+    let mut rng = Rng::new(seed ^ 0x9e3779b97f4a7c15);
+    let mut order: Vec<usize> = (0..train.len()).collect();
+    let mut cursor = order.len();
+    let mut acc = vec![0f32; flat.len()];
+    let t0 = std::time::Instant::now();
+
+    for step in 1..=steps {
+        for a in acc.iter_mut() {
+            *a = 0f32;
+        }
+        let mut loss = 0f32;
+        for _ in 0..batch {
+            if cursor >= order.len() {
+                // shuffle
+                for i in (1..order.len()).rev() {
+                    let j = rng.below(i + 1);
+                    order.swap(i, j);
+                }
+                cursor = 0;
+            }
+            let idx = order[cursor];
+            cursor += 1;
+            let (x, mask, y) = &train[idx];
+            let (logit, cache) = m.forward(x, mask, *y);
+            loss += bce_with_logits(logit, *y);
+            let g = m.backward(&cache, bce_grad(logit, *y)).to_flat();
+            for i in 0..acc.len() {
+                acc[i] += g[i];
+            }
+        }
+        let n = batch as f32;
+        for a in acc.iter_mut() {
+            *a /= n;
+        }
+        ffhq_diffusion_rs::llm_model::adamw_step(
+            &mut flat, &acc, &mut mm, &mut vv, step, lr, 0.9, 0.999, 1e-8, 0.01,
+        );
+        m = Cln0::from_flat(cfg, &flat);
+        if step % eval_every == 0 || step == steps {
+            let tr = accuracy(&m, &train[..train.len().min(2000)]);
+            let va = accuracy(&m, &val);
+            println!(
+                "step {step:5}  loss {:.4}  train acc {:.3}  val acc {:.3}  {:.1} s",
+                loss / n,
+                tr,
+                va,
+                t0.elapsed().as_secs_f64()
+            );
+        }
+    }
+    let te = accuracy(&m, &test);
+    println!("test acc {te:.3} ({} samples)", test.len());
+    std::fs::create_dir_all(out).map_err(|e| format!("mkdir {out}: {e}"))?;
+    let path = format!("{out}/cln0.bin");
+    let mut buf = Vec::with_capacity(24 + flat.len() * 4);
+    buf.extend_from_slice(b"K2W1");
+    for v in [cfg.slots, cfg.features, cfg.d, cfg.k, cfg.heads, cfg.cycles, cfg.d_ff] {
+        buf.extend_from_slice(&(v as u32).to_le_bytes());
+    }
+    for v in &flat {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    std::fs::write(&path, &buf).map_err(|e| format!("write {path}: {e}"))?;
+    println!("wrote {path}");
     Ok(())
 }

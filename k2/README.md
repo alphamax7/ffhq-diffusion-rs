@@ -20,7 +20,7 @@ Transformer** (conventional). All three receive the same input encoding.
 | --- | --- | --- |
 | 1 | generator + BFS oracle + unit tests | **done** (`src/k2/graph.rs`, `tests/k2.rs`) |
 | 2 | common data interface and graph encoding | **done** (`src/k2/data.rs`) |
-| 3 | CLN-0 | next |
+| 3 | CLN-0 | **host reference done** (`src/k2/model.rs`, finite-diff test, `k2 train`); device path next |
 | 4 | looped Transformer | |
 | 5 | deep Transformer | |
 | 6 | parameter/FLOP accounting and a small pilot | |
@@ -58,12 +58,29 @@ of `adj[i]` is the edge `i -> j`), a source, a target, and a binary label.
 The graph-size shift and the path-length shift are separate slices on purpose: the
 primary score is the size slice only.
 
+## Step 3: CLN-0
+
+`src/k2/model.rs` — the host reference (the parity oracle for the GPU port):
+
+- `H = silu(X W_e + b_e)` — the input encoder over the 32 node tokens
+- `S_0 = E_S + CrossAttn(LN(E_S), H, H)` — K learned latent slots
+- per cycle (shared weights, full BPTT): `A = CrossAttn(LN(S), H, H)`, `U = S + A`,
+  `V = U + SelfAttn(LN(U))`, `S' = V + MLP(LN(V))`
+- decoder: mean over the K slots → a linear → one logit; binary cross-entropy
+- the cross-attention keys are the *active* node slots (the mask), so padded slots
+  contribute nothing
+
+`tests/k2_model.rs` checks the analytic gradient against finite differences on a tiny
+config, and that the model can overfit a 16-sample batch.
+
 ## Running it
 
 ```
 cargo run --release --bin k2 -- gen   --out k2data --seed 1
 cargo run --release --bin k2 -- stats --data k2data/test.bin
+cargo run --release --bin k2 -- train --data k2data --out runs/k2_cln0 --model cln0 --steps 2000
 cargo test --release --test k2 -- --nocapture
+cargo test --release --test k2_model -- --nocapture
 ```
 
 `gen` writes `k2data/{train,val,test,val_len,test_len,stress}.bin` (10 000 / 2 000 / 2 000
