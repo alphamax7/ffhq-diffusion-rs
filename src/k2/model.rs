@@ -171,6 +171,7 @@ fn ln_bwd(
 /// One attention block's cache.
 struct AttnCache {
     xq: Vec<f32>,    // pre-norm queries [nq, d]
+    kv: Vec<f32>,    // the key/value input before the projections [nk, d]
     ln_mean: Vec<f32>,
     ln_rstd: Vec<f32>,
     qn: Vec<f32>,    // normalized queries [nq, d]
@@ -414,28 +415,21 @@ impl Cln0 {
 
 /// One recurrent cycle's cache.
 struct CycleCache {
-    s_in: Vec<f32>, // S_t
     ca: AttnCache,
-    u: Vec<f32>,
     sa: AttnCache,
     v: Vec<f32>,
     mlp_ln: (Vec<f32>, Vec<f32>, Vec<f32>), // (x, mean, rstd)
-    h1: Vec<f32>,   // pre-silu hidden [K, d_ff]
-    h2: Vec<f32>,   // post-silu [K, d_ff]
-    mlp_out: Vec<f32>,
+    h1: Vec<f32>, // pre-silu hidden [K, d_ff]
+    h2: Vec<f32>, // post-silu [K, d_ff]
 }
 
 /// The forward cache.
 pub struct Cln0Cache {
     x: Vec<f32>,
     h_pre: Vec<f32>,
-    h: Vec<f32>,
-    mask: Vec<u8>,
     s0_ca: AttnCache,
     cycles: Vec<CycleCache>,
     pooled: Vec<f32>,
-    logit: f32,
-    target: f32,
 }
 
 const EPS: f32 = 1e-5;
@@ -509,6 +503,7 @@ impl Cln0 {
         let _ = wo; // out = attn @ wo is applied by the caller via mm
         AttnCache {
             xq: xq.to_vec(),
+            kv: kv.to_vec(),
             ln_mean: mean,
             ln_rstd: rstd,
             qn,
@@ -598,8 +593,10 @@ impl Cln0 {
         }
         // projections
         let dqn = mm_bwd(&c.qn, nq, d, wq, d, &dq, dwq);
-        let dkv_k = mm_bwd(&c.k, nk, d, wk, d, &dk, dwk);
-        let dkv_v = mm_bwd(&c.v, nk, d, wv, d, &dv, dwv);
+        // wk and wv act on the key/value input, so their weight gradients use `kv`,
+        // not the projected k / v
+        let dkv_k = mm_bwd(&c.kv, nk, d, wk, d, &dk, dwk);
+        let dkv_v = mm_bwd(&c.kv, nk, d, wv, d, &dv, dwv);
         let mut dkv = dkv_k;
         for i in 0..dkv.len() {
             dkv[i] += dkv_v[i];
@@ -663,15 +660,12 @@ impl Cln0 {
             }
             let s_new: Vec<f32> = v.iter().zip(mlp_out.iter()).map(|(x, y)| x + y).collect();
             cycles.push(CycleCache {
-                s_in: s.clone(),
                 ca,
-                u,
                 sa,
                 v,
                 mlp_ln: (ln_v, mean, rstd),
                 h1,
                 h2,
-                mlp_out,
             });
             s = s_new;
         }
@@ -687,16 +681,13 @@ impl Cln0 {
             pooled[j] /= k as f32;
         }
         let logit: f32 = pooled.iter().zip(&self.dec_w).map(|(a, b)| a * b).sum::<f32>() + self.dec_b[0];
+        let _ = target;
         let cache = Cln0Cache {
             x: x.to_vec(),
             h_pre,
-            h,
-            mask: mask.to_vec(),
             s0_ca,
             cycles,
             pooled,
-            logit,
-            target,
         };
         (logit, cache)
     }
@@ -784,13 +775,15 @@ impl Cln0 {
 
             // V = U + SelfAttn(LN(U)) → dU = dV, plus through self-attention
             let mut du = dv.clone();
-            let (du_sa, _dkv_sa) = self.attn_bwd(
+            let (du_sa, dkv_sa) = self.attn_bwd(
                 &cy.sa, &dv, &self.sa_ln_w, &self.sa_ln_b, &self.sa_wq, &self.sa_wk, &self.sa_wv,
                 &self.sa_wo, &mut g.sa_ln_w, &mut g.sa_ln_b, &mut g.sa_wq, &mut g.sa_wk,
                 &mut g.sa_wv, &mut g.sa_wo,
             );
+            // self-attention: the queries and the keys/values are the same tensor U, so
+            // its gradient takes both the query and the key/value path
             for i in 0..du.len() {
-                du[i] += du_sa[i];
+                du[i] += du_sa[i] + dkv_sa[i];
             }
 
             // U = S_t + CrossAttn(LN(S_t), H, H) → dS_t = dU + through cross-attention,
