@@ -121,8 +121,8 @@ src/
     dataset.rs  sampler.rs  batch.rs  dataloader.rs  provenance.rs    uses k2::sha256, and
     token.rs  structured.rs  k2_adapters.rs  ffhq_adapter.rs         the K2 adapter k2::data)
 
-  train/                     L8 — depends on nn, optim, data, checkpoint
-    trainer.rs  metrics.rs  callbacks.rs  seed.rs
+  train/                     L9 — depends on core, tensor, autograd, nn, optim, data, progress
+    config.rs  task.rs  engine.rs  metrics.rs  callback.rs  profiler.rs  error.rs
 
   checkpoint/                L8 — depends on core, tensor, nn
     format.rs (versioned envelope)  adapters/{ffhqchk2,llmckpt3,k2w1}.rs
@@ -253,6 +253,27 @@ single SHA-256, a pure host utility, used for the streaming digest) and, in
 implementation, as §3.2 intends. No prefetch is implemented (single-threaded, no
 measurement to justify it); no CUDA symbol, no `unsafe`, no global state. Details:
 `docs/DATA_CONTRACT.md`.
+
+**F09 note.** The layer is `train/{mod,config,task,engine,metrics,callback,profiler,error}`
+under the **existing** `src/lib.rs` module list (one added `pub mod train;` line and one
+doc bullet — no other file outside `src/train/` changed). The split the task asks for is
+`Task` (batch preparation, model forward, loss, loss weight, metrics) versus `Trainer`
+(the loop, the order forward → loss → backward → clip → step → zero-grad, gradient
+accumulation, clipping, mode transitions, counters, validation, weighted aggregation,
+logging, callbacks, early stopping, profiling and the failure policy). The gradient
+buffer is a field of the trainer: no global, no thread-local, no `static` item (checked by
+a source-text test). Validation is `Mode::Eval` on a fresh graph per batch with **no
+backward** and an explicit `Graph::has_backwarded()` guard — F03 has no `no_grad` flag by
+design, so that is what "without gradient recording" means here and it is measured (a run
+with validation and a run without end with identical weights and step counts). Metrics are
+sample/token-weighted (`MetricAccumulator`, `f64` sums), the epoch loss included.
+`TrainerState { epoch, global_step, best, epochs_without_improvement }` is the resume
+unit: a resumed run reproduces the uninterrupted one bit-for-bit. Failures are classified
+(`TrainError::Failure` with kind/epoch/step/phase) for a non-finite loss or gradient, an
+out-of-memory allocation and a task contract violation; the failing step is never applied.
+The profiler is opt-in and never synchronizes a device. The legacy trainers
+(`src/bin/train.rs`, `llmtrain.rs`, `k2.rs`) and the legacy `prof` table are untouched —
+moving them is F12. Details: `docs/TRAIN_CONTRACT.md`.
 
 Forbidden edges, enforced by review in every task from F02 on:
 
@@ -605,7 +626,7 @@ fixes *what* each step is allowed to touch so the pointer order is implementable
 | F06 | `nn::layers` (Linear, Conv2d, GroupNorm, RMSNorm, Attention, SwiGLU, Embedding) | layers used only by tests and one small model until F12 |
 | F07 | `optim::{AdamW, clip, sched, ema}` reproducing `llm_model::adamw_step` and `adamw_ema_multi_raw` numerics | binaries still use their inline loops; a test asserts new == old on a fixed seed |
 | F08 | `data::{Dataset, Sampler, Batch, DataLoader}` over `data::Dataset` and `k2::data` | `K2D1`/`FFHQ64B\0` bytes unchanged |
-| F09 | `train::{Trainer, metrics, callbacks, seed}` moving the loop bodies out of `src/bin/*.rs` | binaries shrink to arg parsing + `Trainer`; CLI unchanged |
+| F09 | `train::{Trainer, Task, TrainerConfig, metrics, callbacks, profiler}` — the reusable loop, *not* the binary migration (that is F12) | binaries keep their own loops; the engine is used by its tests only, so no CLI changes |
 | F10 | `checkpoint::Format` v1 + adapters; `ckpt::load` unwraps become `Error` | `ckpt::{save,load}` signatures kept |
 | F11 | `backend/cuda` split, registry, `KernelPlan` value; `AtomicU8`/`OnceLock`/`set_*_mode` removed from `unet.rs` | `gpu::*` become re-exports; `unet`'s public API unchanged |
 | F12 | UNet, LLM, JEPA, k2 models re-implemented on `nn`/`functional`/`autograd` | parity tests are the gate; old functions become shims |

@@ -10,6 +10,7 @@
 //! - [`llm_model`]: tiny decoder-only LLM (RMSNorm/RoPE/causal attention/SwiGLU)
 //! - [`jepa`]: experimental JEPA side loss for the LLM (predictor MLP + cosine loss)
 //! - [`optim`]: optimizers, gradient clipping, LR schedules and EMA (F07)
+//! - [`train`]: the reusable training engine — trainer, metrics, callbacks, profiling (F09)
 //! - [`prof`]: optional per-op profiling (`FFHQ_PROFILE=1`)
 //! - [`progress`]: zero-dependency tqdm-style progress bar
 
@@ -32,6 +33,7 @@ pub mod optim;
 pub mod prof;
 pub mod progress;
 pub mod tensor;
+pub mod train;
 pub mod unet;
 
 /// Crate version from Cargo.toml.
