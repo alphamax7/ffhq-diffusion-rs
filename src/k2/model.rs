@@ -354,6 +354,8 @@ fn enc_forward(
 fn enc_backward(
     d: usize,
     l: usize,
+    ws: &[f32],
+    wn: &[f32],
     c: &EncCache,
     g: &GraphInput,
     dh: &[f32],
@@ -959,7 +961,8 @@ impl Cln0 {
         }
         // the shared permutation-equivariant encoder
         enc_backward(
-            d, l, &c.enc, &c.g, &dh, &mut g.wf, &mut g.bf, &mut g.ws, &mut g.wn, &mut g.bh,
+            d, l, &self.ws, &self.wn, &c.enc, &c.g, &dh, &mut g.wf, &mut g.bf, &mut g.ws,
+            &mut g.wn, &mut g.bh,
         );
         g
     }
@@ -1298,7 +1301,8 @@ impl Looped {
             }
         }
         enc_backward(
-            d, l, &c.enc, &c.g, &dh, &mut g.wf, &mut g.bf, &mut g.ws, &mut g.wn, &mut g.bh,
+            d, l, &self.ws, &self.wn, &c.enc, &c.g, &dh, &mut g.wf, &mut g.bf, &mut g.ws,
+            &mut g.wn, &mut g.bh,
         );
         g
     }
