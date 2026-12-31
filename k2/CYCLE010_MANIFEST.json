@@ -125,7 +125,7 @@
       "deep": 640
     },
     "feasible_triples": 1094,
-    "selected_worst_relative_deviation": 0.0,
+    "selected_worst_relative_deviation": 0,
     "report_command": "cargo run --release --bin k2 -- match --tol 0.02 --out k2match.json"
   },
   "splits": [

@@ -247,24 +247,30 @@ fn checked_in_final_manifest_and_its_sha256() {
         .expect("k2/CYCLE010_MANIFEST.json must be checked in");
     let parsed = manifest::parse_and_validate(&text).expect("the final manifest must validate");
     let built = manifest::final_manifest();
-    assert_eq!(parsed.get("candidates"), built.get("candidates"));
-    assert_eq!(parsed.get("splits"), built.get("splits"));
-    assert_eq!(parsed.get("cycle"), built.get("cycle"));
-    assert_eq!(parsed.get("schema_version"), built.get("schema_version"));
-    assert_eq!(
-        parsed.get("research_instruction_sha"),
-        built.get("research_instruction_sha")
+    // the checked-in manifest is exactly what final_manifest() builds (values and key order)
+    assert!(
+        parsed == built,
+        "the checked-in manifest must equal final_manifest() (file {} bytes, {} lines); \
+         re-generate it with `k2 manifest --final --out k2/CYCLE010_MANIFEST.json`",
+        text.len(),
+        text.lines().count()
     );
+    // the recorded hash is the SHA-256 of the builder's canonical text, so a checkout's
+    // line endings (LF or CRLF) cannot change it
+    let canonical = built.to_string_pretty();
     let recorded = std::fs::read_to_string("k2/CYCLE010_MANIFEST.sha256")
         .expect("k2/CYCLE010_MANIFEST.sha256 must be checked in");
     let want = recorded.trim().split_whitespace().next().unwrap_or("");
     assert_eq!(want.len(), 64, "sha256 file must hold a 64-hex digest");
-    // the recorded hash is of the committed (LF) file: normalise the line endings so a
-    // Windows checkout (CRLF) hashes to the same digest
-    let normalized = text.replace("\r\n", "\n");
     assert_eq!(
-        sha256_hex(normalized.as_bytes()),
+        sha256_hex(canonical.as_bytes()),
         want,
-        "the recorded SHA-256 must be the hash of the checked-in manifest"
+        "the recorded SHA-256 must be the hash of the canonical manifest text"
+    );
+    // and the checked-in file, with its line endings normalised, is that same text
+    assert_eq!(
+        text.replace("\r\n", "\n"),
+        canonical,
+        "the checked-in manifest must be the canonical text"
     );
 }
