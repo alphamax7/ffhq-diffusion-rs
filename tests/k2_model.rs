@@ -157,6 +157,78 @@ fn cln0_can_overfit_a_tiny_batch() {
     );
 }
 
+#[test]
+fn looped_can_overfit_a_tiny_batch() {
+    // the same deterministic 16-example batch, seeds and 80-step criterion as the CLN-0
+    // overfit test (Cycle 005)
+    let mut rng = Rng::new(5);
+    let (samples, _) = gen_split(&mut rng, &TRAIN, 16);
+    let cfg = LoopedConfig {
+        slots: 32,
+        d: 32,
+        heads: 4,
+        cycles: 4,
+        d_ff: 64,
+        enc_hops: 4,
+    };
+    let mut m = Looped::init(cfg, 7);
+    let mut flat = m.to_flat();
+    let mut mm = vec![0f32; flat.len()];
+    let mut vv = vec![0f32; flat.len()];
+    let mut enc_rng = Rng::new(11);
+    let encoded: Vec<(data::GraphInput, f32)> = samples
+        .iter()
+        .map(|s| {
+            let map = data::random_slot_map(&mut enc_rng, s.n);
+            (data::encode_graph(s, &map).unwrap(), s.label as u8 as f32)
+        })
+        .collect();
+
+    let mut first = 0f32;
+    let mut best = f32::INFINITY;
+    let mut last = 0f32;
+    for step in 1..=80 {
+        let mut acc = vec![0f32; flat.len()];
+        let mut loss = 0f32;
+        for (g, y) in &encoded {
+            let (logit, cache) = m.forward(g);
+            loss += bce_with_logits(logit, *y);
+            let gr = m.backward(&cache, bce_grad(logit, *y)).to_flat();
+            for i in 0..acc.len() {
+                acc[i] += gr[i];
+            }
+        }
+        let n = encoded.len() as f32;
+        loss /= n;
+        for a in acc.iter_mut() {
+            *a /= n;
+        }
+        let norm = acc.iter().map(|g| g * g).sum::<f32>().sqrt();
+        if norm > 1.0 {
+            let k = 1.0 / norm;
+            for a in acc.iter_mut() {
+                *a *= k;
+            }
+        }
+        if step == 1 {
+            first = loss;
+        }
+        if loss < best {
+            best = loss;
+        }
+        last = loss;
+        ffhq_diffusion_rs::llm_model::adamw_step(
+            &mut flat, &acc, &mut mm, &mut vv, step, 1e-3, 0.9, 0.999, 1e-8, 0.0,
+        );
+        m = Looped::from_flat(cfg, &flat);
+    }
+    println!("looped overfit: loss {first:.4} -> best {best:.4} (last {last:.4}) over 80 steps");
+    assert!(
+        best < first * 0.85,
+        "loss did not fall: first {first}, best {best}"
+    );
+}
+
 /// The looped Transformer's manual backward, checked the same way.
 #[test]
 fn looped_gradients_match_finite_differences() {

@@ -131,7 +131,11 @@ structure: measured on the same deterministic batch, 80-step best loss is 0.693 
 `tests/k2_model.rs` checks all three numerically: encoder equivariance (`encode()` on a
 permuted input must equal the permuted `H`), CLN-0 logit invariance and looped logit
 invariance (same parameters, same graph, permuted slots), plus the finite-difference
-gradient checks that cover the encoder parameters.
+gradient checks that cover the encoder parameters. Both recurrent models also have a
+tiny-batch fit test on the same deterministic 16-example batch (80 AdamW steps, best BCE
+< 85 % of the initial BCE): `cln0_can_overfit_a_tiny_batch` and
+`looped_can_overfit_a_tiny_batch` (Cycle 005; measured best BCE ~0.31 for CLN-0 and
+~0.11 for the looped model on seed 7).
 
 ## Step 4: looped Transformer
 
