@@ -40,9 +40,26 @@ of `adj[i]` is the edge `i -> j`), a source, a target, and a binary label.
   in- and out-degree (the positive/negative classes then match on degree statistics).
 - **Node permutation** (`graph::permute`): node ids are shuffled per sample (rows,
   columns, source, target together), so index position carries no information.
-- **Encoding** (`data::encode`): one token per node in 32 slots, 35 features per token —
-  the 32-bit outgoing adjacency row, source flag, target flag, active flag — plus an
-  active-slot mask. Inactive slots are zero.
+- **Encoding** (`data::encode(sample, node_to_slot)`): one token per node in 32 slots,
+  **67 features** per token:
+
+  | indices | meaning |
+  | --- | --- |
+  | `0..31` | outgoing adjacency bits, indexed by destination slot |
+  | `32..63` | one-hot identity of the node owning this row (the token's own slot) |
+  | `64` | source flag |
+  | `65` | target flag |
+  | `66` | active flag |
+
+  plus an active-slot mask. Inactive slots are an all-zero row with mask 0.
+
+- **Slot mapping** (`data::random_slot_map(rng, n)`): a node -> slot bijection drawn from
+  the caller's RNG, so active nodes land anywhere in the 32 slots (not only the first
+  `n`). The same mapping is used for the adjacency row ownership, the adjacency
+  destination columns, the identity one-hot, the source and target flags and the mask.
+  `data::validate_slot_map` rejects a wrong length, a duplicate slot or a slot outside
+  `0..31`. The identity one-hot is what fixes row ownership: adjacency column `j` names
+  slot `j`, and the token says which slot owns its row.
 
 ### Frozen splits (`graph::TRAIN` / `VAL` / `TEST` / `VAL_LEN` / `TEST_LEN` / `STRESS`)
 

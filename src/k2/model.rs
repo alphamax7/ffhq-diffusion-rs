@@ -37,7 +37,7 @@ impl Cln0Config {
     pub fn small() -> Cln0Config {
         Cln0Config {
             slots: 32,
-            features: 35,
+            features: 67,
             d: 64,
             k: 8,
             heads: 4,
@@ -846,7 +846,7 @@ impl LoopedConfig {
     pub fn small() -> LoopedConfig {
         LoopedConfig {
             slots: 32,
-            features: 35,
+            features: 67,
             d: 64,
             heads: 4,
             cycles: 8,

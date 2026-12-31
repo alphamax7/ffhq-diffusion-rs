@@ -161,7 +161,7 @@ fn run() -> Result<(), String> {
                 "cln0" => {
                     let cfg = Cln0Config {
                         slots: 32,
-                        features: 35,
+                        features: 67,
                         d,
                         k: k_lat,
                         heads,
@@ -173,7 +173,7 @@ fn run() -> Result<(), String> {
                 "looped" => {
                     let cfg = LoopedConfig {
                         slots: 32,
-                        features: 35,
+                        features: 67,
                         d,
                         heads,
                         cycles,
@@ -267,14 +267,18 @@ fn stats(path: &str) -> Result<(), String> {
 /// One encoded sample: features, mask, label.
 type Ex = (Vec<f32>, Vec<u8>, f32);
 
-fn load_split(path: &str) -> Result<Vec<Ex>, String> {
+/// Load a split and encode every sample with a reproducible random node -> slot map
+/// drawn from `rng` (the 67-feature contract; the map is part of the encoding, not the
+/// graph, so the on-disk `K2D1` file is unchanged).
+fn load_split(path: &str, rng: &mut Rng) -> Result<Vec<Ex>, String> {
     let s = data::load(path)?;
-    Ok(s.iter()
-        .map(|x| {
-            let (feat, mask) = data::encode(x);
-            (feat, mask, x.label as u8 as f32)
-        })
-        .collect())
+    let mut out = Vec::with_capacity(s.len());
+    for x in &s {
+        let map = data::random_slot_map(rng, x.n);
+        let (feat, mask) = data::encode(x, &map)?;
+        out.push((feat, mask, x.label as u8 as f32));
+    }
+    Ok(out)
 }
 
 fn accuracy(m: &Cln0, set: &[Ex]) -> f32 {
@@ -300,9 +304,10 @@ fn train_cln0(
     seed: u64,
     eval_every: usize,
 ) -> Result<(), String> {
-    let train = load_split(&format!("{data_dir}/train.bin"))?;
-    let val = load_split(&format!("{data_dir}/val.bin"))?;
-    let test = load_split(&format!("{data_dir}/test.bin"))?;
+    let mut enc_rng = Rng::new(seed ^ 0x5eed);
+    let train = load_split(&format!("{data_dir}/train.bin"), &mut enc_rng)?;
+    let val = load_split(&format!("{data_dir}/val.bin"), &mut enc_rng)?;
+    let test = load_split(&format!("{data_dir}/test.bin"), &mut enc_rng)?;
     println!(
         "cln0: d {} k {} heads {} cycles {} ff {} — {} params; train {} val {} test {}",
         cfg.d,
@@ -397,9 +402,10 @@ fn train_looped(
     seed: u64,
     eval_every: usize,
 ) -> Result<(), String> {
-    let train = load_split(&format!("{data_dir}/train.bin"))?;
-    let val = load_split(&format!("{data_dir}/val.bin"))?;
-    let test = load_split(&format!("{data_dir}/test.bin"))?;
+    let mut enc_rng = Rng::new(seed ^ 0x5eed);
+    let train = load_split(&format!("{data_dir}/train.bin"), &mut enc_rng)?;
+    let val = load_split(&format!("{data_dir}/val.bin"), &mut enc_rng)?;
+    let test = load_split(&format!("{data_dir}/test.bin"), &mut enc_rng)?;
     println!(
         "looped: d {} heads {} cycles {} ff {} — {} params; train {} val {} test {}",
         cfg.d,

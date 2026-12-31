@@ -1,30 +1,95 @@
 //! The k2 data interface: the shared graph encoding and the binary dataset file.
 //!
-//! One token per node, 32 node slots (inactive slots are zero and masked). A node token
-//! is a 35-float vector: its 32-bit outgoing adjacency row, the source flag, the target
-//! flag, and the active flag. All three models receive the same tensor and mask.
+//! One token per node, 32 node slots. A token has 67 features:
+//!
+//! | indices | meaning |
+//! | --- | --- |
+//! | `0..31` | outgoing adjacency bits, indexed by destination slot |
+//! | `32..63` | one-hot identity of the node owning this row (the token's own slot) |
+//! | `64` | source flag |
+//! | `65` | target flag |
+//! | `66` | active flag |
+//!
+//! Inactive slots are an all-zero feature row with mask value 0. Active nodes are placed
+//! at arbitrary slots through an explicit `node_to_slot` mapping ([`random_slot_map`] makes
+//! a reproducible one), and the same mapping is used for the adjacency row ownership, the
+//! adjacency destination columns, the identity one-hot, the source and target flags and
+//! the active mask.
 
 use std::fs;
 
 use super::graph::{Sample, MAX_NODES};
+use crate::unet::Rng;
 
-/// Floats per node token: 32 adjacency bits + source + target + active.
-pub const FEATURES: usize = MAX_NODES + 3;
+/// Floats per node token: 32 adjacency bits + 32 identity bits + source + target + active.
+pub const FEATURES: usize = MAX_NODES * 2 + 3;
+/// Feature index of the source flag.
+pub const F_SRC: usize = MAX_NODES * 2;
+/// Feature index of the target flag.
+pub const F_DST: usize = MAX_NODES * 2 + 1;
+/// Feature index of the active flag.
+pub const F_ACTIVE: usize = MAX_NODES * 2 + 2;
+/// Feature index of the first identity bit (the one-hot spans `F_ID + slot`).
+pub const F_ID: usize = MAX_NODES;
 
-/// Encode a sample as `[MAX_NODES, FEATURES]` row-major and a `[MAX_NODES]` active mask.
-pub fn encode(s: &Sample) -> (Vec<f32>, Vec<u8>) {
+/// Validate a node -> slot mapping: one slot per node, distinct, all inside `0..MAX_NODES`.
+pub fn validate_slot_map(map: &[u32], n: usize) -> Result<(), String> {
+    if map.len() != n {
+        return Err(format!("slot map has {} entries for {n} nodes", map.len()));
+    }
+    if n > MAX_NODES {
+        return Err(format!("{n} nodes do not fit in {MAX_NODES} slots"));
+    }
+    let mut seen = [false; MAX_NODES];
+    for (node, &slot) in map.iter().enumerate() {
+        if slot as usize >= MAX_NODES {
+            return Err(format!(
+                "node {node}: slot {slot} is outside 0..{}",
+                MAX_NODES - 1
+            ));
+        }
+        if seen[slot as usize] {
+            return Err(format!("slot {slot} is assigned to more than one node"));
+        }
+        seen[slot as usize] = true;
+    }
+    Ok(())
+}
+
+/// A reproducible random node -> slot mapping (a partial permutation of `0..MAX_NODES`).
+/// Active nodes can land anywhere in the 32 slots, not only in the first `n`.
+pub fn random_slot_map(rng: &mut Rng, n: usize) -> Vec<u32> {
+    assert!(n <= MAX_NODES, "n must be <= {MAX_NODES}");
+    let mut pool: Vec<u32> = (0..MAX_NODES as u32).collect();
+    for i in 0..n {
+        let j = i + rng.below(MAX_NODES - i);
+        pool.swap(i, j);
+    }
+    pool[..n].to_vec()
+}
+
+/// Encode a sample as `[MAX_NODES, FEATURES]` row-major and a `[MAX_NODES]` active mask,
+/// with the given node -> slot mapping (validated; an invalid mapping is an error).
+pub fn encode(s: &Sample, node_to_slot: &[u32]) -> Result<(Vec<f32>, Vec<u8>), String> {
+    validate_slot_map(node_to_slot, s.n)?;
     let mut x = vec![0f32; MAX_NODES * FEATURES];
     let mut mask = vec![0u8; MAX_NODES];
-    for i in 0..s.n.min(MAX_NODES) {
-        mask[i] = 1;
-        for j in 0..MAX_NODES {
-            x[i * FEATURES + j] = ((s.adj[i] >> j) & 1) as f32;
+    for u in 0..s.n {
+        let row = node_to_slot[u] as usize;
+        let base = row * FEATURES;
+        mask[row] = 1;
+        x[base + F_ID + row] = 1.0; // identity one-hot: the slot that owns this row
+        x[base + F_SRC] = (u == s.src) as u8 as f32;
+        x[base + F_DST] = (u == s.dst) as u8 as f32;
+        x[base + F_ACTIVE] = 1.0;
+        let mut m = s.adj[u];
+        while m != 0 {
+            let v = m.trailing_zeros() as usize;
+            m &= m - 1;
+            x[base + node_to_slot[v] as usize] = 1.0; // destination column = its slot
         }
-        x[i * FEATURES + MAX_NODES] = (i == s.src) as u8 as f32;
-        x[i * FEATURES + MAX_NODES + 1] = (i == s.dst) as u8 as f32;
-        x[i * FEATURES + MAX_NODES + 2] = 1.0;
     }
-    (x, mask)
+    Ok((x, mask))
 }
 
 /// Dataset file: `K2D1`, u32 count, u32 slots (32), then per sample

@@ -73,7 +73,7 @@ fn cln0_can_overfit_a_tiny_batch() {
     let (samples, _) = gen_split(&mut rng, &TRAIN, 16);
     let cfg = Cln0Config {
         slots: 32,
-        features: 35,
+        features: 67,
         d: 32,
         k: 4,
         heads: 4,
@@ -84,10 +84,12 @@ fn cln0_can_overfit_a_tiny_batch() {
     let mut flat = m.to_flat();
     let mut mm = vec![0f32; flat.len()];
     let mut vv = vec![0f32; flat.len()];
+    let mut enc_rng = Rng::new(11);
     let encoded: Vec<(Vec<f32>, Vec<u8>, f32)> = samples
         .iter()
         .map(|s| {
-            let (x, mask) = data::encode(s);
+            let map = data::random_slot_map(&mut enc_rng, s.n);
+            let (x, mask) = data::encode(s, &map).unwrap();
             (x, mask, s.label as u8 as f32)
         })
         .collect();

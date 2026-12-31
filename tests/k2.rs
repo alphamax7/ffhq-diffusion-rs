@@ -142,34 +142,161 @@ fn split_is_balanced_and_in_range() {
 }
 
 #[test]
-fn encoding_layout_and_mask() {
-    // 0 -> 2 -> 1, source 0, target 1
+fn encoding_layout_is_67_features() {
+    // 0 -> 2 -> 1, source 0, target 1; nodes mapped to scattered slots 5, 9, 30
     let s = Sample {
         n: 3,
-        adj: vec![0b100, 0b010, 0b010],
+        adj: vec![0b100, 0b000, 0b010],
         src: 0,
         dst: 1,
         label: true,
         dist: Some(2),
     };
-    let (x, mask) = data::encode(&s);
-    assert_eq!(x.len(), MAX_NODES * data::FEATURES);
+    let map = [5u32, 9, 30];
+    let (x, mask) = data::encode(&s, &map).unwrap();
+    assert_eq!(data::FEATURES, 67);
+    assert_eq!(data::FEATURES, MAX_NODES * 2 + 3);
+    assert_eq!(x.len(), MAX_NODES * 67);
     assert_eq!(mask.len(), MAX_NODES);
-    assert_eq!(&mask[..4], &[1, 1, 1, 0]);
-    // node 0: adjacency bit 2 set, source flag, active flag
+    let active: Vec<usize> = (0..MAX_NODES).filter(|&i| mask[i] == 1).collect();
+    assert_eq!(active, vec![5, 9, 30]);
     let f = data::FEATURES;
-    assert_eq!(x[2], 1.0);
-    assert_eq!(x[0], 0.0);
-    assert_eq!(x[MAX_NODES], 1.0, "source flag");
-    assert_eq!(x[MAX_NODES + 1], 0.0, "target flag");
-    assert_eq!(x[MAX_NODES + 2], 1.0, "active flag");
-    // node 1: adjacency bit 1, target flag
-    assert_eq!(x[f + 1], 1.0);
-    assert_eq!(x[f + MAX_NODES], 0.0);
-    assert_eq!(x[f + MAX_NODES + 1], 1.0);
-    // inactive slots are zero
-    for i in 3..MAX_NODES {
-        assert!(x[i * f..(i + 1) * f].iter().all(|v| *v == 0.0));
+    for i in 0..MAX_NODES {
+        let row = &x[i * f..(i + 1) * f];
+        if mask[i] == 0 {
+            assert!(row.iter().all(|v| *v == 0.0), "inactive slot {i} must be all zero");
+        } else {
+            // exactly one identity bit, and it is the token's own slot
+            let ids: Vec<usize> = (MAX_NODES..2 * MAX_NODES)
+                .filter(|&j| row[j] == 1.0)
+                .map(|j| j - MAX_NODES)
+                .collect();
+            assert_eq!(ids, vec![i], "identity one-hot of slot {i}");
+            assert_eq!(row[data::F_ACTIVE], 1.0, "active flag of slot {i}");
+        }
+    }
+    // adjacency: 0 -> 2 is row 5 bit 30; 2 -> 1 is row 30 bit 9; node 1 has no edges
+    assert_eq!(x[5 * f + 30], 1.0);
+    assert_eq!(x[30 * f + 9], 1.0);
+    assert!(x[9 * f..9 * f + MAX_NODES].iter().all(|v| *v == 0.0));
+    // flags follow the mapping: source is node 0 (slot 5), target is node 1 (slot 9)
+    assert_eq!(x[5 * f + data::F_SRC], 1.0);
+    assert_eq!(x[5 * f + data::F_DST], 0.0);
+    assert_eq!(x[9 * f + data::F_DST], 1.0);
+    assert_eq!(x[9 * f + data::F_SRC], 0.0);
+    assert_eq!(x[30 * f + data::F_SRC], 0.0);
+    assert_eq!(x[30 * f + data::F_DST], 0.0);
+}
+
+#[test]
+fn encoding_adjacency_matches_edges_and_non_edges() {
+    let mut rng = Rng::new(101);
+    let (samples, _) = gen_split(&mut rng, &TRAIN, 20);
+    for s in &samples {
+        let map = data::random_slot_map(&mut rng, s.n);
+        let (x, mask) = data::encode(s, &map).unwrap();
+        let f = data::FEATURES;
+        let slot_active: Vec<usize> = (0..MAX_NODES).filter(|&i| mask[i] == 1).collect();
+        assert_eq!(slot_active.len(), s.n);
+        for u in 0..s.n {
+            let row = map[u] as usize;
+            for v in 0..s.n {
+                let col = map[v] as usize;
+                let edge = (s.adj[u] >> v) & 1 == 1;
+                assert_eq!(
+                    x[row * f + col] == 1.0,
+                    edge,
+                    "edge {u}->{v} must be bit {col} of row {row}"
+                );
+            }
+            // no adjacency bit outside the active slots
+            for col in 0..MAX_NODES {
+                if mask[col] == 0 {
+                    assert_eq!(x[row * f + col], 0.0, "inactive column {col} must be 0");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn slot_map_validation_rejects_bad_maps() {
+    let s = Sample {
+        n: 3,
+        adj: vec![0b100, 0b000, 0b010],
+        src: 0,
+        dst: 1,
+        label: true,
+        dist: Some(2),
+    };
+    assert!(data::encode(&s, &[1u32, 2]).is_err(), "wrong length");
+    assert!(data::encode(&s, &[1u32, 1, 2]).is_err(), "duplicate slot");
+    assert!(data::encode(&s, &[0u32, 1, 32]).is_err(), "slot out of range");
+    assert!(data::validate_slot_map(&[0u32, 1, 2], 3).is_ok());
+    assert!(data::validate_slot_map(&[0u32, 1, 2, 3], 3).is_err());
+}
+
+#[test]
+fn random_slot_map_is_a_reproducible_bijection() {
+    let n = 12;
+    let mut a = Rng::new(77);
+    let mut b = Rng::new(77);
+    let m1 = data::random_slot_map(&mut a, n);
+    let m2 = data::random_slot_map(&mut b, n);
+    assert_eq!(m1, m2, "same seed -> same mapping");
+    assert!(data::validate_slot_map(&m1, n).is_ok());
+    let mut sorted = m1.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), n, "slots must be distinct");
+    // across seeds the mapping varies and reaches past the first n slots
+    let mut seen = std::collections::BTreeSet::new();
+    let mut rng = Rng::new(5);
+    for _ in 0..40 {
+        let m = data::random_slot_map(&mut rng, n);
+        assert!(m.iter().any(|&slot| slot as usize >= n), "slots must reach past the prefix");
+        seen.insert(m);
+    }
+    assert!(seen.len() > 30, "the mapping must vary across seeds");
+}
+
+#[test]
+fn encoding_permutation_roundtrip() {
+    // Relabel the nodes by a permutation and transform the slot mapping the same way:
+    // the encoded tensors must be identical (same represented graph and query).
+    let mut rng = Rng::new(202);
+    let (samples, _) = gen_split(&mut rng, &TRAIN, 10);
+    for s in &samples {
+        let map = data::random_slot_map(&mut rng, s.n);
+        let (x1, m1) = data::encode(s, &map).unwrap();
+        let mut perm: Vec<usize> = (0..s.n).collect();
+        for i in (1..s.n).rev() {
+            let j = rng.below(i + 1);
+            perm.swap(i, j);
+        }
+        let mut adj = vec![0u32; s.n];
+        for u in 0..s.n {
+            for v in 0..s.n {
+                if (s.adj[u] >> v) & 1 == 1 {
+                    adj[perm[u]] |= 1 << perm[v];
+                }
+            }
+        }
+        let relabeled = Sample {
+            n: s.n,
+            adj,
+            src: perm[s.src],
+            dst: perm[s.dst],
+            label: s.label,
+            dist: s.dist,
+        };
+        let mut map2 = vec![0u32; s.n];
+        for u in 0..s.n {
+            map2[perm[u]] = map[u];
+        }
+        let (x2, m2) = data::encode(&relabeled, &map2).unwrap();
+        assert_eq!(x1, x2, "relabelling + transformed mapping must give the same tensor");
+        assert_eq!(m1, m2);
     }
 }
 
