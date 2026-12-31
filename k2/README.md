@@ -61,6 +61,14 @@ of `adj[i]` is the edge `i -> j`), a source, a target, and a binary label.
   `0..31`. The identity one-hot is what fixes row ownership: adjacency column `j` names
   slot `j`, and the token says which slot owns its row.
 
+  The 67-feature `data::encode` tensor is the **serialization / debugging** view. The
+  models do not consume it: a dense projection over those 67 coordinates would weight
+  the 32 adjacency columns and the 32 identity bits position-specifically and so break
+  permutation symmetry (Cycle 002 measured that).
+- **Model input** (`data::encode_graph(sample, node_to_slot)` → `GraphInput`):
+  per-slot flags `[L, 3]` (source, target, active), the directed adjacency `[L, L]` as a
+  separate pairwise relation tensor, and the active mask `[L]`.
+
 ### Frozen splits (`graph::TRAIN` / `VAL` / `TEST` / `VAL_LEN` / `TEST_LEN` / `STRESS`)
 
 | slice | active nodes | positive shortest-path lengths |
@@ -79,7 +87,8 @@ primary score is the size slice only.
 
 `src/k2/model.rs` — the host reference (the parity oracle for the GPU port):
 
-- `H = silu(X W_e + b_e)` — the input encoder over the 32 node tokens
+- `H = enc_forward(flags, adj, mask)` — the shared permutation-equivariant graph
+  encoder (see below), NOT a dense projection of a flat feature vector
 - `S_0 = E_S + CrossAttn(LN(E_S), H, H)` — K learned latent slots
 - per cycle (shared weights, full BPTT): `A = CrossAttn(LN(S), H, H)`, `U = S + A`,
   `V = U + SelfAttn(LN(U))`, `S' = V + MLP(LN(V))`
@@ -89,6 +98,29 @@ primary score is the size slice only.
 
 `tests/k2_model.rs` checks the analytic gradient against finite differences on a tiny
 config, and that the model can overfit a 16-sample batch.
+
+## The shared graph encoder (Cycle 003)
+
+Both models use the same encoder, with shared weights across nodes:
+
+```
+u_i   = silu(bf + W_f F_i)                 node flags (source, target, active)
+agg_i = sum_{j: A[i,j] = 1} u_j            out-neighbour aggregation of the relation
+h_i   = silu(bh + u_i W_s + agg_i W_n)     node state H_i  [L, d]
+```
+
+`W_f: 3 x d`, `W_s: d x d`, `W_n: d x d`, biases `bf`, `bh`. Every step is node-wise and
+shared; the adjacency enters only as the pairwise relation in the aggregation (a sum over
+the neighbour set), never as fixed per-coordinate weights. Under a slot permutation `P`
+the flags, both adjacency axes and the mask permute together and `u`, `agg`, `h` permute
+with them: `Encode(P A P^T, P F, P m) = P Encode(A, F, m)`. Since the rest of each model
+is a shared attention block plus a mean-over-active-slots readout, the logit is then
+invariant to the slot permutation.
+
+`tests/k2_model.rs` checks all three numerically: encoder equivariance (`encode()` on a
+permuted input must equal the permuted `H`), CLN-0 logit invariance and looped logit
+invariance (same parameters, same graph, permuted slots), plus the finite-difference
+gradient checks that cover the encoder parameters.
 
 ## Step 4: looped Transformer
 

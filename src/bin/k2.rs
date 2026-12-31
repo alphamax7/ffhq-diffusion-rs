@@ -161,7 +161,6 @@ fn run() -> Result<(), String> {
                 "cln0" => {
                     let cfg = Cln0Config {
                         slots: 32,
-                        features: 67,
                         d,
                         k: k_lat,
                         heads,
@@ -173,7 +172,6 @@ fn run() -> Result<(), String> {
                 "looped" => {
                     let cfg = LoopedConfig {
                         slots: 32,
-                        features: 67,
                         d,
                         heads,
                         cycles,
@@ -264,8 +262,8 @@ fn stats(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// One encoded sample: features, mask, label.
-type Ex = (Vec<f32>, Vec<u8>, f32);
+/// One encoded sample: the graph input (flags, adjacency, mask) and its label.
+type Ex = (data::GraphInput, f32);
 
 /// Load a split and encode every sample with a reproducible random node -> slot map
 /// drawn from `rng` (the 67-feature contract; the map is part of the encoding, not the
@@ -275,16 +273,15 @@ fn load_split(path: &str, rng: &mut Rng) -> Result<Vec<Ex>, String> {
     let mut out = Vec::with_capacity(s.len());
     for x in &s {
         let map = data::random_slot_map(rng, x.n);
-        let (feat, mask) = data::encode(x, &map)?;
-        out.push((feat, mask, x.label as u8 as f32));
+        out.push((data::encode_graph(x, &map)?, x.label as u8 as f32));
     }
     Ok(out)
 }
 
 fn accuracy(m: &Cln0, set: &[Ex]) -> f32 {
     let mut ok = 0usize;
-    for (x, mask, y) in set {
-        let (logit, _) = m.forward(x, mask, *y);
+    for (g, y) in set {
+        let (logit, _) = m.forward(g, *y);
         let pred = if logit > 0.0 { 1.0 } else { 0.0 };
         if (pred - *y).abs() < 0.5 {
             ok += 1;
@@ -346,8 +343,8 @@ fn train_cln0(
             }
             let idx = order[cursor];
             cursor += 1;
-            let (x, mask, y) = &train[idx];
-            let (logit, cache) = m.forward(x, mask, *y);
+            let (g, y) = &train[idx];
+            let (logit, cache) = m.forward(g, *y);
             loss += bce_with_logits(logit, *y);
             let g = m.backward(&cache, bce_grad(logit, *y)).to_flat();
             for i in 0..acc.len() {
@@ -380,7 +377,7 @@ fn train_cln0(
     let path = format!("{out}/cln0.bin");
     let mut buf = Vec::with_capacity(24 + flat.len() * 4);
     buf.extend_from_slice(b"K2W1");
-    for v in [cfg.slots, cfg.features, cfg.d, cfg.k, cfg.heads, cfg.cycles, cfg.d_ff] {
+    for v in [cfg.slots, data::FLAGS, cfg.d, cfg.k, cfg.heads, cfg.cycles, cfg.d_ff] {
         buf.extend_from_slice(&(v as u32).to_le_bytes());
     }
     for v in &flat {
@@ -429,8 +426,8 @@ fn train_looped(
 
     let acc_of = |m: &Looped, set: &[Ex]| -> f32 {
         let mut ok = 0usize;
-        for (x, mask, y) in set {
-            let (logit, _) = m.forward(x, mask);
+        for (g, y) in set {
+            let (logit, _) = m.forward(g);
             let pred = if logit > 0.0 { 1.0 } else { 0.0 };
             if (pred - *y).abs() < 0.5 {
                 ok += 1;
@@ -454,8 +451,8 @@ fn train_looped(
             }
             let idx = order[cursor];
             cursor += 1;
-            let (x, mask, y) = &train[idx];
-            let (logit, cache) = m.forward(x, mask);
+            let (g, y) = &train[idx];
+            let (logit, cache) = m.forward(g);
             loss += bce_with_logits(logit, *y);
             let g = m.backward(&cache, bce_grad(logit, *y)).to_flat();
             for i in 0..acc.len() {
@@ -488,7 +485,7 @@ fn train_looped(
     let path = format!("{out}/looped.bin");
     let mut buf = Vec::with_capacity(24 + flat.len() * 4);
     buf.extend_from_slice(b"K2W1");
-    for v in [cfg.slots, cfg.features, cfg.d, 0, cfg.heads, cfg.cycles, cfg.d_ff] {
+    for v in [cfg.slots, data::FLAGS, cfg.d, 0, cfg.heads, cfg.cycles, cfg.d_ff] {
         buf.extend_from_slice(&(v as u32).to_le_bytes());
     }
     for v in &flat {

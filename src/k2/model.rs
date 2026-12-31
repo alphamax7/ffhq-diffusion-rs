@@ -18,13 +18,13 @@
 //! BPTT). The device path (same maths on the PTX kernels) comes with the GPU port; this
 //! host version is the parity oracle for it.
 
+use super::data::{GraphInput, FLAGS};
 use crate::unet::Rng;
 
 /// Shapes of a CLN-0 model.
 #[derive(Clone, Copy, Debug)]
 pub struct Cln0Config {
     pub slots: usize,
-    pub features: usize,
     pub d: usize,
     pub k: usize,
     pub heads: usize,
@@ -37,7 +37,6 @@ impl Cln0Config {
     pub fn small() -> Cln0Config {
         Cln0Config {
             slots: 32,
-            features: 67,
             d: 64,
             k: 8,
             heads: 4,
@@ -187,8 +186,11 @@ struct AttnCache {
 /// The CLN-0 weights.
 pub struct Cln0 {
     pub cfg: Cln0Config,
-    pub enc_w: Vec<f32>, // [F, d]
-    pub enc_b: Vec<f32>, // [d]
+    pub wf: Vec<f32>, // [3, d] flag embedding
+    pub bf: Vec<f32>, // [d]
+    pub ws: Vec<f32>, // [d, d] self projection
+    pub wn: Vec<f32>, // [d, d] neighbour-aggregate projection
+    pub bh: Vec<f32>, // [d]
     pub lat: Vec<f32>,   // [K, d]
     pub ca_ln_w: Vec<f32>,
     pub ca_ln_b: Vec<f32>,
@@ -214,8 +216,11 @@ pub struct Cln0 {
 
 /// A gradient set with the same shapes as [`Cln0`].
 pub struct Cln0Grads {
-    pub enc_w: Vec<f32>,
-    pub enc_b: Vec<f32>,
+    pub wf: Vec<f32>,
+    pub bf: Vec<f32>,
+    pub ws: Vec<f32>,
+    pub wn: Vec<f32>,
+    pub bh: Vec<f32>,
     pub lat: Vec<f32>,
     pub ca_ln_w: Vec<f32>,
     pub ca_ln_b: Vec<f32>,
@@ -244,7 +249,8 @@ impl Cln0Grads {
     pub fn to_flat(&self) -> Vec<f32> {
         let mut v = Vec::new();
         for part in [
-            &self.enc_w, &self.enc_b, &self.lat, &self.ca_ln_w, &self.ca_ln_b, &self.ca_wq,
+            &self.wf, &self.bf, &self.ws, &self.wn, &self.bh, &self.lat, &self.ca_ln_w,
+            &self.ca_ln_b, &self.ca_wq,
             &self.ca_wk, &self.ca_wv, &self.ca_wo, &self.sa_ln_w, &self.sa_ln_b, &self.sa_wq,
             &self.sa_wk, &self.sa_wv, &self.sa_wo, &self.mlp_ln_w, &self.mlp_ln_b, &self.w1,
             &self.b1, &self.w2, &self.b2, &self.dec_w, &self.dec_b,
@@ -271,17 +277,142 @@ fn init_vec(rng: &mut Rng, n: usize, fan_in: usize) -> Vec<f32> {
     (0..n).map(|_| (rng.next_f32() - 0.5) * 2.0 * bound).collect()
 }
 
+
+// ---------------------------------------------------------------------------------------
+// The shared permutation-equivariant graph input encoder.
+//
+//   u_i   = silu(bf + W_f F_i)                 node flags (source, target, active)
+//   agg_i = sum_{j: A[i,j]=1} u_j              out-neighbour aggregation of the relation
+//   h_i   = silu(bh + u_i W_s + agg_i W_n)     node state
+//
+// Every step is shared across nodes; the adjacency enters as a pairwise relation (the
+// aggregation sums over the neighbour set), never as fixed per-coordinate weights. Under
+// a slot permutation P: u -> P u, agg -> P agg, h -> P h, so
+// Encode(P A P^T, P F, P m) = P Encode(A, F, m).
+// ---------------------------------------------------------------------------------------
+
+/// Cache of the graph encoder (one sample).
+struct EncCache {
+    zf: Vec<f32>,  // [L, d] pre-silu flag embedding
+    u: Vec<f32>,   // [L, d] flag embedding
+    agg: Vec<f32>, // [L, d] out-neighbour sum
+    z: Vec<f32>,   // [L, d] pre-silu node state
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enc_forward(
+    d: usize,
+    l: usize,
+    wf: &[f32],
+    bf: &[f32],
+    ws: &[f32],
+    wn: &[f32],
+    bh: &[f32],
+    g: &GraphInput,
+) -> (Vec<f32>, EncCache) {
+    // zf = bf + F W_f   (F: [L, 3] flags)
+    let mut zf = vec![0f32; l * d];
+    for i in 0..l {
+        for j in 0..d {
+            zf[i * d + j] = bf[j];
+        }
+        for f in 0..FLAGS {
+            let v = g.flags[i * FLAGS + f];
+            if v != 0.0 {
+                for j in 0..d {
+                    zf[i * d + j] += v * wf[f * d + j];
+                }
+            }
+        }
+    }
+    let u: Vec<f32> = zf.iter().map(|v| silu(*v)).collect();
+    // agg_i = sum_j A[i,j] u_j  (out-neighbours)
+    let mut agg = vec![0f32; l * d];
+    for i in 0..l {
+        for j in 0..l {
+            if g.adj[i * l + j] != 0.0 {
+                for t in 0..d {
+                    agg[i * d + t] += u[j * d + t];
+                }
+            }
+        }
+    }
+    // z = bh + u W_s + agg W_n
+    let us = mm(&u, l, d, ws, d);
+    let an = mm(&agg, l, d, wn, d);
+    let mut z = vec![0f32; l * d];
+    for i in 0..l {
+        for j in 0..d {
+            z[i * d + j] = bh[j] + us[i * d + j] + an[i * d + j];
+        }
+    }
+    let h: Vec<f32> = z.iter().map(|v| silu(*v)).collect();
+    (h, EncCache { zf, u, agg, z })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enc_backward(
+    d: usize,
+    l: usize,
+    c: &EncCache,
+    g: &GraphInput,
+    dh: &[f32],
+    dwf: &mut [f32],
+    dbf: &mut [f32],
+    dws: &mut [f32],
+    dwn: &mut [f32],
+    dbh: &mut [f32],
+) {
+    // h = silu(z)
+    let dz: Vec<f32> = dh.iter().zip(&c.z).map(|(g, z)| g * silu_bwd_v(*z)).collect();
+    let du = mm_bwd(&c.u, l, d, ws, d, &dz, dws);
+    let dagg = mm_bwd(&c.agg, l, d, wn, d, &dz, dwn);
+    for i in 0..l {
+        for j in 0..d {
+            dbh[j] += dz[i * d + j];
+        }
+    }
+    // agg_i = sum_j A[i,j] u_j  ->  du_j += sum_i A[i,j] dagg_i
+    let mut du2 = du;
+    for i in 0..l {
+        for j in 0..l {
+            if g.adj[i * l + j] != 0.0 {
+                for t in 0..d {
+                    du2[j * d + t] += dagg[i * d + t];
+                }
+            }
+        }
+    }
+    // u = silu(zf), zf = bf + F W_f
+    let dzf: Vec<f32> = du2.iter().zip(&c.zf).map(|(g, z)| g * silu_bwd_v(*z)).collect();
+    for i in 0..l {
+        for j in 0..d {
+            dbf[j] += dzf[i * d + j];
+        }
+        for f in 0..FLAGS {
+            let v = g.flags[i * FLAGS + f];
+            if v != 0.0 {
+                for j in 0..d {
+                    dwf[f * d + j] += v * dzf[i * d + j];
+                }
+            }
+        }
+    }
+}
+
 impl Cln0 {
     pub fn init(cfg: Cln0Config, seed: u64) -> Cln0 {
         let mut rng = Rng::new(seed);
         let d = cfg.d;
-        let f = cfg.features;
         let ff = cfg.d_ff;
         let k = cfg.k;
         Cln0 {
             cfg,
-            enc_w: init_vec(&mut rng, f * d, f),
-            enc_b: vec![0f32; d],
+            wf: init_vec(&mut rng, FLAGS * d, FLAGS),
+            bf: vec![0f32; d],
+            ws: init_vec(&mut rng, d * d, d),
+            wn: init_vec(&mut rng, d * d, d),
+            bh: vec![0f32; d],
             lat: init_vec(&mut rng, k * d, d),
             ca_ln_w: vec![1f32; d],
             ca_ln_b: vec![0f32; d],
@@ -306,12 +437,21 @@ impl Cln0 {
         }
     }
 
+    /// The encoder output `H [L, d]` for a graph input (the shared equivariant encoder).
+    pub fn encode(&self, g: &GraphInput) -> Vec<f32> {
+        let (h, _) = enc_forward(
+            self.cfg.d, self.cfg.slots, &self.wf, &self.bf, &self.ws, &self.wn, &self.bh, g,
+        );
+        h
+    }
+
     pub fn n_params(&self) -> usize {
         let d = self.cfg.d;
-        let f = self.cfg.features;
         let ff = self.cfg.d_ff;
         let k = self.cfg.k;
-        f * d + d + k * d
+        // encoder: W_f (3 x d) + b_f (d) + W_s (d x d) + W_n (d x d) + b_h (d)
+        FLAGS * d + d + 2 * d * d + d
+            + k * d
             + 4 * (2 * d + 4 * d * d) // cross + self attention: ln (w,b) + 4 matrices
             + 2 * d + d * ff + ff + ff * d + d
             + d + 1
@@ -321,8 +461,11 @@ impl Cln0 {
     pub fn to_flat(&self) -> Vec<f32> {
         let mut v = Vec::with_capacity(self.n_params());
         for part in [
-            &self.enc_w,
-            &self.enc_b,
+            &self.wf,
+            &self.bf,
+            &self.ws,
+            &self.wn,
+            &self.bh,
             &self.lat,
             &self.ca_ln_w,
             &self.ca_ln_b,
@@ -352,7 +495,6 @@ impl Cln0 {
 
     pub fn from_flat(cfg: Cln0Config, flat: &[f32]) -> Cln0 {
         let d = cfg.d;
-        let f = cfg.features;
         let ff = cfg.d_ff;
         let k = cfg.k;
         let mut p = 0usize;
@@ -361,8 +503,11 @@ impl Cln0 {
             p += n;
             v
         };
-        let enc_w = take(f * d);
-        let enc_b = take(d);
+        let wf = take(FLAGS * d);
+        let bf = take(d);
+        let ws = take(d * d);
+        let wn = take(d * d);
+        let bh = take(d);
         let lat = take(k * d);
         let ca_ln_w = take(d);
         let ca_ln_b = take(d);
@@ -386,8 +531,11 @@ impl Cln0 {
         let dec_b = take(1);
         Cln0 {
             cfg,
-            enc_w,
-            enc_b,
+            wf,
+            bf,
+            ws,
+            wn,
+            bh,
             lat,
             ca_ln_w,
             ca_ln_b,
@@ -425,8 +573,8 @@ struct CycleCache {
 
 /// The forward cache.
 pub struct Cln0Cache {
-    x: Vec<f32>,
-    h_pre: Vec<f32>,
+    g: GraphInput,
+    enc: EncCache,
     s0_ca: AttnCache,
     cycles: Vec<CycleCache>,
     pooled: Vec<f32>,
@@ -600,21 +748,15 @@ fn attn_bwd(
 
 
 impl Cln0 {
-    /// Forward one sample: `x` is `[slots * features]`, `mask` is `[slots]`.
-    pub fn forward(&self, x: &[f32], mask: &[u8], target: f32) -> (f32, Cln0Cache) {
+    /// Forward one sample from its encoded graph (`flags`, `adj`, `mask`).
+    pub fn forward(&self, g: &GraphInput, target: f32) -> (f32, Cln0Cache) {
         let cfg = &self.cfg;
         let l = cfg.slots;
         let d = cfg.d;
         let k = cfg.k;
-        let f = cfg.features;
-        // H = silu(X W_e + b_e)
-        let mut h_pre = mm(x, l, f, &self.enc_w, d);
-        for i in 0..l {
-            for j in 0..d {
-                h_pre[i * d + j] += self.enc_b[j];
-            }
-        }
-        let h: Vec<f32> = h_pre.iter().map(|v| silu(*v)).collect();
+        let mask: &[u8] = &g.mask;
+        // the shared permutation-equivariant encoder
+        let (h, enc) = enc_forward(d, l, &self.wf, &self.bf, &self.ws, &self.wn, &self.bh, g);
 
         // S_0 = E_S + CrossAttn(LN(E_S), H, H)
         let s0_ca = attn_fwd(self.cfg.d, self.cfg.heads, 
@@ -678,8 +820,8 @@ impl Cln0 {
         let logit: f32 = pooled.iter().zip(&self.dec_w).map(|(a, b)| a * b).sum::<f32>() + self.dec_b[0];
         let _ = target;
         let cache = Cln0Cache {
-            x: x.to_vec(),
-            h_pre,
+            g: g.clone(),
+            enc,
             s0_ca,
             cycles,
             pooled,
@@ -693,11 +835,13 @@ impl Cln0 {
         let l = cfg.slots;
         let d = cfg.d;
         let k = cfg.k;
-        let f = cfg.features;
         let ff = cfg.d_ff;
         let mut g = Cln0Grads {
-            enc_w: vec![0f32; f * d],
-            enc_b: vec![0f32; d],
+            wf: vec![0f32; FLAGS * d],
+            bf: vec![0f32; d],
+            ws: vec![0f32; d * d],
+            wn: vec![0f32; d * d],
+            bh: vec![0f32; d],
             lat: vec![0f32; k * d],
             ca_ln_w: vec![0f32; d],
             ca_ln_b: vec![0f32; d],
@@ -813,15 +957,10 @@ impl Cln0 {
         for i in 0..dh.len() {
             dh[i] += dkv0[i];
         }
-        // H = silu(X W_e + b_e)
-        let dh_pre: Vec<f32> = dh.iter().zip(&c.h_pre).map(|(dy, x)| dy * silu_bwd_v(*x)).collect();
-        let dx = mm_bwd(&c.x, l, f, &self.enc_w, d, &dh_pre, &mut g.enc_w);
-        let _ = dx;
-        for i in 0..l {
-            for j in 0..d {
-                g.enc_b[j] += dh_pre[i * d + j];
-            }
-        }
+        // the shared permutation-equivariant encoder
+        enc_backward(
+            d, l, &c.enc, &c.g, &dh, &mut g.wf, &mut g.bf, &mut g.ws, &mut g.wn, &mut g.bh,
+        );
         g
     }
 }
@@ -835,7 +974,6 @@ impl Cln0 {
 #[derive(Clone, Copy, Debug)]
 pub struct LoopedConfig {
     pub slots: usize,
-    pub features: usize,
     pub d: usize,
     pub heads: usize,
     pub cycles: usize,
@@ -846,7 +984,6 @@ impl LoopedConfig {
     pub fn small() -> LoopedConfig {
         LoopedConfig {
             slots: 32,
-            features: 67,
             d: 64,
             heads: 4,
             cycles: 8,
@@ -857,8 +994,11 @@ impl LoopedConfig {
 
 pub struct Looped {
     pub cfg: LoopedConfig,
-    pub enc_w: Vec<f32>,
-    pub enc_b: Vec<f32>,
+    pub wf: Vec<f32>,
+    pub bf: Vec<f32>,
+    pub ws: Vec<f32>,
+    pub wn: Vec<f32>,
+    pub bh: Vec<f32>,
     pub ln1_w: Vec<f32>,
     pub ln1_b: Vec<f32>,
     pub wq: Vec<f32>,
@@ -876,8 +1016,11 @@ pub struct Looped {
 }
 
 pub struct LoopedGrads {
-    pub enc_w: Vec<f32>,
-    pub enc_b: Vec<f32>,
+    pub wf: Vec<f32>,
+    pub bf: Vec<f32>,
+    pub ws: Vec<f32>,
+    pub wn: Vec<f32>,
+    pub bh: Vec<f32>,
     pub ln1_w: Vec<f32>,
     pub ln1_b: Vec<f32>,
     pub wq: Vec<f32>,
@@ -898,9 +1041,9 @@ impl LoopedGrads {
     pub fn to_flat(&self) -> Vec<f32> {
         let mut v = Vec::new();
         for part in [
-            &self.enc_w, &self.enc_b, &self.ln1_w, &self.ln1_b, &self.wq, &self.wk, &self.wv,
-            &self.wo, &self.ln2_w, &self.ln2_b, &self.w1, &self.b1, &self.w2, &self.b2,
-            &self.dec_w, &self.dec_b,
+            &self.wf, &self.bf, &self.ws, &self.wn, &self.bh, &self.ln1_w, &self.ln1_b,
+            &self.wq, &self.wk, &self.wv, &self.wo, &self.ln2_w, &self.ln2_b, &self.w1,
+            &self.b1, &self.w2, &self.b2, &self.dec_w, &self.dec_b,
         ] {
             v.extend_from_slice(part);
         }
@@ -917,8 +1060,8 @@ struct LoopedCycle {
 }
 
 pub struct LoopedCache {
-    x: Vec<f32>,
-    h_pre: Vec<f32>,
+    g: GraphInput,
+    enc: EncCache,
     mask: Vec<u8>,
     n_active: usize,
     cycles: Vec<LoopedCycle>,
@@ -929,12 +1072,14 @@ impl Looped {
     pub fn init(cfg: LoopedConfig, seed: u64) -> Looped {
         let mut rng = Rng::new(seed);
         let d = cfg.d;
-        let f = cfg.features;
         let ff = cfg.d_ff;
         Looped {
             cfg,
-            enc_w: init_vec(&mut rng, f * d, f),
-            enc_b: vec![0f32; d],
+            wf: init_vec(&mut rng, FLAGS * d, FLAGS),
+            bf: vec![0f32; d],
+            ws: init_vec(&mut rng, d * d, d),
+            wn: init_vec(&mut rng, d * d, d),
+            bh: vec![0f32; d],
             ln1_w: vec![1f32; d],
             ln1_b: vec![0f32; d],
             wq: init_vec(&mut rng, d * d, d),
@@ -952,19 +1097,26 @@ impl Looped {
         }
     }
 
+    /// The encoder output `H [L, d]` for a graph input (the shared equivariant encoder).
+    pub fn encode(&self, g: &GraphInput) -> Vec<f32> {
+        let (h, _) = enc_forward(
+            self.cfg.d, self.cfg.slots, &self.wf, &self.bf, &self.ws, &self.wn, &self.bh, g,
+        );
+        h
+    }
+
     pub fn n_params(&self) -> usize {
         let d = self.cfg.d;
-        let f = self.cfg.features;
         let ff = self.cfg.d_ff;
-        f * d + d + 4 * d + 4 * d * d + 2 * d + d * ff + ff + ff * d + d + d + 1
+        FLAGS * d + d + 2 * d * d + d + 4 * d + 4 * d * d + 2 * d + d * ff + ff + ff * d + d + d + 1
     }
 
     pub fn to_flat(&self) -> Vec<f32> {
         let mut v = Vec::with_capacity(self.n_params());
         for part in [
-            &self.enc_w, &self.enc_b, &self.ln1_w, &self.ln1_b, &self.wq, &self.wk, &self.wv,
-            &self.wo, &self.ln2_w, &self.ln2_b, &self.w1, &self.b1, &self.w2, &self.b2,
-            &self.dec_w, &self.dec_b,
+            &self.wf, &self.bf, &self.ws, &self.wn, &self.bh, &self.ln1_w, &self.ln1_b,
+            &self.wq, &self.wk, &self.wv, &self.wo, &self.ln2_w, &self.ln2_b, &self.w1,
+            &self.b1, &self.w2, &self.b2, &self.dec_w, &self.dec_b,
         ] {
             v.extend_from_slice(part);
         }
@@ -973,7 +1125,6 @@ impl Looped {
 
     pub fn from_flat(cfg: LoopedConfig, flat: &[f32]) -> Looped {
         let d = cfg.d;
-        let f = cfg.features;
         let ff = cfg.d_ff;
         let mut p = 0usize;
         let mut take = |n: usize| -> Vec<f32> {
@@ -983,8 +1134,11 @@ impl Looped {
         };
         Looped {
             cfg,
-            enc_w: take(f * d),
-            enc_b: take(d),
+            wf: take(FLAGS * d),
+            bf: take(d),
+            ws: take(d * d),
+            wn: take(d * d),
+            bh: take(d),
             ln1_w: take(d),
             ln1_b: take(d),
             wq: take(d * d),
@@ -1002,20 +1156,15 @@ impl Looped {
         }
     }
 
-    /// Forward one sample: `x` is `[slots * features]`, `mask` is `[slots]`.
-    pub fn forward(&self, x: &[f32], mask: &[u8]) -> (f32, LoopedCache) {
+    /// Forward one sample from its encoded graph (`flags`, `adj`, `mask`).
+    pub fn forward(&self, g: &GraphInput) -> (f32, LoopedCache) {
         let cfg = &self.cfg;
         let l = cfg.slots;
         let d = cfg.d;
-        let f = cfg.features;
         let ff = cfg.d_ff;
-        let mut h_pre = mm(x, l, f, &self.enc_w, d);
-        for i in 0..l {
-            for j in 0..d {
-                h_pre[i * d + j] += self.enc_b[j];
-            }
-        }
-        let mut h: Vec<f32> = h_pre.iter().map(|v| silu(*v)).collect();
+        let mask: &[u8] = &g.mask;
+        let (mut h, enc) =
+            enc_forward(d, l, &self.wf, &self.bf, &self.ws, &self.wn, &self.bh, g);
         let mut cycles = Vec::with_capacity(cfg.cycles);
         for _ in 0..cfg.cycles {
             let a = attn_fwd(
@@ -1065,8 +1214,8 @@ impl Looped {
         (
             logit,
             LoopedCache {
-                x: x.to_vec(),
-                h_pre,
+                g: g.clone(),
+                enc,
                 mask: mask.to_vec(),
                 n_active: cnt,
                 cycles,
@@ -1079,11 +1228,13 @@ impl Looped {
         let cfg = &self.cfg;
         let l = cfg.slots;
         let d = cfg.d;
-        let f = cfg.features;
         let ff = cfg.d_ff;
         let mut g = LoopedGrads {
-            enc_w: vec![0f32; f * d],
-            enc_b: vec![0f32; d],
+            wf: vec![0f32; FLAGS * d],
+            bf: vec![0f32; d],
+            ws: vec![0f32; d * d],
+            wn: vec![0f32; d * d],
+            bh: vec![0f32; d],
             ln1_w: vec![0f32; d],
             ln1_b: vec![0f32; d],
             wq: vec![0f32; d * d],
@@ -1146,13 +1297,9 @@ impl Looped {
                 dh[i] = dh_mid[i] + dq[i] + dkv[i];
             }
         }
-        let dh_pre: Vec<f32> = dh.iter().zip(&c.h_pre).map(|(dy, x)| dy * silu_bwd_v(*x)).collect();
-        let _ = mm_bwd(&c.x, l, f, &self.enc_w, d, &dh_pre, &mut g.enc_w);
-        for i in 0..l {
-            for j in 0..d {
-                g.enc_b[j] += dh_pre[i * d + j];
-            }
-        }
+        enc_backward(
+            d, l, &c.enc, &c.g, &dh, &mut g.wf, &mut g.bf, &mut g.ws, &mut g.wn, &mut g.bh,
+        );
         g
     }
 }

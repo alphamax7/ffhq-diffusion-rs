@@ -32,6 +32,45 @@ pub const F_ACTIVE: usize = MAX_NODES * 2 + 2;
 /// Feature index of the first identity bit (the one-hot spans `F_ID + slot`).
 pub const F_ID: usize = MAX_NODES;
 
+/// Node flags per slot: source, target, active.
+pub const FLAGS: usize = 3;
+
+/// The graph as the models consume it: per-slot flags `[L, FLAGS]` (source, target,
+/// active), the directed adjacency `[L, L]` (`adj[i*L + j] = 1` for edge slot i -> slot j)
+/// and the active mask `[L]`.
+///
+/// This is the input of the permutation-equivariant encoder: the adjacency is a separate
+/// pairwise relation tensor, never 32 fixed feature coordinates, so permuting the slots
+/// permutes both adjacency axes and the flags together.
+#[derive(Clone, Debug)]
+pub struct GraphInput {
+    pub flags: Vec<f32>,
+    pub adj: Vec<f32>,
+    pub mask: Vec<u8>,
+}
+
+/// Build the model input for a sample with an explicit node -> slot mapping.
+pub fn encode_graph(s: &Sample, node_to_slot: &[u32]) -> Result<GraphInput, String> {
+    validate_slot_map(node_to_slot, s.n)?;
+    let mut flags = vec![0f32; MAX_NODES * FLAGS];
+    let mut adj = vec![0f32; MAX_NODES * MAX_NODES];
+    let mut mask = vec![0u8; MAX_NODES];
+    for u in 0..s.n {
+        let slot = node_to_slot[u] as usize;
+        mask[slot] = 1;
+        flags[slot * FLAGS] = (u == s.src) as u8 as f32;
+        flags[slot * FLAGS + 1] = (u == s.dst) as u8 as f32;
+        flags[slot * FLAGS + 2] = 1.0;
+        let mut m = s.adj[u];
+        while m != 0 {
+            let v = m.trailing_zeros() as usize;
+            m &= m - 1;
+            adj[slot * MAX_NODES + node_to_slot[v] as usize] = 1.0;
+        }
+    }
+    Ok(GraphInput { flags, adj, mask })
+}
+
 /// Validate a node -> slot mapping: one slot per node, distinct, all inside `0..MAX_NODES`.
 pub fn validate_slot_map(map: &[u32], n: usize) -> Result<(), String> {
     if map.len() != n {
