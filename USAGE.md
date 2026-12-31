@@ -754,6 +754,8 @@ itself when stderr is not a terminal or `NO_PROGRESS` is set in the environment.
 | `src/prof.rs` | optional per-op profile (`FFHQ_PROFILE=1`): conv / norm / attention / layout kernels |
 | `src/llm.rs` | LLM ops: RMSNorm, RoPE, SwiGLU, softmax rows, fused cross-entropy, causal mask, softmax bwd, embedding gather/scatter |
 | `src/llm_model.rs` | tiny decoder-only LLM: config, weights, forward, backward, AdamW, checkpoints (`LLMCKPT3`) |
+| `src/k2/` | k2 (MicroMind): `graph.rs` (BFS oracle + reachability generator + split specs), `data.rs` (node encoding + `K2D1` dataset file) |
+| `src/bin/k2.rs` | `k2 gen` (writes the split files) and `k2 stats` |
 | `src/bpe.rs` | byte-level BPE: pre-tokenize, train, encode/decode, `vocab.bin`/`merges.bin` |
 | `src/bin/bpetool.rs` | BPE trainer and tokenizer (`train`, `encode`, `--jobs` threads) |
 | `src/bin/llmtrain.rs` | LLM trainer (byte-level tokens, warmup+cosine LR, grad clip, validation, checkpoints) |

@@ -30,6 +30,8 @@ Full usage guide (every flag, the data format, the library API, examples):
 | `src/unet.rs` | the UNet: weights, device-resident forward/backward, `WeightCache`, `KernelPlan` |
 | `src/data.rs` | flat binary image reader for the trainer |
 | `src/cli.rs` | shared argument scanner for the five binaries |
+| `src/k2/` | the MicroMind experiment (k2): graph generator + BFS oracle, node encoding, dataset file |
+| `k2/README.md` | the k2 experiment: question, splits, implementation order |
 | `src/bpe.rs` | byte-level BPE: pre-tokenize, train merges, encode/decode (same `BPEV1`/`BPEM1` files as `tools/bpe.py`) |
 | `src/jepa/` | experimental JEPA side loss for the LLM (predictor MLP + cosine loss) |
 | `src/prof.rs` | optional per-op profile (`FFHQ_PROFILE=1`) |
@@ -41,6 +43,7 @@ Full usage guide (every flag, the data format, the library API, examples):
 | `tests/{conv,norm,attn,optim,sampler,unet,milestones}.rs` | the 11 milestone tests, split per topic, shared helpers in `tests/common/mod.rs` |
 | `tests/llm.rs`, `tests/llm_model.rs` | LLM kernel parity (5) and 10 model tests: host/device parity, finite-difference gradients, device AdamW, batched-vs-single, JEPA, checkpoint round-trip |
 | `tests/bpe.rs` | pre-tokenization, train/encode/decode round-trip, save/load |
+| `tests/k2.rs` | BFS oracle, generator invariants, permutation, split ranges, encoding, file round-trip |
 | `tests/ptx_lint.rs` | static checks over every `ptx/*.ptx`: header, entry, `.maxntid`, labels, register bounds |
 | `tests/device_train.rs` | the trainer's own path (device-bound weights, GradSink, fused AdamW) vs the host reference |
 | `tests/bench.rs` | timings (`#[ignore]`): ops, UNet, `bench_sweep`, `diag_occupancy`, `diag_f16`, `bench_sample`, `bench_dw_split` |
