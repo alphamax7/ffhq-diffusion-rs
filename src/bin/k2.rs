@@ -7,6 +7,7 @@
 //! extrapolation, combined stress) with the BFS oracle and the degree-matched negatives
 //! from `ffhq_diffusion_rs::k2::graph`.
 
+use ffhq_diffusion_rs::k2::cost;
 use ffhq_diffusion_rs::k2::data;
 use ffhq_diffusion_rs::k2::graph::{self, Sample, SplitSpec};
 use ffhq_diffusion_rs::k2::model::{
@@ -27,6 +28,8 @@ fn arg(argv: &[String], i: &usize, name: &str) -> Result<String, String> {
 fn usage() -> String {
     "k2 gen   --out DIR [--seed N] [--train N] [--val N] [--test N] [--len N] [--stress N]\n\
      k2 stats --data FILE\n\
+     k2 cost  --model cln0|looped|deep [--d N --heads N --cycles N --layers N --k N --ff N --hops N]\n\
+     k2 match [--tol 0.02]\n\
      k2 train --data DIR --out DIR [--model cln0] [--steps N] [--batch N] [--lr F] [--seed N]\n\
      \x20        [--d N] [--k N] [--heads N] [--cycles N] [--ff N] [--eval-every N]"
         .to_string()
@@ -62,6 +65,8 @@ fn run() -> Result<(), String> {
     let mut d_ff = 256usize;
     let mut eval_every = 200usize;
     let mut layers = 4usize;
+    let mut hops = 4usize;
+    let mut tol = 0.02f64;
     let mut i = 1usize;
     while i < argv.len() {
         match argv[i].as_str() {
@@ -137,6 +142,14 @@ fn run() -> Result<(), String> {
                 i += 1;
                 layers = arg(&argv, &i, "--layers")?.parse().map_err(|_| "bad --layers".to_string())?;
             }
+            "--hops" => {
+                i += 1;
+                hops = arg(&argv, &i, "--hops")?.parse().map_err(|_| "bad --hops".to_string())?;
+            }
+            "--tol" => {
+                i += 1;
+                tol = arg(&argv, &i, "--tol")?.parse().map_err(|_| "bad --tol".to_string())?;
+            }
             "--eval-every" => {
                 i += 1;
                 eval_every = arg(&argv, &i, "--eval-every")?.parse().map_err(|_| "bad --eval-every".to_string())?;
@@ -200,6 +213,8 @@ fn run() -> Result<(), String> {
                 other => Err(format!("--model must be cln0, looped or deep, got {other}")),
             }
         }
+        "cost" => cost_cmd(&model_name, d, k_lat, heads, cycles, layers, d_ff, hops),
+        "match" => match_cmd(tol),
         other => Err(format!("unknown command: {other}\n{}", usage())),
     }
 }
@@ -620,4 +635,106 @@ fn train_deep(
     std::fs::write(&path, &buf).map_err(|e| format!("write {path}: {e}"))?;
     println!("wrote {path}");
     Ok(())
+}
+
+/// `k2 cost` — the inference cost breakdown for one configuration of one model.
+#[allow(clippy::too_many_arguments)]
+fn cost_cmd(
+    model: &str,
+    d: usize,
+    k: usize,
+    heads: usize,
+    cycles: usize,
+    layers: usize,
+    d_ff: usize,
+    hops: usize,
+) -> Result<(), String> {
+    let (name, cfg_text, c, params) = match model {
+        "cln0" => {
+            let cfg = Cln0Config {
+                slots: 32,
+                d,
+                k,
+                heads,
+                cycles,
+                d_ff,
+                enc_hops: hops,
+            };
+            (
+                "cln0",
+                format!("slots 32 d {d} k {k} heads {heads} cycles {cycles} ff {d_ff} hops {hops}"),
+                cost::cln0_cost(&cfg),
+                Cln0::init(cfg, 0).n_params(),
+            )
+        }
+        "looped" => {
+            let cfg = LoopedConfig {
+                slots: 32,
+                d,
+                heads,
+                cycles,
+                d_ff,
+                enc_hops: hops,
+            };
+            (
+                "looped",
+                format!("slots 32 d {d} heads {heads} cycles {cycles} ff {d_ff} hops {hops}"),
+                cost::looped_cost(&cfg),
+                Looped::init(cfg, 0).n_params(),
+            )
+        }
+        "deep" => {
+            let cfg = DeepConfig {
+                slots: 32,
+                d,
+                heads,
+                layers,
+                d_ff,
+                enc_hops: hops,
+            };
+            (
+                "deep",
+                format!("slots 32 d {d} heads {heads} layers {layers} ff {d_ff} hops {hops}"),
+                cost::deep_cost(&cfg),
+                Deep::init(cfg, 0).n_params(),
+            )
+        }
+        other => return Err(format!("--model must be cln0, looped or deep, got {other}")),
+    };
+    println!("{name}: {cfg_text}");
+    println!("  parameters          {params}");
+    println!("  encoder MACs        {}", c.encoder);
+    println!("  architecture MACs   {}", c.arch);
+    println!("  readout/head MACs   {}", c.head);
+    println!("  total MACs / example {}", c.total);
+    println!("  total FLOPs / example {}", c.flops);
+    println!("  convention: 1 MAC = 2 FLOPs, dense analytical counts of the forward matrix products;");
+    println!("  excluded: bias/residual adds, LayerNorm, SiLU, softmax, mask, masked mean, memory moves");
+    Ok(())
+}
+
+/// `k2 match` — find a (CLN-0, Looped, Deep) triple within `tol` of a common FLOP budget.
+fn match_cmd(tol: f64) -> Result<(), String> {
+    match cost::find_matched_triple(tol) {
+        Some(m) => {
+            println!("matched triple within {:.1}% of budget {} MACs / example ({} FLOPs)", tol * 100.0, m.budget, m.budget * 2);
+            println!(
+                "  cln0   d {} k {} heads {} cycles {} ff {} hops {} — {} MACs, {} params",
+                m.cln0.d, m.cln0.k, m.cln0.heads, m.cln0.cycles, m.cln0.d_ff, m.cln0.enc_hops,
+                m.cln0_cost.total, Cln0::init(m.cln0, 0).n_params()
+            );
+            println!(
+                "  looped d {} heads {} cycles {} ff {} hops {} — {} MACs, {} params",
+                m.looped.d, m.looped.heads, m.looped.cycles, m.looped.d_ff, m.looped.enc_hops,
+                m.looped_cost.total, Looped::init(m.looped, 0).n_params()
+            );
+            println!(
+                "  deep   d {} heads {} layers {} ff {} hops {} — {} MACs, {} params",
+                m.deep.d, m.deep.heads, m.deep.layers, m.deep.d_ff, m.deep.enc_hops,
+                m.deep_cost.total, Deep::init(m.deep, 0).n_params()
+            );
+            Ok(())
+        }
+        None => Err(format!("no triple within {:.1}% of a common budget exists on the grid", tol * 100.0)),
+    }
 }

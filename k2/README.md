@@ -161,6 +161,38 @@ Tests: `deep_transformer_can_overfit_a_tiny_batch` (same 16-example batch, seeds
 80-step / 85 % criterion), `deep_gradients_match_finite_differences`,
 `deep_is_invariant_to_slot_permutation`, `deep_parameter_roundtrip_and_forward`.
 
+## Inference-cost accounting (Cycle 007)
+
+`src/k2/cost.rs` — one convention for all three models: **1 MAC = 2 FLOPs**, analytical
+dense counts of the matrix/vector products the forward pass executes per example
+(batch 1). Excluded: bias/residual adds, LayerNorm, SiLU, softmax, the key mask, the
+adjacency sparsity test, the masked mean readout and memory movement.
+
+| component | MACs |
+| --- | --- |
+| encoder flags projection | `3·L·d` |
+| encoder round (× hops) | `L²·d` (aggregation, dense bound) + `2·L·d²` |
+| attention (nq, nk) | `2·nq·d² + 2·nk·d² + 2·nq·nk·d` |
+| MLP over n rows | `2·n·d·d_ff` |
+| head | `d` |
+
+`cln0_cost` = encoder + cross-attention(K→L) + cycles × (cross + self + MLP) + head;
+`looped_cost` = encoder + cycles × (self-attention(L→L) + MLP) + head;
+`deep_cost` = encoder + layers × (same block) + head. `encoder_edge_macs` gives the
+executed aggregation cost (`edges·d` per round) as an optional bound.
+
+```
+cargo run --release --bin k2 -- cost --model cln0 --d 32 --k 4 --heads 4 --cycles 4 --ff 64 --hops 4
+cargo run --release --bin k2 -- match --tol 0.02
+```
+
+At d 32, heads 4, cycles/layers 4, ff 64, hops 4: CLN-0 941 088 MACs, Looped 1 707 040,
+Deep 1 707 040. `k2 match` searches the documented grid (d ∈ {16,24,32,48,64},
+ff ∈ {2d,4d}, heads ∈ {2,4}, hops ∈ {2,4}, k ∈ {4,8,16}, cycles/layers ≤ 32 / 16) for a
+triple with the same encoder configuration whose costs are within the tolerance; e.g. an
+exact match at 755 216 MACs is CLN-0 d16 k8 cycles14 / Looped d16 cycles7 / Deep d16
+layers7 (heads 2, ff 32, hops 2). Tests: `tests/k2_cost.rs`.
+
 ## Running it
 
 ```
