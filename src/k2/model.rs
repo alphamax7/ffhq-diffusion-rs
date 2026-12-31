@@ -1354,3 +1354,392 @@ impl Looped {
         g
     }
 }
+
+// ---------------------------------------------------------------------------------------
+// Deep Transformer baseline (Cycle 006): a non-recurrent stack of ordinary Transformer
+// blocks. Every block has its own parameters (no weight sharing across depth); the
+// input encoder, mask, readout and loss are the same as the recurrent models.
+// ---------------------------------------------------------------------------------------
+
+/// Shapes of the deep (non-recurrent) Transformer.
+#[derive(Clone, Copy, Debug)]
+pub struct DeepConfig {
+    pub slots: usize,
+    pub d: usize,
+    pub heads: usize,
+    /// number of independent blocks in the stack (no sharing)
+    pub layers: usize,
+    pub d_ff: usize,
+    /// message-passing rounds of the shared graph encoder
+    pub enc_hops: usize,
+}
+
+impl DeepConfig {
+    pub fn small() -> DeepConfig {
+        DeepConfig {
+            slots: 32,
+            d: 64,
+            heads: 4,
+            layers: 4,
+            d_ff: 256,
+            enc_hops: 4,
+        }
+    }
+}
+
+/// One Transformer block's parameters.
+pub struct DeepLayer {
+    pub ln1_w: Vec<f32>,
+    pub ln1_b: Vec<f32>,
+    pub wq: Vec<f32>,
+    pub wk: Vec<f32>,
+    pub wv: Vec<f32>,
+    pub wo: Vec<f32>,
+    pub ln2_w: Vec<f32>,
+    pub ln2_b: Vec<f32>,
+    pub w1: Vec<f32>,
+    pub b1: Vec<f32>,
+    pub w2: Vec<f32>,
+    pub b2: Vec<f32>,
+}
+
+pub struct Deep {
+    pub cfg: DeepConfig,
+    pub wf: Vec<f32>,
+    pub bf: Vec<f32>,
+    pub ws: Vec<f32>,
+    pub wn: Vec<f32>,
+    pub bh: Vec<f32>,
+    pub layers: Vec<DeepLayer>,
+    pub dec_w: Vec<f32>,
+    pub dec_b: Vec<f32>,
+}
+
+pub struct DeepGrads {
+    pub wf: Vec<f32>,
+    pub bf: Vec<f32>,
+    pub ws: Vec<f32>,
+    pub wn: Vec<f32>,
+    pub bh: Vec<f32>,
+    pub layers: Vec<DeepLayer>,
+    pub dec_w: Vec<f32>,
+    pub dec_b: Vec<f32>,
+}
+
+impl DeepLayer {
+    fn zeros(d: usize, ff: usize) -> DeepLayer {
+        DeepLayer {
+            ln1_w: vec![0f32; d],
+            ln1_b: vec![0f32; d],
+            wq: vec![0f32; d * d],
+            wk: vec![0f32; d * d],
+            wv: vec![0f32; d * d],
+            wo: vec![0f32; d * d],
+            ln2_w: vec![0f32; d],
+            ln2_b: vec![0f32; d],
+            w1: vec![0f32; d * ff],
+            b1: vec![0f32; ff],
+            w2: vec![0f32; ff * d],
+            b2: vec![0f32; d],
+        }
+    }
+}
+
+impl DeepGrads {
+    pub fn to_flat(&self) -> Vec<f32> {
+        let mut v = Vec::new();
+        for part in [&self.wf, &self.bf, &self.ws, &self.wn, &self.bh] {
+            v.extend_from_slice(part);
+        }
+        for l in &self.layers {
+            for part in [
+                &l.ln1_w, &l.ln1_b, &l.wq, &l.wk, &l.wv, &l.wo, &l.ln2_w, &l.ln2_b, &l.w1, &l.b1,
+                &l.w2, &l.b2,
+            ] {
+                v.extend_from_slice(part);
+            }
+        }
+        v.extend_from_slice(&self.dec_w);
+        v.extend_from_slice(&self.dec_b);
+        v
+    }
+}
+
+struct DeepLayerCache {
+    a: AttnCache,
+    h_mid: Vec<f32>,
+    ln: (Vec<f32>, Vec<f32>, Vec<f32>),
+    h1: Vec<f32>,
+    h2: Vec<f32>,
+}
+
+pub struct DeepCache {
+    g: GraphInput,
+    enc: EncCache,
+    layers: Vec<DeepLayerCache>,
+    pooled: Vec<f32>,
+    mask: Vec<u8>,
+    n_active: usize,
+}
+
+impl Deep {
+    pub fn init(cfg: DeepConfig, seed: u64) -> Deep {
+        let mut rng = Rng::new(seed);
+        let d = cfg.d;
+        let ff = cfg.d_ff;
+        let hops = cfg.enc_hops.max(1);
+        let mut layers = Vec::with_capacity(cfg.layers);
+        for _ in 0..cfg.layers {
+            layers.push(DeepLayer {
+                ln1_w: vec![1f32; d],
+                ln1_b: vec![0f32; d],
+                wq: init_vec(&mut rng, d * d, d),
+                wk: init_vec(&mut rng, d * d, d),
+                wv: init_vec(&mut rng, d * d, d),
+                wo: init_vec(&mut rng, d * d, d),
+                ln2_w: vec![1f32; d],
+                ln2_b: vec![0f32; d],
+                w1: init_vec(&mut rng, d * ff, d),
+                b1: vec![0f32; ff],
+                w2: init_vec(&mut rng, ff * d, ff),
+                b2: vec![0f32; d],
+            });
+        }
+        Deep {
+            cfg,
+            wf: init_vec(&mut rng, FLAGS * d, FLAGS),
+            bf: vec![0f32; d],
+            ws: init_vec(&mut rng, hops * d * d, d),
+            wn: init_vec(&mut rng, hops * d * d, d),
+            bh: vec![0f32; hops * d],
+            layers,
+            dec_w: init_vec(&mut rng, d, d),
+            dec_b: vec![0f32],
+        }
+    }
+
+    fn layer_params(d: usize, ff: usize) -> usize {
+        4 * d + 4 * d * d + d * ff + ff + ff * d + d
+    }
+
+    pub fn n_params(&self) -> usize {
+        let d = self.cfg.d;
+        let ff = self.cfg.d_ff;
+        let hops = self.cfg.enc_hops.max(1);
+        FLAGS * d + d + hops * (2 * d * d + d) + self.cfg.layers * Self::layer_params(d, ff) + d + 1
+    }
+
+    pub fn to_flat(&self) -> Vec<f32> {
+        let mut v = Vec::with_capacity(self.n_params());
+        for part in [&self.wf, &self.bf, &self.ws, &self.wn, &self.bh] {
+            v.extend_from_slice(part);
+        }
+        for l in &self.layers {
+            for part in [
+                &l.ln1_w, &l.ln1_b, &l.wq, &l.wk, &l.wv, &l.wo, &l.ln2_w, &l.ln2_b, &l.w1, &l.b1,
+                &l.w2, &l.b2,
+            ] {
+                v.extend_from_slice(part);
+            }
+        }
+        v.extend_from_slice(&self.dec_w);
+        v.extend_from_slice(&self.dec_b);
+        v
+    }
+
+    pub fn from_flat(cfg: DeepConfig, flat: &[f32]) -> Deep {
+        let d = cfg.d;
+        let ff = cfg.d_ff;
+        let hops = cfg.enc_hops.max(1);
+        let mut p = 0usize;
+        let mut take = |n: usize| -> Vec<f32> {
+            let v = flat[p..p + n].to_vec();
+            p += n;
+            v
+        };
+        let wf = take(FLAGS * d);
+        let bf = take(d);
+        let ws = take(hops * d * d);
+        let wn = take(hops * d * d);
+        let bh = take(hops * d);
+        let mut layers = Vec::with_capacity(cfg.layers);
+        for _ in 0..cfg.layers {
+            layers.push(DeepLayer {
+                ln1_w: take(d),
+                ln1_b: take(d),
+                wq: take(d * d),
+                wk: take(d * d),
+                wv: take(d * d),
+                wo: take(d * d),
+                ln2_w: take(d),
+                ln2_b: take(d),
+                w1: take(d * ff),
+                b1: take(ff),
+                w2: take(ff * d),
+                b2: take(d),
+            });
+        }
+        let dec_w = take(d);
+        let dec_b = take(1);
+        Deep {
+            cfg,
+            wf,
+            bf,
+            ws,
+            wn,
+            bh,
+            layers,
+            dec_w,
+            dec_b,
+        }
+    }
+
+    /// The encoder output `H [L, d]` for a graph input (the shared equivariant encoder).
+    pub fn encode(&self, g: &GraphInput) -> Vec<f32> {
+        let (h, _) = enc_forward(
+            self.cfg.d, self.cfg.slots, self.cfg.enc_hops.max(1), &self.wf, &self.bf, &self.ws,
+            &self.wn, &self.bh, g,
+        );
+        h
+    }
+
+    /// Forward one sample from its encoded graph (`flags`, `adj`, `mask`).
+    pub fn forward(&self, g: &GraphInput) -> (f32, DeepCache) {
+        let cfg = &self.cfg;
+        let l = cfg.slots;
+        let d = cfg.d;
+        let ff = cfg.d_ff;
+        let mask: &[u8] = &g.mask;
+        let (mut h, enc) = enc_forward(
+            d, l, cfg.enc_hops.max(1), &self.wf, &self.bf, &self.ws, &self.wn, &self.bh, g,
+        );
+        let mut caches = Vec::with_capacity(cfg.layers);
+        for lay in &self.layers {
+            let a = attn_fwd(
+                d, cfg.heads, &h, &h, Some(mask), l, l, &lay.ln1_w, &lay.ln1_b, &lay.wq, &lay.wk,
+                &lay.wv, &lay.wo,
+            );
+            let ao = mm(&a.attn, l, d, &lay.wo, d);
+            let h_mid: Vec<f32> = h.iter().zip(ao.iter()).map(|(x, y)| x + y).collect();
+            let (ln, mean, rstd) = ln_fwd(&h_mid, l, d, &lay.ln2_w, &lay.ln2_b, EPS);
+            let mut h1 = mm(&ln, l, d, &lay.w1, ff);
+            for i in 0..l {
+                for j in 0..ff {
+                    h1[i * ff + j] += lay.b1[j];
+                }
+            }
+            let h2: Vec<f32> = h1.iter().map(|v| silu(*v)).collect();
+            let mut mo = mm(&h2, l, ff, &lay.w2, d);
+            for i in 0..l {
+                for j in 0..d {
+                    mo[i * d + j] += lay.b2[j];
+                }
+            }
+            h = h_mid.iter().zip(mo.iter()).map(|(x, y)| x + y).collect();
+            caches.push(DeepLayerCache {
+                a,
+                h_mid,
+                ln: (ln, mean, rstd),
+                h1,
+                h2,
+            });
+        }
+        let mut pooled = vec![0f32; d];
+        let mut cnt = 0usize;
+        for i in 0..l {
+            if mask[i] != 0 {
+                cnt += 1;
+                for j in 0..d {
+                    pooled[j] += h[i * d + j];
+                }
+            }
+        }
+        let cntf = cnt.max(1) as f32;
+        for j in 0..d {
+            pooled[j] /= cntf;
+        }
+        let logit: f32 = pooled.iter().zip(&self.dec_w).map(|(a, b)| a * b).sum::<f32>() + self.dec_b[0];
+        (
+            logit,
+            DeepCache {
+                g: g.clone(),
+                enc,
+                layers: caches,
+                pooled,
+                mask: mask.to_vec(),
+                n_active: cnt,
+            },
+        )
+    }
+
+    pub fn backward(&self, c: &DeepCache, dlogit: f32) -> DeepGrads {
+        let cfg = &self.cfg;
+        let l = cfg.slots;
+        let d = cfg.d;
+        let ff = cfg.d_ff;
+        let mut g = DeepGrads {
+            wf: vec![0f32; FLAGS * d],
+            bf: vec![0f32; d],
+            ws: vec![0f32; cfg.enc_hops.max(1) * d * d],
+            wn: vec![0f32; cfg.enc_hops.max(1) * d * d],
+            bh: vec![0f32; cfg.enc_hops.max(1) * d],
+            layers: (0..cfg.layers).map(|_| DeepLayer::zeros(d, ff)).collect(),
+            dec_w: vec![0f32; d],
+            dec_b: vec![0f32; 1],
+        };
+        for j in 0..d {
+            g.dec_w[j] += dlogit * c.pooled[j];
+        }
+        g.dec_b[0] += dlogit;
+        // pooled = mean over the active slots of the last block's output
+        let mut dh = vec![0f32; l * d];
+        let n_act = c.n_active.max(1) as f32;
+        for j in 0..d {
+            let dpool = dlogit * self.dec_w[j];
+            for i in 0..l {
+                if c.mask[i] != 0 {
+                    dh[i * d + j] = dpool / n_act;
+                }
+            }
+        }
+        for li in (0..cfg.layers).rev() {
+            let cy = &c.layers[li];
+            let lay = &self.layers[li];
+            let gl = &mut g.layers[li];
+            let mut dh_mid = dh.clone();
+            let dh2 = mm_bwd(&cy.h2, l, ff, &lay.w2, d, &dh, &mut gl.w2);
+            for i in 0..l {
+                for j in 0..d {
+                    gl.b2[j] += dh[i * d + j];
+                }
+            }
+            let dh1: Vec<f32> = dh2.iter().zip(&cy.h1).map(|(dy, x)| dy * silu_bwd_v(*x)).collect();
+            let dln = mm_bwd(&cy.ln.0, l, d, &lay.w1, ff, &dh1, &mut gl.w1);
+            for i in 0..l {
+                for j in 0..ff {
+                    gl.b1[j] += dh1[i * ff + j];
+                }
+            }
+            let dh_ln = ln_bwd(
+                &cy.h_mid, l, d, &lay.ln2_w, &cy.ln.1, &cy.ln.2, &dln, &mut gl.ln2_w, &mut gl.ln2_b,
+            );
+            for i in 0..dh_mid.len() {
+                dh_mid[i] += dh_ln[i];
+            }
+            // self-attention: queries and keys/values are the same tensor
+            let (dq, dkv) = attn_bwd(
+                d, cfg.heads, &cy.a, &dh_mid, &lay.ln1_w, &lay.ln1_b, &lay.wq, &lay.wk, &lay.wv,
+                &lay.wo, &mut gl.ln1_w, &mut gl.ln1_b, &mut gl.wq, &mut gl.wk, &mut gl.wv,
+                &mut gl.wo,
+            );
+            for i in 0..dh.len() {
+                dh[i] = dh_mid[i] + dq[i] + dkv[i];
+            }
+        }
+        enc_backward(
+            d, l, cfg.enc_hops.max(1), &self.ws, &self.wn, &c.enc, &c.g, &dh, &mut g.wf,
+            &mut g.bf, &mut g.ws, &mut g.wn, &mut g.bh,
+        );
+        g
+    }
+}

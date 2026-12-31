@@ -2,7 +2,7 @@
 
 use ffhq_diffusion_rs::k2::graph::{gen_split, Sample, MAX_NODES, TRAIN};
 use ffhq_diffusion_rs::k2::model::{
-    bce_grad, bce_with_logits, Cln0, Cln0Config, Looped, LoopedConfig,
+    bce_grad, bce_with_logits, Cln0, Cln0Config, Deep, DeepConfig, Looped, LoopedConfig,
 };
 use ffhq_diffusion_rs::k2::data;
 use ffhq_diffusion_rs::unet::Rng;
@@ -227,6 +227,201 @@ fn looped_can_overfit_a_tiny_batch() {
         best < first * 0.85,
         "loss did not fall: first {first}, best {best}"
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// Deep Transformer baseline (Cycle 006): a non-recurrent stack of independent blocks.
+// ---------------------------------------------------------------------------------------
+
+#[test]
+fn deep_transformer_can_overfit_a_tiny_batch() {
+    // the same deterministic 16-example batch, seeds and 80-step criterion as the two
+    // recurrent fit tests
+    let mut rng = Rng::new(5);
+    let (samples, _) = gen_split(&mut rng, &TRAIN, 16);
+    let cfg = DeepConfig {
+        slots: 32,
+        d: 32,
+        heads: 4,
+        layers: 4,
+        d_ff: 64,
+        enc_hops: 4,
+    };
+    let mut m = Deep::init(cfg, 7);
+    let mut flat = m.to_flat();
+    let mut mm = vec![0f32; flat.len()];
+    let mut vv = vec![0f32; flat.len()];
+    let mut enc_rng = Rng::new(11);
+    let encoded: Vec<(data::GraphInput, f32)> = samples
+        .iter()
+        .map(|s| {
+            let map = data::random_slot_map(&mut enc_rng, s.n);
+            (data::encode_graph(s, &map).unwrap(), s.label as u8 as f32)
+        })
+        .collect();
+
+    let mut first = 0f32;
+    let mut best = f32::INFINITY;
+    let mut last = 0f32;
+    for step in 1..=80 {
+        let mut acc = vec![0f32; flat.len()];
+        let mut loss = 0f32;
+        for (g, y) in &encoded {
+            let (logit, cache) = m.forward(g);
+            loss += bce_with_logits(logit, *y);
+            let gr = m.backward(&cache, bce_grad(logit, *y)).to_flat();
+            for i in 0..acc.len() {
+                acc[i] += gr[i];
+            }
+        }
+        let n = encoded.len() as f32;
+        loss /= n;
+        for a in acc.iter_mut() {
+            *a /= n;
+        }
+        let norm = acc.iter().map(|g| g * g).sum::<f32>().sqrt();
+        if norm > 1.0 {
+            let k = 1.0 / norm;
+            for a in acc.iter_mut() {
+                *a *= k;
+            }
+        }
+        if step == 1 {
+            first = loss;
+        }
+        if loss < best {
+            best = loss;
+        }
+        last = loss;
+        ffhq_diffusion_rs::llm_model::adamw_step(
+            &mut flat, &acc, &mut mm, &mut vv, step, 1e-3, 0.9, 0.999, 1e-8, 0.0,
+        );
+        m = Deep::from_flat(cfg, &flat);
+    }
+    println!("deep overfit: loss {first:.4} -> best {best:.4} (last {last:.4}) over 80 steps");
+    assert!(
+        best < first * 0.85,
+        "loss did not fall: first {first}, best {best}"
+    );
+}
+
+#[test]
+fn deep_gradients_match_finite_differences() {
+    let cfg = DeepConfig {
+        slots: 4,
+        d: 8,
+        heads: 2,
+        layers: 2,
+        d_ff: 12,
+        enc_hops: 2,
+    };
+    let m = Deep::init(cfg, 3);
+    let g0 = tiny_graph(cfg.slots, 17);
+    let target = 1.0f32;
+    let (logit, cache) = m.forward(&g0);
+    let gr = m.backward(&cache, bce_grad(logit, target)).to_flat();
+    let flat = m.to_flat();
+    assert_eq!(gr.len(), flat.len(), "grad and param lengths");
+    assert!(gr.iter().all(|v| v.is_finite()), "non-finite gradient");
+
+    let eps = 1e-2f32;
+    let mut worst = 0f32;
+    let mut worst_i = 0usize;
+    for i in (0..flat.len()).step_by(29) {
+        let mut p1 = flat.clone();
+        p1[i] += eps;
+        let mut p2 = flat.clone();
+        p2[i] -= eps;
+        let l1 = bce_with_logits(Deep::from_flat(cfg, &p1).forward(&g0).0, target);
+        let l2 = bce_with_logits(Deep::from_flat(cfg, &p2).forward(&g0).0, target);
+        let num = (l1 - l2) / (2.0 * eps);
+        let d = (num - gr[i]).abs();
+        if d > worst {
+            worst = d;
+            worst_i = i;
+        }
+    }
+    println!("deep finite diff: worst abs diff {worst:.2e} at param {worst_i}");
+    assert!(worst < 2e-2, "gradient mismatch {worst} at {worst_i}");
+}
+
+#[test]
+fn deep_parameter_roundtrip_and_forward() {
+    let cfg = DeepConfig {
+        slots: 32,
+        d: 16,
+        heads: 4,
+        layers: 3,
+        d_ff: 32,
+        enc_hops: 4,
+    };
+    let m = Deep::init(cfg, 5);
+    let flat = m.to_flat();
+    assert_eq!(flat.len(), m.n_params(), "flat length equals n_params");
+    let back = Deep::from_flat(cfg, &flat);
+    assert_eq!(back.to_flat(), flat, "to_flat/from_flat round-trip");
+    assert_eq!(back.layers.len(), 3, "three independent blocks");
+    // the blocks must not be weight-shared: perturb one block and the logit changes
+    let (s, map) = invariance_fixture();
+    let g = data::encode_graph(&s, &map).unwrap();
+    let (l0, _) = m.forward(&g);
+    assert!(l0.is_finite());
+    let mut flat2 = flat.clone();
+    // first layer's wq starts after the encoder (wf 3d, bf d, ws hops*d*d, wn hops*d*d, bh hops*d)
+    let d = cfg.d;
+    let enc_len = 3 * d + d + 2 * cfg.enc_hops * d * d + cfg.enc_hops * d;
+    let layer_len = 4 * d + 4 * d * d + d * cfg.d_ff + cfg.d_ff + cfg.d_ff * d + d;
+    flat2[enc_len + 2 * d] += 0.5; // layer 0 ln1_w[0] -> layer 0 wq region starts at +2d
+    let m2 = Deep::from_flat(cfg, &flat2);
+    let (l1, _) = m2.forward(&g);
+    assert!((l0 - l1).abs() > 0.0, "block 0 parameters affect the output");
+    // and a change in the LAST block is independent of the first block's parameters
+    let mut flat3 = flat.clone();
+    flat3[enc_len + 2 * layer_len + 2 * d] += 0.5;
+    let m3 = Deep::from_flat(cfg, &flat3);
+    let (l3, _) = m3.forward(&g);
+    assert!((l0 - l3).abs() > 0.0, "last block parameters affect the output");
+}
+
+#[test]
+fn deep_is_invariant_to_slot_permutation() {
+    let cfg = DeepConfig {
+        slots: 32,
+        d: 32,
+        heads: 4,
+        layers: 4,
+        d_ff: 64,
+        enc_hops: 4,
+    };
+    let m = Deep::init(cfg, 7);
+    let (s, map) = invariance_fixture();
+    let g = data::encode_graph(&s, &map).unwrap();
+    let p = fixed_perm();
+    let gp = permute_graph(&g, &p);
+    let (l1, _) = m.forward(&g);
+    let (l2, _) = m.forward(&gp);
+    println!(
+        "deep permutation: logit {l1:.6} vs {l2:.6}, |diff| {:.2e}",
+        (l1 - l2).abs()
+    );
+    assert!(l1.is_finite() && l2.is_finite());
+    assert!(
+        (l1 - l2).abs() < 1e-4,
+        "Deep logit must not change under a slot permutation (diff {:.2e})",
+        (l1 - l2).abs()
+    );
+    // the shared encoder is the same one the recurrent models use
+    let h1 = m.encode(&g);
+    let h2 = m.encode(&gp);
+    let d = cfg.d;
+    let mut worst = 0f32;
+    for i in 0..MAX_NODES {
+        for t in 0..d {
+            worst = worst.max((h2[p[i] * d + t] - h1[i * d + t]).abs());
+        }
+    }
+    println!("deep encoder equivariance: worst |diff| {worst:.2e}");
+    assert!(worst < 1e-5, "deep encoder must be equivariant (worst {worst:.2e})");
 }
 
 /// The looped Transformer's manual backward, checked the same way.

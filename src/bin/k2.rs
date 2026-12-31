@@ -10,7 +10,7 @@
 use ffhq_diffusion_rs::k2::data;
 use ffhq_diffusion_rs::k2::graph::{self, Sample, SplitSpec};
 use ffhq_diffusion_rs::k2::model::{
-    bce_grad, bce_with_logits, Cln0, Cln0Config, Looped, LoopedConfig,
+    bce_grad, bce_with_logits, Cln0, Cln0Config, Deep, DeepConfig, Looped, LoopedConfig,
 };
 use ffhq_diffusion_rs::print_version;
 use ffhq_diffusion_rs::unet::Rng;
@@ -61,6 +61,7 @@ fn run() -> Result<(), String> {
     let mut cycles = 8usize;
     let mut d_ff = 256usize;
     let mut eval_every = 200usize;
+    let mut layers = 4usize;
     let mut i = 1usize;
     while i < argv.len() {
         match argv[i].as_str() {
@@ -132,6 +133,10 @@ fn run() -> Result<(), String> {
                 i += 1;
                 d_ff = arg(&argv, &i, "--ff")?.parse().map_err(|_| "bad --ff".to_string())?;
             }
+            "--layers" => {
+                i += 1;
+                layers = arg(&argv, &i, "--layers")?.parse().map_err(|_| "bad --layers".to_string())?;
+            }
             "--eval-every" => {
                 i += 1;
                 eval_every = arg(&argv, &i, "--eval-every")?.parse().map_err(|_| "bad --eval-every".to_string())?;
@@ -181,7 +186,18 @@ fn run() -> Result<(), String> {
                     };
                     train_looped(&data_file, &out, cfg, steps, batch, lr, seed, eval_every)
                 }
-                other => Err(format!("--model must be cln0 or looped, got {other}")),
+                "deep" => {
+                    let cfg = DeepConfig {
+                        slots: 32,
+                        d,
+                        heads,
+                        layers,
+                        d_ff,
+                        enc_hops: 4,
+                    };
+                    train_deep(&data_file, &out, cfg, steps, batch, lr, seed, eval_every)
+                }
+                other => Err(format!("--model must be cln0, looped or deep, got {other}")),
             }
         }
         other => Err(format!("unknown command: {other}\n{}", usage())),
@@ -488,6 +504,114 @@ fn train_looped(
     let mut buf = Vec::with_capacity(24 + flat.len() * 4);
     buf.extend_from_slice(b"K2W1");
     for v in [cfg.slots, data::FLAGS, cfg.d, 0, cfg.heads, cfg.cycles, cfg.d_ff] {
+        buf.extend_from_slice(&(v as u32).to_le_bytes());
+    }
+    for v in &flat {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+    std::fs::write(&path, &buf).map_err(|e| format!("write {path}: {e}"))?;
+    println!("wrote {path}");
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn train_deep(
+    data_dir: &str,
+    out: &str,
+    cfg: DeepConfig,
+    steps: usize,
+    batch: usize,
+    lr: f32,
+    seed: u64,
+    eval_every: usize,
+) -> Result<(), String> {
+    let mut enc_rng = Rng::new(seed ^ 0x5eed);
+    let train = load_split(&format!("{data_dir}/train.bin"), &mut enc_rng)?;
+    let val = load_split(&format!("{data_dir}/val.bin"), &mut enc_rng)?;
+    let test = load_split(&format!("{data_dir}/test.bin"), &mut enc_rng)?;
+    println!(
+        "deep: d {} heads {} layers {} ff {} — {} params; train {} val {} test {}",
+        cfg.d,
+        cfg.heads,
+        cfg.layers,
+        cfg.d_ff,
+        Deep::init(cfg, seed).n_params(),
+        train.len(),
+        val.len(),
+        test.len()
+    );
+    let mut m = Deep::init(cfg, seed);
+    let mut flat = m.to_flat();
+    let mut mm = vec![0f32; flat.len()];
+    let mut vv = vec![0f32; flat.len()];
+    let mut rng = Rng::new(seed ^ 0x9e3779b97f4a7c15);
+    let mut order: Vec<usize> = (0..train.len()).collect();
+    let mut cursor = order.len();
+    let mut acc = vec![0f32; flat.len()];
+    let t0 = std::time::Instant::now();
+
+    let acc_of = |m: &Deep, set: &[Ex]| -> f32 {
+        let mut ok = 0usize;
+        for (g, y) in set {
+            let (logit, _) = m.forward(g);
+            let pred = if logit > 0.0 { 1.0 } else { 0.0 };
+            if (pred - *y).abs() < 0.5 {
+                ok += 1;
+            }
+        }
+        ok as f32 / set.len().max(1) as f32
+    };
+
+    for step in 1..=steps {
+        for a in acc.iter_mut() {
+            *a = 0f32;
+        }
+        let mut loss = 0f32;
+        for _ in 0..batch {
+            if cursor >= order.len() {
+                for i in (1..order.len()).rev() {
+                    let j = rng.below(i + 1);
+                    order.swap(i, j);
+                }
+                cursor = 0;
+            }
+            let idx = order[cursor];
+            cursor += 1;
+            let (g, y) = &train[idx];
+            let (logit, cache) = m.forward(g);
+            loss += bce_with_logits(logit, *y);
+            let gr = m.backward(&cache, bce_grad(logit, *y)).to_flat();
+            for i in 0..acc.len() {
+                acc[i] += gr[i];
+            }
+        }
+        let n = batch as f32;
+        for a in acc.iter_mut() {
+            *a /= n;
+        }
+        ffhq_diffusion_rs::llm_model::adamw_step(
+            &mut flat, &acc, &mut mm, &mut vv, step, lr, 0.9, 0.999, 1e-8, 0.01,
+        );
+        m = Deep::from_flat(cfg, &flat);
+        if step % eval_every == 0 || step == steps {
+            let tr = acc_of(&m, &train[..train.len().min(2000)]);
+            let va = acc_of(&m, &val);
+            println!(
+                "step {step:5}  loss {:.4}  train acc {:.3}  val acc {:.3}  {:.1} s",
+                loss / n,
+                tr,
+                va,
+                t0.elapsed().as_secs_f64()
+            );
+        }
+    }
+    let te = acc_of(&m, &test);
+    println!("test acc {te:.3} ({} samples)", test.len());
+    std::fs::create_dir_all(out).map_err(|e| format!("mkdir {out}: {e}"))?;
+    let path = format!("{out}/deep.bin");
+    let mut buf = Vec::with_capacity(24 + flat.len() * 4);
+    buf.extend_from_slice(b"K2W1");
+    for v in [cfg.slots, data::FLAGS, cfg.d, cfg.layers, cfg.heads, 0, cfg.d_ff] {
         buf.extend_from_slice(&(v as u32).to_le_bytes());
     }
     for v in &flat {

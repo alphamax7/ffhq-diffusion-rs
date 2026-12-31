@@ -145,6 +145,22 @@ block (`H += Attn(LN(H), H, H)`, `H += MLP(LN(H))`, masked to the active slots) 
 mask, same head as CLN-0; the block weights are shared across cycles (full BPTT), which is
 the point of the comparison.
 
+## Step 5: Deep Transformer baseline (Cycle 006)
+
+`Deep` — the non-recurrent baseline: the same shared equivariant encoder, then `layers`
+ordinary Transformer blocks, each with its **own** parameters (no weight sharing across
+depth), the same masked attention and MLP as the looped model, then the same masked
+mean readout and BCE-with-logits target.
+
+`DeepConfig { slots, d, heads, layers, d_ff, enc_hops }`; `Deep::to_flat/from_flat`
+round-trip every parameter, `Deep::encode(&GraphInput)` exposes `H` for the equivariance
+test. At d 32, heads 4, layers 4, ff 64, enc_hops 4: 42 145 parameters. `k2 train
+--model deep [--layers N]` trains it the same way as the other two models.
+
+Tests: `deep_transformer_can_overfit_a_tiny_batch` (same 16-example batch, seeds and
+80-step / 85 % criterion), `deep_gradients_match_finite_differences`,
+`deep_is_invariant_to_slot_permutation`, `deep_parameter_roundtrip_and_forward`.
+
 ## Running it
 
 ```
@@ -152,6 +168,7 @@ cargo run --release --bin k2 -- gen   --out k2data --seed 1
 cargo run --release --bin k2 -- stats --data k2data/test.bin
 cargo run --release --bin k2 -- train --data k2data --out runs/k2_cln0 --model cln0 --steps 2000
 cargo run --release --bin k2 -- train --data k2data --out runs/k2_looped --model looped --steps 2000
+cargo run --release --bin k2 -- train --data k2data --out runs/k2_deep --model deep --steps 2000
 cargo test --release --test k2 -- --nocapture
 cargo test --release --test k2_model -- --nocapture
 ```
