@@ -161,6 +161,18 @@ rule below is enforced for `core` (std only) and `tensor` (core + gpu) by
 `tests/architecture.rs`. The F02 tensor invariants are written down in
 `docs/TENSOR_CONTRACT.md`.
 
+**F03 note.** The autograd layer is built as `autograd/{graph,ops,engine}` (rather than
+`autograd/{graph,engine}`): `graph.rs` holds the tape and the recording API
+(`Op`/`Node`/`Saved`/`Var`/`Graph`), `ops.rs` the pure host forward/VJP maths and
+`engine.rs` the topological backward. The `no_grad` sketch in §4.5 is **not**
+implemented as a scoped global flag: the explicit `Graph` is the recording context, so
+"do not record" is spelled `Tensor` or `Graph::detach`; there is no thread-local or
+process-global grad mode. F03's differentiable ops are **host only** — a `Var` holds a
+`Tensor<'static>` and no device kernel exists yet, so device-resident autograd and CPU vs
+CUDA parity wait for F05 (functional ops) and F11 (backend split). `autograd` imports
+`core` and `tensor` only; the rule is enforced by `tests/autograd.rs` (the F02
+`tests/architecture.rs` file is left unchanged). Details: `docs/AUTOGRAD_CONTRACT.md`.
+
 Forbidden edges, enforced by review in every task from F02 on:
 
 - `core` importing anything else; `backend` importing `tensor`/`functional`/`nn`/`models`;

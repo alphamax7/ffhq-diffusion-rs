@@ -12,6 +12,7 @@
 //! - [`prof`]: optional per-op profiling (`FFHQ_PROFILE=1`)
 //! - [`progress`]: zero-dependency tqdm-style progress bar
 
+pub mod autograd;
 pub mod bpe;
 pub mod cli;
 pub mod ckpt;
