@@ -16,7 +16,7 @@ fn with_candidate_edit(m: &mut Json, idx: usize, key: &str, value: Json) {
         for (k, v) in o.iter_mut() {
             if k == "candidates" {
                 if let Json::Arr(a) = v {
-                    a[idx].set(key, value);
+                    a[idx].set(key, value.clone());
                 }
             }
         }

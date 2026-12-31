@@ -267,9 +267,9 @@ fn audit_dir_writes_a_report_and_regen_matches() {
     assert_eq!(rep.splits[0].name, "train");
     assert_eq!(rep.splits[1].name, "val");
     assert!(rep.splits[0].problems().is_empty());
-    let regen = rep.regen.expect("regen check requested");
+    let regen = rep.regen.as_ref().expect("regen check requested");
     assert_eq!(regen.len(), 2);
-    for (name, n, bad) in &regen {
+    for (name, n, bad) in regen.iter() {
         assert_eq!(*bad, 0, "{name}: regeneration must reproduce the file");
         assert_eq!(*n, 16);
     }
