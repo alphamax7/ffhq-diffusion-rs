@@ -224,6 +224,17 @@ engine}.rs` under the same rules as the F03 set, and `Saved` gained `Norm`, `Met
 parameters). No production model is touched. Details: `docs/LAYERS_CONTRACT.md` and
 `docs/AUTOGRAD_CONTRACT.md` §10.
 
+**F07 note.** The layer is `optim/{mod,grad,adamw,clip,sched,ema}`: a named `Gradients`
+buffer, `AdamW`, `global_norm`/`clip_grad_norm`, four `LrSchedule`s and an `Ema`. F03's
+leaves are owned by the graph, so a gradient could not find its parameter: F07 added an
+**opaque leaf tag** (`Graph::leaf_tagged`, `Node::tag`, `Graph::grad_at`) and
+`Parameter::as_graph_leaf` now tags its leaf with `Parameter::id()`;
+`Gradients::from_graph` sums the gradients of every leaf of a parameter. That is the only
+autograd change and it is additive — `Graph::leaf` is unchanged. Every update is a host
+loop: no framework parameter is a device tensor yet, so there is no device path and no
+CPU-vs-CUDA parity claim; the legacy device kernels and every binary stay untouched.
+Details: `docs/OPTIM_CONTRACT.md`.
+
 Forbidden edges, enforced by review in every task from F02 on:
 
 - `core` importing anything else; `backend` importing `tensor`/`functional`/`nn`/`models`;

@@ -135,11 +135,16 @@ impl Parameter {
     /// snapshot: a backward pass writes the gradient into the graph, not into the
     /// parameter. Writing an update back is [`Parameter::copy_from_slice`]; applying
     /// gradients is F07's optimizer job.
+    ///
+    /// The leaf is **tagged** with [`Parameter::id`] (F07), so
+    /// `optim::Gradients::from_graph` can find the gradient of every leaf a
+    /// parameter produced without any layer having to hand out its leaf handles. The tag
+    /// changes nothing about the value, the shape or the gradient.
     pub fn as_graph_leaf(&self, graph: &mut Graph) -> Result<Var> {
         let t = self.tensor()?;
         let copy = Tensor::from_vec(t.shape().clone(), t.host_data()?.to_vec())?;
         drop(t);
-        Ok(graph.leaf(copy, self.requires_grad))
+        Ok(graph.leaf_tagged(copy, self.requires_grad, self.id()))
     }
 
     /// Whether `other` is a handle to the same parameter (tied weights).

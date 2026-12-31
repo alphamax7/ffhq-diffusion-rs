@@ -173,6 +173,10 @@ pub struct Node {
     pub(crate) shape: Shape,
     pub(crate) requires_grad: bool,
     pub(crate) saved: Saved,
+    /// An opaque caller-chosen tag on a leaf (F07). `None` for every non-leaf and for
+    /// a leaf made with [`Graph::leaf`]. A `Parameter` tags its leaf with its own
+    /// identity so an optimizer can find the gradient of the leaf that came from it.
+    pub(crate) tag: Option<usize>,
 }
 
 impl Node {
@@ -200,6 +204,15 @@ impl Node {
     /// The saved backward context (empty after backward released it).
     pub fn saved(&self) -> &Saved {
         &self.saved
+    }
+
+    /// The caller's tag on a leaf (`None` for a non-leaf and for an untagged leaf).
+    ///
+    /// The tag is opaque to the engine: it never affects a gradient, it is only a way
+    /// for the caller to recognise the leaf afterwards (F07 uses it to map a leaf back
+    /// to the `Parameter` it was made from).
+    pub fn tag(&self) -> Option<usize> {
+        self.tag
     }
 }
 
@@ -329,6 +342,15 @@ impl Graph {
         Ok(self.grads.get(v.node).and_then(|g| g.as_ref()))
     }
 
+    /// The gradient of the node with this id after a backward pass, or `None` when no
+    /// gradient reached it (or the id is not a node of this graph).
+    ///
+    /// The id-indexed form of [`Graph::grad`]: it is what a caller that kept only a
+    /// [`NodeId`] (for example a tagged leaf, see [`Node::tag`]) uses.
+    pub fn grad_at(&self, id: NodeId) -> Option<&Tensor<'static>> {
+        self.grads.get(id).and_then(|g| g.as_ref())
+    }
+
     // ---- recording -----------------------------------------------------------------
 
     /// A leaf: an input, a parameter or a constant.
@@ -342,6 +364,23 @@ impl Graph {
     /// such a graph can neither record an operation nor be backwarded again, so the
     /// new leaf stays inert.
     pub fn leaf(&mut self, tensor: Tensor<'static>, requires_grad: bool) -> Var {
+        self.leaf_inner(tensor, requires_grad, None)
+    }
+
+    /// A leaf that carries an opaque `tag` (F07).
+    ///
+    /// Same as [`Graph::leaf`] plus a caller-chosen identity stored on the node and
+    /// readable with [`Node::tag`]. `nn::Parameter::as_graph_leaf` tags its leaf
+    /// with the parameter's id, which is how `optim::Gradients::from_graph`
+    /// finds the gradient belonging to a parameter without changing any layer.
+    ///
+    /// The tag is metadata only: it changes no value, no shape and no gradient, and a
+    /// graph made without tags behaves exactly as it did before F07.
+    pub fn leaf_tagged(&mut self, tensor: Tensor<'static>, requires_grad: bool, tag: usize) -> Var {
+        self.leaf_inner(tensor, requires_grad, Some(tag))
+    }
+
+    fn leaf_inner(&mut self, tensor: Tensor<'static>, requires_grad: bool, tag: Option<usize>) -> Var {
         let shape = tensor.shape().clone();
         let id = self.nodes.len();
         self.nodes.push(Node {
@@ -350,6 +389,7 @@ impl Graph {
             shape,
             requires_grad,
             saved: Saved::None,
+            tag,
         });
         self.grads.push(None);
         Var { tensor, node: id, requires_grad, graph: self.token.clone() }
@@ -743,6 +783,7 @@ impl Graph {
             shape,
             requires_grad,
             saved,
+            tag: None,
         });
         self.grads.push(None);
         Ok(Var { tensor, node: id, requires_grad, graph: self.token.clone() })

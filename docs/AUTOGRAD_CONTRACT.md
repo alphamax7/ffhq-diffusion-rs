@@ -307,3 +307,22 @@ in `grad_new_autograd_ops_match_finite_differences` (tolerance 2e-3, step 1e-3).
 
 The limitation list in §7 is unchanged by F06: still host only, still no device
 implementation, still no higher-order gradients, still no model migration.
+
+## 11. Leaf tags (F07)
+
+F07 needed a way to find, after a backward pass, the gradient belonging to a particular
+`Parameter`, without changing any layer. F03's leaves are owned by the graph and a layer
+creates its leaf internally, so the leaf now carries an **opaque caller tag**:
+
+* `Graph::leaf_tagged(tensor, requires_grad, tag)` — same as `Graph::leaf` plus a
+  `usize` stored on the node;
+* `Node::tag() -> Option<usize>` — the tag (`None` for every non-leaf and for a leaf made
+  with `Graph::leaf`, which is unchanged);
+* `Graph::grad_at(node_id) -> Option<&Tensor<'static>>` — the id-indexed form of
+  `Graph::grad`.
+
+`Parameter::as_graph_leaf` tags its leaf with `Parameter::id()`, and
+`optim::Gradients::from_graph` sums the gradients of every leaf carrying a parameter's id.
+The tag is metadata only: it enters no value, no shape, no gradient and no backward rule,
+it adds no field to `Var`, and every F03/F05/F06 test passes unchanged. `Node::tag` is
+the only addition to the `Node` API and `Graph::leaf` still produces untagged leaves.

@@ -9,6 +9,7 @@
 //! - [`llm`]: LLM building blocks (RMSNorm, RoPE, SwiGLU, softmax, cross-entropy)
 //! - [`llm_model`]: tiny decoder-only LLM (RMSNorm/RoPE/causal attention/SwiGLU)
 //! - [`jepa`]: experimental JEPA side loss for the LLM (predictor MLP + cosine loss)
+//! - [`optim`]: optimizers, gradient clipping, LR schedules and EMA (F07)
 //! - [`prof`]: optional per-op profiling (`FFHQ_PROFILE=1`)
 //! - [`progress`]: zero-dependency tqdm-style progress bar
 
@@ -27,6 +28,7 @@ pub mod kernels;
 pub mod llm;
 pub mod llm_model;
 pub mod nn;
+pub mod optim;
 pub mod prof;
 pub mod progress;
 pub mod tensor;
