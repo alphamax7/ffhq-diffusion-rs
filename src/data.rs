@@ -9,6 +9,33 @@
 //! u32     h, w, c
 //! count * h * w * c bytes of uint8 RGB, row-major, HWC
 //! ```
+//!
+//! ## Framework data layer (F08)
+//!
+//! This file is the root of the `data` module (layer L7'). The legacy reader below is
+//! unchanged and keeps its path. The F08 abstractions live in the submodules:
+//!
+//! - [`dataset`] — the `Dataset` trait, `Sample`, `Input`, the typed `Target`, `Split`
+//! - [`sampler`] — the splitmix64 RNG, `Sequential` and the seeded `Shuffled` sampler
+//! - [`batch`] — `Batch` and its tensor views
+//! - [`dataloader`] — `DataLoader`: batching, `drop_last`, cursor resume
+//! - [`provenance`] — dataset identity, `SplitPlan`, `DataProvenance`, content digests
+//! - [`token`] — token-sequence dataset (in memory and file-backed `TOKD1` streaming)
+//! - [`structured`] — supervised structured examples
+//! - [`k2_adapters`] — the K2 graph adapter and its migration plan
+//! - [`ffhq_adapter`] — the FFHQ image adapter and its migration plan
+//!
+//! See `docs/DATA_CONTRACT.md`.
+
+pub mod batch;
+pub mod dataloader;
+pub mod dataset;
+pub mod ffhq_adapter;
+pub mod k2_adapters;
+pub mod provenance;
+pub mod sampler;
+pub mod structured;
+pub mod token;
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};

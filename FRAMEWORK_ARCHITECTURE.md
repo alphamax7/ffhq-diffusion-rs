@@ -117,8 +117,9 @@ src/
   optim/                     L7 — depends on core, tensor, nn
     adamw.rs  sched.rs  clip.rs  ema.rs
 
-  data/                      L7' — depends on core, tensor only
-    dataset.rs  sampler.rs  batch.rs  dataloader.rs  k2_adapters.rs
+  data/                      L7' — depends on core, tensor (see the F08 note: the digest
+    dataset.rs  sampler.rs  batch.rs  dataloader.rs  provenance.rs    uses k2::sha256, and
+    token.rs  structured.rs  k2_adapters.rs  ffhq_adapter.rs         the K2 adapter k2::data)
 
   train/                     L8 — depends on nn, optim, data, checkpoint
     trainer.rs  metrics.rs  callbacks.rs  seed.rs
@@ -234,6 +235,24 @@ autograd change and it is additive — `Graph::leaf` is unchanged. Every update 
 loop: no framework parameter is a device tensor yet, so there is no device path and no
 CPU-vs-CUDA parity claim; the legacy device kernels and every binary stay untouched.
 Details: `docs/OPTIM_CONTRACT.md`.
+
+**F08 note.** The layer is `data/{dataset,sampler,batch,dataloader,provenance,token,
+structured,k2_adapters,ffhq_adapter}` under the **existing** `src/data.rs` module root
+(the legacy `FFHQ64B\0` reader keeps its path and its behaviour; it gains only the
+`pub mod` declarations). One trait, `data::dataset::Dataset` (`len`, `get(&self)`,
+`identity`, `split`), serves an in-memory structured dataset, a token-sequence dataset
+(memory or file-backed `TOKD1` streaming) and both on-disk adapters. `Target` is a typed
+enum (`Class`, `NextToken`, `Regression`, `Structured`) so the task semantics survive the
+dataset boundary; `DataLoader` batches with `drop_last` and a resumable cursor, never
+reads the whole dataset, and refuses a cross-split or misaligned sample. Reproducibility
+is a `DataProvenance` value (identity/hash, split, sampler seed, epoch, cursor,
+preprocessing, generator version) with a canonical text form, plus a disjoint `SplitPlan`.
+Two additive edges beyond the L7' rule `core, tensor`: `crate::k2::sha256` (the crate's
+single SHA-256, a pure host utility, used for the streaming digest) and, in
+`k2_adapters.rs` only, `crate::k2::{graph,data}` — so the `K2D1` byte format keeps one
+implementation, as §3.2 intends. No prefetch is implemented (single-threaded, no
+measurement to justify it); no CUDA symbol, no `unsafe`, no global state. Details:
+`docs/DATA_CONTRACT.md`.
 
 Forbidden edges, enforced by review in every task from F02 on:
 
