@@ -1182,7 +1182,7 @@ impl AuditReport {
         match self.generation_seed {
             Some(s) => prov.set("generation_seed", Json::uint(s)),
             None => prov.set("generation_seed", Json::Null),
-        }
+        };
         let mut ss = Json::arr();
         for (name, state) in &self.split_start_states {
             let mut e = Json::obj();
@@ -1276,7 +1276,7 @@ impl AuditReport {
             s.push_str("adversarial slices: none found (run k2 gen)\n");
         }
         s.push_str(&format!(
-            "provenance: command {:?}, env {}, commit {}, generation seed {:?}\n",
+            "provenance: command {:?}, env {}, commit {:?}, generation seed {:?}\n",
             self.command, self.environment, self.commit, self.generation_seed
         ));
         for n in &self.notes {
