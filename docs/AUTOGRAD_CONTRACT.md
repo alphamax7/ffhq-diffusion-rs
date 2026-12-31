@@ -245,3 +245,65 @@ The JEPA predictor parity check (the same forward and backward computed twice �
 the hand-written `jepa::predictor` code, once by the autograd graph) agrees to
 `1.2e-10` on the forward value, `1.2e-10` on `dx` and `5.6e-9` on the parameter
 gradients; the difference is summation order in f32, not a formula difference.
+
+---
+
+## 10. F06 extension — the ten ops the layer set needed
+
+F06 (`docs/LAYERS_CONTRACT.md`) builds `Linear`, `Embedding`, `RmsNorm`, `LayerNorm`,
+`Silu`, `SwiGlu`, a residual block, causal multi-head self-attention, `RoPE` and a
+sequential container on this tape. F03's eight ops cannot express a softmax, a
+normalisation, a gather or a permutation, so F06 adds ten more, under exactly the same
+rules (pure host forward and VJP in `ops.rs`; no driver call; no global state; the
+`autograd_layer_source_rules` check still passes).
+
+| op | graph method | parents | saved | forward | VJP |
+| --- | --- | --- | --- | --- | --- |
+| `MulScalar` | `mul_scalar(a, s)` | 1 | `Scalar(s)` | `s·x` | `s·g` |
+| `Permute` | `permute(a, dims)` | 1 | `Meta(in_shape, dims)` | `dims[k]` = the input axis that becomes output axis `k` | the inverse permutation of `g` |
+| `Bmm` | `bmm(a, b)` | 2 | `Two(a, b)` | `[batch, m, k] @ [batch, k, n]` | per-batch `g bᵀ`, `aᵀ g` |
+| `Softmax` | `softmax(a)` | 1 | `One(y)` | softmax over the last axis | `y·(g − Σ g·y)` |
+| `Mask` | `mask(a, &mask)` | 1 | `One(mask)` | `x + mask` (`0` / `-inf`) | `g` where the mask is finite, else `0` |
+| `AddBias` | `add_bias(a, b)` | 2 | `Shape(x)` | `y[i,j] = x[i,j] + b[j]` | `dx = g`, `db[j] = Σ_i g[i,j]` |
+| `Gather` | `gather(w, idx)` | 1 | `Meta(w_shape, idx)` | `y[i,:] = w[idx[i],:]` | scatter-add the rows of `g` |
+| `RmsNorm` | `rms_norm(x, w, eps)` | 2 | `Norm { x, w, b: None, eps }` | `x·rsqrt(mean(x²)+eps)·w` | see below |
+| `LayerNorm` | `layer_norm(x, w, b, eps)` | 3 | `Norm { x, w, b: Some(b), eps }` | `(x−μ)·rsqrt(σ²+eps)·w + b` | see below |
+| `Rope` | `rope(x, cos, sin)` | 1 | `Two(cos, sin)` | split-half rotation | the transpose of the rotation |
+
+`Saved` gained three variants: `Norm { x, w, b, eps }`, `Meta(Shape, Vec<usize>)` and
+`Scalar(f32)`. The `eps` is saved on the node, so the backward pass uses the forward
+pass's value.
+
+### Normalisation VJPs
+
+RMSNorm, with `r = rsqrt(mean(x²) + eps)`:
+
+```
+dx[k] = g[k]·w[k]·r − (r³/d)·x[k]·Σ_i g[i]·w[i]·x[i]
+dw[j] = Σ_rows g[r,j]·x[r,j]·r_r
+```
+
+LayerNorm, with `r = rsqrt(σ² + eps)`, `x̂ = (x − μ)·r`, `g' = g·w`:
+
+```
+dx[k] = (r/d)·( d·g'[k] − Σ_i g'[i] − x̂[k]·Σ_i g'[i]·x̂[i] )
+dw[j] = Σ_rows g[r,j]·x̂[r,j]
+db[j] = Σ_rows g[r,j]
+```
+
+### Mask broadcasting
+
+`Graph::mask` accepts a mask whose shape is the input's shape or its trailing axes; a
+`[T, T]` causal mask therefore applies to a `[H, T, T]` score block, broadcast over the
+leading axes (`mask[i % mask.len()]`). Anything else is `Error::Shape`.
+
+### Parity with F05
+
+`tests/layers.rs::parity_new_autograd_ops_match_the_functional_layer` pins the overlap
+with the F05 functional layer: `softmax` (1e-7), `permute`, `add_bias` and `bmm`
+(bit-identical), and the broadcast `mask` against `functional::apply_mask` on each head
+block (bit-identical). Every new op's VJP is checked against a central finite difference
+in `grad_new_autograd_ops_match_finite_differences` (tolerance 2e-3, step 1e-3).
+
+The limitation list in §7 is unchanged by F06: still host only, still no device
+implementation, still no higher-order gradients, still no model migration.

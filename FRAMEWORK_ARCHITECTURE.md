@@ -208,6 +208,22 @@ F03's forward half would move here; it did not, because the F03 source rule
 bit-identical results for the shared ops (`add`, `mul`, `relu`, `silu`, `matmul`,
 `sum_all`, `mean_all`). Details: `docs/FUNCTIONAL_CONTRACT.md`.
 
+**F06 note.** The layer set is `nn/layers/{linear,embedding,norm,activation,rope,
+attention,residual,container}` — the §4.5 list minus `Conv2d` and `GroupNorm`, which no
+layer of this set uses (they stay in `functional`, where the diffusion path reads them).
+A layer is a `Module` plus a `Layer` trait whose `forward_var(&mut ForwardCtx, &Var) ->
+Result<Var>` is object safe, so `Sequential` can hold a heterogeneous `Vec<Box<dyn
+Layer>>`; a blanket impl gives every `Layer` the F04 `Forward` impl with `Input = Var`,
+`Output = Var`. `Layer::as_module` exists because trait upcasting is not stable on this
+toolchain. F06 also had to **extend the F03 tape with ten ops** (`mul_scalar`, `permute`,
+`bmm`, `softmax`, `mask`, `add_bias`, `gather`, `rms_norm`, `layer_norm`, `rope`) —
+F03's eight cannot express a softmax, a normalisation or a gather, and the L6 source rule
+forbids `nn` from reaching `functional`. The new ops live in `autograd/{ops,graph,
+engine}.rs` under the same rules as the F03 set, and `Saved` gained `Norm`, `Meta` and
+`Scalar`. `Rope`'s cos/sin tables and the attention causal mask are `Buffer`s (state, not
+parameters). No production model is touched. Details: `docs/LAYERS_CONTRACT.md` and
+`docs/AUTOGRAD_CONTRACT.md` §10.
+
 Forbidden edges, enforced by review in every task from F02 on:
 
 - `core` importing anything else; `backend` importing `tensor`/`functional`/`nn`/`models`;

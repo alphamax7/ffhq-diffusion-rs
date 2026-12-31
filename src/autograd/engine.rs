@@ -304,7 +304,186 @@ fn vjp(
             let dx = ops::silu_vjp(gd, x.host_data()?);
             Ok(vec![(a, Tensor::from_vec(x.shape().clone(), dx)?)])
         }
+
+        // ---- F06 -----------------------------------------------------------------
+
+        Op::MulScalar => {
+            let (a,) = one_parent(op, parents)?;
+            let s = saved_scalar(op, saved)?;
+            Ok(vec![(a, Tensor::from_vec(gs, ops::scale(gd, s))?)])
+        }
+
+        Op::Permute => {
+            let (a,) = one_parent(op, parents)?;
+            let (in_shape, dims) = saved_meta(op, saved)?;
+            let inv = ops::inverse_perm(dims);
+            let dx = ops::permute(gd, gs.as_slice(), &inv);
+            Ok(vec![(a, Tensor::from_vec(in_shape.clone(), dx)?)])
+        }
+
+        Op::Bmm => {
+            let (a, b) = two_parents(op, parents)?;
+            let (av, bv) = two_saved(op, saved)?;
+            let (batch, m, k) = rank3_of(av.shape(), op)?;
+            let (b2, k2, n) = rank3_of(bv.shape(), op)?;
+            if batch != b2 || k != k2 {
+                return Err(Error::Autograd(format!(
+                    "backward: bmm saved an inconsistent pair of shapes {} and {}",
+                    av.shape(),
+                    bv.shape()
+                )));
+            }
+            let da = ops::bmm_vjp_a(gd, bv.host_data()?, batch, m, k, n);
+            let db = ops::bmm_vjp_b(av.host_data()?, gd, batch, m, k, n);
+            Ok(vec![
+                (a, Tensor::from_vec(av.shape().clone(), da)?),
+                (b, Tensor::from_vec(bv.shape().clone(), db)?),
+            ])
+        }
+
+        Op::Softmax => {
+            let (a,) = one_parent(op, parents)?;
+            let y = one_saved(op, saved)?;
+            let (rows, cols) = last_axis_of(&gs, op)?;
+            let dx = ops::softmax_rows_vjp(gd, y.host_data()?, rows, cols);
+            Ok(vec![(a, Tensor::from_vec(gs, dx)?)])
+        }
+
+        Op::Mask => {
+            let (a,) = one_parent(op, parents)?;
+            let m = one_saved(op, saved)?;
+            let dx = ops::mask_add_vjp(gd, m.host_data()?);
+            Ok(vec![(a, Tensor::from_vec(gs, dx)?)])
+        }
+
+        Op::AddBias => {
+            let (a, b) = two_parents(op, parents)?;
+            let x_shape = saved_shape(op, saved)?;
+            let (rows, cols) = shape2(&x_shape, op.name(), "input")?;
+            let db = ops::add_bias_vjp_b(gd, rows, cols);
+            Ok(vec![
+                (a, Tensor::from_vec(x_shape, gd.to_vec())?),
+                (b, Tensor::from_vec(Shape::new(vec![cols]), db)?),
+            ])
+        }
+
+        Op::Gather => {
+            let (w,) = one_parent(op, parents)?;
+            let (w_shape, indices) = saved_meta(op, saved)?;
+            let (vocab, dim) = shape2(w_shape, op.name(), "weight")?;
+            let dw = ops::gather_rows_vjp(gd, indices, vocab, dim);
+            Ok(vec![(w, Tensor::from_vec(w_shape.clone(), dw)?)])
+        }
+
+        Op::RmsNorm => {
+            let (x, w) = two_parents(op, parents)?;
+            let (xv, wv, _, eps) = saved_norm(op, saved)?;
+            let (rows, d) = last_axis_of(xv.shape(), op)?;
+            let dx = ops::rms_norm_vjp_x(gd, xv.host_data()?, wv.host_data()?, rows, d, eps);
+            let dw = ops::rms_norm_vjp_w(gd, xv.host_data()?, rows, d, eps);
+            Ok(vec![
+                (x, Tensor::from_vec(xv.shape().clone(), dx)?),
+                (w, Tensor::from_vec(wv.shape().clone(), dw)?),
+            ])
+        }
+
+        Op::LayerNorm => {
+            let (x, w, b) = three_parents(op, parents)?;
+            let (xv, wv, bv, eps) = saved_norm(op, saved)?;
+            let bv = bv.ok_or_else(|| {
+                Error::Autograd(
+                    "backward: layer_norm recorded no saved bias (graph already released it)"
+                        .to_string(),
+                )
+            })?;
+            let (rows, d) = last_axis_of(xv.shape(), op)?;
+            let dx = ops::layer_norm_vjp_x(gd, xv.host_data()?, wv.host_data()?, rows, d, eps);
+            let dw = ops::layer_norm_vjp_w(gd, xv.host_data()?, rows, d, eps);
+            let db = ops::layer_norm_vjp_b(gd, rows, d);
+            Ok(vec![
+                (x, Tensor::from_vec(xv.shape().clone(), dx)?),
+                (w, Tensor::from_vec(wv.shape().clone(), dw)?),
+                (b, Tensor::from_vec(bv.shape().clone(), db)?),
+            ])
+        }
+
+        Op::Rope => {
+            let (x,) = one_parent(op, parents)?;
+            let (cos, sin) = two_saved(op, saved)?;
+            let (rows, d) = shape2(&gs, op.name(), "input")?;
+            let dx = ops::rope_vjp(gd, cos.host_data()?, sin.host_data()?, rows, d);
+            Ok(vec![(x, Tensor::from_vec(gs, dx)?)])
+        }
     }
+}
+
+fn three_parents(op: Op, parents: &[NodeId]) -> Result<(NodeId, NodeId, NodeId)> {
+    match parents {
+        [a, b, c] => Ok((*a, *b, *c)),
+        _ => Err(Error::Autograd(format!(
+            "backward: {} expects 3 parents, node records {}",
+            op.name(),
+            parents.len()
+        ))),
+    }
+}
+
+/// The saved operands of a normalisation node: input, affine weight, optional bias and
+/// the `eps` the forward pass used.
+fn saved_norm(
+    op: Op,
+    saved: &Saved,
+) -> Result<(&Tensor<'static>, &Tensor<'static>, Option<&Tensor<'static>>, f32)> {
+    match saved {
+        Saved::Norm { x, w, b, eps } => Ok((x, w, b.as_ref(), *eps)),
+        _ => Err(Error::Autograd(format!(
+            "backward: {} has no saved operands (graph already released them)",
+            op.name()
+        ))),
+    }
+}
+
+fn saved_meta(op: Op, saved: &Saved) -> Result<(&Shape, &Vec<usize>)> {
+    match saved {
+        Saved::Meta(s, m) => Ok((s, m)),
+        _ => Err(Error::Autograd(format!(
+            "backward: {} has no saved metadata (graph already released it)",
+            op.name()
+        ))),
+    }
+}
+
+fn saved_scalar(op: Op, saved: &Saved) -> Result<f32> {
+    match saved {
+        Saved::Scalar(v) => Ok(*v),
+        _ => Err(Error::Autograd(format!(
+            "backward: {} has no saved scalar (graph already released it)",
+            op.name()
+        ))),
+    }
+}
+
+fn rank3_of(shape: &Shape, op: Op) -> Result<(usize, usize, usize)> {
+    match shape.dims() {
+        [b, m, n] => Ok((*b, *m, *n)),
+        _ => Err(Error::Autograd(format!(
+            "backward: {} expects a rank-3 saved operand, got {shape}",
+            op.name()
+        ))),
+    }
+}
+
+fn last_axis_of(shape: &Shape, op: Op) -> Result<(usize, usize)> {
+    let dims = shape.dims();
+    if dims.is_empty() {
+        return Err(Error::Autograd(format!(
+            "backward: {} expects rank >= 1, got a scalar",
+            op.name()
+        )));
+    }
+    let cols = dims[dims.len() - 1];
+    let total = shape.numel()?;
+    Ok((if cols == 0 { 0 } else { total / cols }, cols))
 }
 
 fn two_parents(op: Op, parents: &[NodeId]) -> Result<(NodeId, NodeId)> {
