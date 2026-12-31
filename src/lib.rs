@@ -15,6 +15,7 @@
 pub mod bpe;
 pub mod cli;
 pub mod ckpt;
+pub mod core;
 pub mod data;
 pub mod diffusion;
 pub mod gpu;
@@ -25,6 +26,7 @@ pub mod llm;
 pub mod llm_model;
 pub mod prof;
 pub mod progress;
+pub mod tensor;
 pub mod unet;
 
 /// Crate version from Cargo.toml.

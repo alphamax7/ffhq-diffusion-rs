@@ -80,7 +80,7 @@ src/
     error.rs                 `Error`, `Result<T>`
     dtype.rs                 `DType` (F32)
     shape.rs                 `Shape`, `Strides`, shape/stride validation helpers
-    device.rs                `DeviceKind` (Cpu | Cuda), `Device` handle owning the context
+    device.rs                `DeviceKind` (Cpu | Cuda) only — see the F02 correction below
 
   backend/                   L2 — may use core only; the ONLY place with `unsafe` FFI
     mod.rs                   `Backend` trait (op-level, see §5.3)
@@ -97,6 +97,7 @@ src/
   tensor/                    L3 — storage + metadata; depends on core, backend
     mod.rs                   `Tensor`, `TensorView`
     storage.rs               `Storage { Host(Vec<f32>) | Dev(DeviceBuf) }`
+    device.rs                `Device` (owns the context), `DeviceBuf<'d>` (borrows it) — F02
     ops_index.rs             small shape/index helpers (broadcast, contiguous check)
 
   functional/                L4 — pure ops over `Tensor`; depends on core, tensor, backend
@@ -149,6 +150,16 @@ L8 checkpoint   -> core, tensor, nn
 L9 models       -> core, tensor, autograd, functional, nn, optim(no), checkpoint(no)
 L10 apps        -> any public module
 ```
+
+**F02 correction.** The tree above originally placed `Device` in `core/device.rs` while
+this section forbids `core` from importing anything else; `Device` owns the CUDA context
+through the grandfathered `crate::gpu` shim, so it cannot live in `core`. As built in
+F02: `core::device` holds `DeviceKind` only, and `Device` / `DeviceBuf<'d>` live in
+`tensor::device` (layer L3, which may use `core` and `gpu`). `tensor` is allowed to reach
+`crate::gpu` — the backend shim — until F11 moves those types into `backend::cuda`; the
+rule below is enforced for `core` (std only) and `tensor` (core + gpu) by
+`tests/architecture.rs`. The F02 tensor invariants are written down in
+`docs/TENSOR_CONTRACT.md`.
 
 Forbidden edges, enforced by review in every task from F02 on:
 
@@ -494,7 +505,7 @@ fixes *what* each step is allowed to touch so the pointer order is implementable
 
 | task | change | old API during the step |
 | --- | --- | --- |
-| F02 | `core/{error,dtype,shape,device}`, `tensor/{mod,storage}` over the existing `Buffer` and `Vec<f32>`; `Device` owns the context | `gpu.rs` untouched; `Tensor::from_gpu_buffer`/`to_buffer` bridge; new module not yet used by models |
+| F02 | `core/{error,dtype,shape,device}`, `tensor/{mod,storage,device}` over the existing `Buffer` and `Vec<f32>`; `Device` owns the context (`Device`/`DeviceBuf` in `tensor::device`, see the §3 correction) | `gpu.rs` untouched; `Tensor::from_gpu_buffer`/`to_gpu_buffer` bridge; new module not yet used by models |
 | F03 | `autograd/{graph,engine}`; proof migration = JEPA predictor (`src/jepa/predictor.rs`, host-only [V]) | predictor keeps its public functions; a new autograd path is tested against the hand-written one |
 | F04 | `nn::{module,param}`, `StateDict`, named traversal; `checkpoint` v1 envelope with `FFHQCHK2`/`LLMCKPT3`/`K2W1` adapters | old traversal fns stay as adapters; round-trip tests load old files and re-save byte-identically |
 | F05 | `functional/*` with shape contracts, split by family from `kernels.rs` host wrappers and `llm.rs` | `kernels::*` names re-exported from the new split files |
