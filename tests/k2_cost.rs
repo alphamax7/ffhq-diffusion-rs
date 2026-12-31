@@ -179,8 +179,13 @@ fn graph_dependent_encoder_work_is_hand_computable() {
     assert_eq!(encoder_exec_macs(4, 2, 1, 4), 8 + 32);
     // aggregation: hops * edges * d = 1 * 2 * 2 = 4 additions
     assert_eq!(encoder_exec_adds(2, 1, 2), 4);
-    // with every flag nonzero and every edge present the executed work is the dense bound
-    assert_eq!(encoder_exec_macs(4, 2, 1, 4 * 3), encoder_macs(4, 2, 1));
+    // with every flag nonzero and every edge present the executed work equals the dense
+    // bound once the aggregation additions are charged at the same 1-op rate (the dense
+    // bound counts the aggregation as L*L*d MAC-equivalents; here it is an addition)
+    assert_eq!(
+        encoder_exec_macs(4, 2, 1, 4 * 3) + encoder_exec_adds(2, 1, 4 * 4),
+        encoder_macs(4, 2, 1)
+    );
     assert_eq!(encoder_exec_adds(2, 1, 4 * 4), 4 * 4 * 2);
 }
 
@@ -194,7 +199,11 @@ fn graph_dependent_boundaries_and_scaling() {
     assert_eq!(encoder_exec_adds(32, 4, 32 * 32), 4 * 32 * 32 * 32);
     // sparse flags: more nonzero flags costs more, up to the dense 3*L*d bound
     assert!(encoder_exec_macs(32, 32, 4, 20) < encoder_exec_macs(32, 32, 4, 40));
-    assert_eq!(encoder_exec_macs(32, 32, 4, 3 * 32), encoder_macs(32, 32, 4));
+    assert_eq!(
+        encoder_exec_macs(32, 32, 4, 3 * 32) + encoder_exec_adds(32, 4, 32 * 32),
+        encoder_macs(32, 32, 4),
+        "full flags + full edges: exec MACs + adds == the dense-equivalent bound"
+    );
     // executed work never exceeds the dense-equivalent bound
     assert!(encoder_exec_macs(32, 32, 4, 34) <= encoder_macs(32, 32, 4));
     assert!(encoder_exec_adds(32, 4, 200) <= 4 * 32 * 32 * 32);
