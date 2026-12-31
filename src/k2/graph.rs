@@ -325,3 +325,257 @@ pub fn gen_split(rng: &mut Rng, spec: &SplitSpec, n_samples: usize) -> (Vec<Samp
     let (out, st) = gen_split_stats(rng, spec, n_samples);
     (out, st.rejected_total())
 }
+
+// ---------------------------------------------------------------------------------------
+// Adversarial holdout slices (Cycle 010)
+// ---------------------------------------------------------------------------------------
+
+/// The four adversarial holdout slices. Evaluation-only: they are never merged into the
+/// primary graph-size test accuracy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdvKind {
+    /// positive graphs whose planted path region contains a directed cycle (a back edge
+    /// along the path plus a 2-cycle among two off-path nodes)
+    Cycles,
+    /// positive graphs with a distractor branch: reachable from a path node, dead ends,
+    /// cannot reach the target
+    Branch,
+    /// positive graphs whose source out-degree and target in-degree are both at least
+    /// [`HIGH_DEG_MIN`]
+    HighDegree,
+    /// the standard degree-preserving reachable/unreachable pair at the test graph size
+    DegreeMatched,
+}
+
+/// Minimum source out-degree and target in-degree of the `HighDegree` slice.
+pub const HIGH_DEG_MIN: usize = 4;
+
+/// File-name stems of the four adversarial slices, in generation order.
+pub const ADV_NAMES: [&str; 4] = ["adv_cycles", "adv_branch", "adv_highdeg", "adv_degmatch"];
+
+/// The [`AdvKind`] of a slice name.
+pub fn adv_kind(name: &str) -> Option<AdvKind> {
+    match name {
+        "adv_cycles" => Some(AdvKind::Cycles),
+        "adv_branch" => Some(AdvKind::Branch),
+        "adv_highdeg" => Some(AdvKind::HighDegree),
+        "adv_degmatch" => Some(AdvKind::DegreeMatched),
+        _ => None,
+    }
+}
+
+/// The slice name of an [`AdvKind`].
+pub fn adv_name(kind: AdvKind) -> &'static str {
+    match kind {
+        AdvKind::Cycles => "adv_cycles",
+        AdvKind::Branch => "adv_branch",
+        AdvKind::HighDegree => "adv_highdeg",
+        AdvKind::DegreeMatched => "adv_degmatch",
+    }
+}
+
+/// True when the directed graph contains a directed cycle (Kahn's algorithm).
+pub fn has_cycle(adj: &[u32]) -> bool {
+    let n = adj.len();
+    let mut indeg = vec![0usize; n];
+    for m in adj {
+        let mut x = *m;
+        while x != 0 {
+            let j = x.trailing_zeros() as usize;
+            x &= x - 1;
+            if j < n {
+                indeg[j] += 1;
+            }
+        }
+    }
+    let mut q: Vec<usize> = (0..n).filter(|&i| indeg[i] == 0).collect();
+    let mut seen = 0usize;
+    while let Some(u) = q.pop() {
+        seen += 1;
+        let mut m = adj[u];
+        while m != 0 {
+            let v = m.trailing_zeros() as usize;
+            m &= m - 1;
+            if v < n {
+                indeg[v] -= 1;
+                if indeg[v] == 0 {
+                    q.push(v);
+                }
+            }
+        }
+    }
+    seen < n
+}
+
+/// A planted path `s -> ... -> t` of `p` edges on `n` nodes: returns the path nodes, the
+/// source, the target and the adjacency (only the path edges).
+fn planted_path(rng: &mut Rng, n: usize, p: usize) -> Option<(Vec<usize>, usize, usize, Vec<u32>)> {
+    if p == 0 || p + 1 > n || n > MAX_NODES {
+        return None;
+    }
+    let perm = shuffled(rng, n);
+    let s = perm[0];
+    let t = perm[1];
+    let mut path = vec![s];
+    for k in 0..p.saturating_sub(1) {
+        path.push(perm[2 + k]);
+    }
+    path.push(t);
+    let mut adj = vec![0u32; n];
+    for w in path.windows(2) {
+        adj[w[0]] |= 1 << w[1];
+    }
+    Some((path, s, t, adj))
+}
+
+/// One adversarial positive, or `None` when the construction does not fit `n`/`p`.
+pub fn gen_adv_positive(rng: &mut Rng, kind: AdvKind, n: usize, p: usize) -> Option<Sample> {
+    let (path, s, t, mut adj) = planted_path(rng, n, p)?;
+    let on_path: Vec<bool> = {
+        let mut v = vec![false; n];
+        for x in &path {
+            v[*x] = true;
+        }
+        v
+    };
+    let off: Vec<usize> = (0..n).filter(|i| !on_path[*i]).collect();
+    match kind {
+        AdvKind::Cycles => {
+            // a back edge along the path: path[j] -> path[j-1] makes a 2-cycle
+            let j = 1 + rng.below(path.len().saturating_sub(1).max(1));
+            if j < path.len() {
+                adj[path[j]] |= 1 << path[j - 1];
+            }
+            // and a 2-cycle among two off-path nodes
+            if off.len() >= 2 {
+                let a = off[rng.below(off.len())];
+                let mut b = off[rng.below(off.len())];
+                if b == a {
+                    b = off[(off.iter().position(|&x| x == a).unwrap_or(0) + 1) % off.len()];
+                }
+                if a != b {
+                    adj[a] |= 1 << b;
+                    adj[b] |= 1 << a;
+                }
+            }
+        }
+        AdvKind::Branch => {
+            // a dead-end branch off one path node (not the target)
+            let blen = 2 + rng.below(3);
+            if off.len() < blen || path.len() < 2 {
+                return None;
+            }
+            let u = path[rng.below(path.len() - 1)];
+            let mut pick: Vec<usize> = Vec::new();
+            while pick.len() < blen {
+                let c = off[rng.below(off.len())];
+                if !pick.contains(&c) {
+                    pick.push(c);
+                }
+            }
+            adj[u] |= 1 << pick[0];
+            for w in pick.windows(2) {
+                adj[w[0]] |= 1 << w[1];
+            }
+            // extra forward edges inside the branch keep it a DAG
+            if pick.len() >= 3 {
+                adj[pick[0]] |= 1 << pick[2];
+            }
+        }
+        AdvKind::HighDegree => {
+            // s -> X and Y -> t with X, Y disjoint off-path sets: no shortcut exists
+            let need = HIGH_DEG_MIN.saturating_sub(1);
+            if off.len() < 2 * need {
+                return None;
+            }
+            let mut pool = off.clone();
+            for i in (1..pool.len()).rev() {
+                let j = rng.below(i + 1);
+                pool.swap(i, j);
+            }
+            let xs = &pool[0..need];
+            let ys = &pool[need..2 * need];
+            for x in xs {
+                adj[s] |= 1 << x;
+            }
+            for y in ys {
+                adj[*y] |= 1 << t;
+            }
+        }
+        AdvKind::DegreeMatched => {
+            // the standard positive: distractor edges, then the BFS check below
+            let extra = (n as f32 * 0.8).round() as usize;
+            for _ in 0..extra {
+                let a = rng.below(n);
+                let b = rng.below(n);
+                if a != b {
+                    adj[a] |= 1 << b;
+                }
+            }
+        }
+    }
+    // the label is the BFS answer, and the planted bucket must survive
+    if bfs(&adj, s, t) != Some(p) {
+        return None;
+    }
+    // the adversarial property
+    match kind {
+        AdvKind::Cycles => {
+            if !has_cycle(&adj) {
+                return None;
+            }
+        }
+        AdvKind::Branch => {
+            // the branch nodes must not reach the target
+            for v in 0..n {
+                if !on_path[v] && (adj[v] != 0 || (adj.iter().any(|m| (m >> v) & 1 == 1))) {
+                    if bfs(&adj, v, t).is_some() {
+                        return None;
+                    }
+                }
+            }
+        }
+        AdvKind::HighDegree => {
+            let od = adj[s].count_ones() as usize;
+            let id = (0..n).filter(|&u| (adj[u] >> t) & 1 == 1).count();
+            if od < HIGH_DEG_MIN || id < HIGH_DEG_MIN {
+                return None;
+            }
+        }
+        AdvKind::DegreeMatched => {}
+    }
+    Some(Sample {
+        n,
+        adj,
+        src: s,
+        dst: t,
+        label: true,
+        dist: Some(p),
+    })
+}
+
+/// Generate `n_samples` adversarial pairs (positive, degree-preserving negative) at the
+/// test graph size `n` in 24..=32 and path lengths 2, 4, 6, 8.
+pub fn gen_adv_split(rng: &mut Rng, kind: AdvKind, n_samples: usize) -> (Vec<Sample>, GenStats) {
+    let mut out: Vec<Sample> = Vec::with_capacity(n_samples);
+    let mut st = GenStats::default();
+    let pairs = n_samples / 2;
+    let paths = [2usize, 4, 6, 8];
+    while out.len() / 2 < pairs {
+        let n = 24 + rng.below(9);
+        let p = paths[rng.below(paths.len())];
+        let Some(pos) = gen_adv_positive(rng, kind, n, p) else {
+            st.rejected_positive += 1;
+            continue;
+        };
+        let pos = permute(rng, &pos);
+        let Some(neg) = gen_negative(rng, &pos) else {
+            st.rejected_negative += 1;
+            continue;
+        };
+        out.push(pos);
+        out.push(neg);
+        st.pairs += 1;
+    }
+    (out, st)
+}

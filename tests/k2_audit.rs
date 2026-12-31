@@ -238,11 +238,15 @@ fn shortcut_baseline_is_deterministic() {
     let b = shortcut_baseline(&train, &evals);
     assert_eq!(a.train_accuracy, b.train_accuracy);
     assert_eq!(a.evals.len(), 2);
-    for ((n1, acc1, m1), (n2, acc2, m2)) in a.evals.iter().zip(b.evals.iter()) {
-        assert_eq!(n1, n2);
-        assert_eq!(acc1, acc2);
-        assert_eq!(m1, m2);
-        assert!(*acc1 >= 0.0 && *acc1 <= 1.0);
+    for (e1, e2) in a.evals.iter().zip(b.evals.iter()) {
+        assert_eq!(e1.split, e2.split);
+        assert_eq!(e1.accuracy, e2.accuracy);
+        assert_eq!(e1.majority, e2.majority);
+        assert_eq!(e1.ci_lo, e2.ci_lo);
+        assert_eq!(e1.ci_hi, e2.ci_hi);
+        assert!(e1.accuracy >= 0.0 && e1.accuracy <= 1.0);
+        assert!(e1.ci_lo <= e1.accuracy + 1e-12);
+        assert!(e1.ci_hi >= e1.accuracy - 1e-12);
     }
     assert!(a.train_accuracy >= 0.0 && a.train_accuracy <= 1.0);
     assert_eq!(a.features.len(), 8);
@@ -262,7 +266,7 @@ fn audit_dir_writes_a_report_and_regen_matches() {
     data::save(&format!("{d}/train.bin"), &train).unwrap();
     data::save(&format!("{d}/val.bin"), &val).unwrap();
 
-    let rep = audit_dir(&d, Some(23), true).expect("audit the written splits");
+    let rep = audit_dir(&d, Some(23), true, "cargo test", None).expect("audit the written splits");
     assert_eq!(rep.splits.len(), 2);
     assert_eq!(rep.splits[0].name, "train");
     assert_eq!(rep.splits[1].name, "val");
@@ -275,7 +279,9 @@ fn audit_dir_writes_a_report_and_regen_matches() {
     }
     assert_eq!(SPLIT_NAMES.len(), 6);
     let j = rep.to_json();
-    assert_eq!(j.get("schema").and_then(|v| v.as_str()), Some("k2-audit-v1"));
+    assert_eq!(j.get("schema").and_then(|v| v.as_str()), Some("k2-audit-v2"));
+    assert!(j.get("provenance").is_some());
+    assert!(j.get("adversarial").is_some());
     assert!(j.get("splits").and_then(|v| v.as_arr()).is_some());
     assert!(rep.summary_text().contains("shortcut baseline"));
 

@@ -30,4 +30,12 @@ Two repositories, two writers:
 
 ## State
 
-last_processed_ai_research: befa48e
+last_processed_ai_research: 7a555fe
+cycle: 010 (FINAL — no Cycle 011 is planned)
+status: final cycle implemented; waiting on the user-run Windows test output and the
+  confirmatory run (audit -> Gate A -> freeze -> Gate B -> 5 seeds x 3 models -> frozen
+  evaluation -> tools/k2_stats.py -> outcome A or B)
+
+The loop ends here. Cycle 010 is the last planned implementation/research cycle: the
+research-side closeout (ai_research) is written by ChatGPT after the user reports the
+evidence. No Cycle 011 exists.

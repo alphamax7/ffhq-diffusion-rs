@@ -137,3 +137,73 @@ must report zero mismatches.
    runs it on Windows.
 8. Split sample counts are not frozen in the manifest: `k2 gen` defaults are
    10,000/2,000/2,000/2,000/2,000/2,000.
+
+---
+
+# Cycle 010 — final frozen protocol (supersedes §7)
+
+This is the final cycle. **No Cycle 011 is planned.** The machine-readable twin is
+`k2/CYCLE010_MANIFEST.json` (schema 2, cycle 10), its SHA-256 is in
+`k2/CYCLE010_MANIFEST.sha256`, and the instruction commit is
+`7a555fed16e43f5312ef88c1484cbc3f237177a5` on top of FFHQ `c160531`.
+
+## What changed from Cycle 009
+
+| item | Cycle 009 | Cycle 010 |
+| --- | --- | --- |
+| relabelled duplicates | 1-WL fingerprint only | exact directed colour-preserving isomorphism decides every candidate; the fingerprint only proposes them |
+| provenance | command, env, seed | + per-split RNG start states, commit, audit SHA-256 |
+| adversarial holdouts | none | four slices: `adv_cycles`, `adv_branch`, `adv_highdeg`, `adv_degmatch` (evaluation-only) |
+| shortcut baseline | point accuracy | + fit split, deterministic fit note, 1000-rep example bootstrap 95 % CI |
+| checkpoint selection | final step | best validation accuracy, earliest step on ties |
+| predictions | not saved | `k2 eval` writes per-example predictions (`k2-pred-v1`) |
+| test access | `k2 train --no-test` | + `k2 eval` refuses `test`/`test_len` without `--allow-test` |
+| statistics | described | `tools/k2_stats.py` implements the hierarchical bootstrap |
+
+The frozen candidates are unchanged: CLN-0 d16 K8 heads2 cycles14 ff32 hops2 (6,593
+params), Looped d16 heads2 cycles7 ff32 hops2 (3,329), Deep d16 heads2 layers7 ff32
+hops2 (16,257) — 755,216 matched dense-equivalent matrix-product MACs per example
+(1,510,432 nominal FLOPs at 2 FLOPs per MAC). Never call this matched total inference
+FLOPs, equal executed work, equal latency or equal hardware cost.
+
+## Gates
+
+- **Gate A (integrity).** No cross-split duplicate or paired-variant leakage; BFS labels
+  and path lengths correct; deterministic regeneration (0 mismatches); the audit report
+  carries provenance and the exact verdicts on every 1-WL candidate; the shortcut
+  baseline and the four adversarial slices are measured. Any failure stops the cycle as
+  inconclusive (Outcome B).
+- **Gate B (freeze).** Manifest and protocol hashed; the training fields are the ones in
+  the manifest; checkpoint selection is validation-based; the test-access guard works;
+  the pipeline is dry-run tested on synthetic data only.
+
+## Order of operations (the commands are in `k2/REPRODUCE.md`)
+
+1. `k2 gen --out k2data --seed 1` — six primary splits, then the four adversarial slices.
+2. `k2 audit --data k2data --seed 1 --regen --out k2/audit_report.json --commit <SHA>`.
+3. `k2 manifest --final --fill k2/audit_report.json --out k2/CYCLE010_MANIFEST.json`
+   (fills `measured.*` from the audit; nothing is invented).
+4. Training: 5 seeds × 3 families, `--no-test`, frozen configs
+   (`--d 16 --heads 2 --ff 32 --hops 2`, `--k 8 --cycles 14` / `--cycles 7` / `--layers 7`).
+5. `k2 eval` once per selected checkpoint on `test` and the secondary slices, with
+   `--allow-test` for `test` / `test_len` only.
+6. `python tools/k2_stats.py --pred-dir runs/pred --split test --out k2/stats_report.json`.
+
+## Decision rule
+
+CLN-0 must exceed **each** baseline by at least 5 percentage points in mean paired
+accuracy on the graph-size test slice, with the 95 % interval of each paired difference
+entirely above zero, at least five valid seeds per architecture, and Gate A passed. The
+interval is a hierarchical bootstrap (seeds resampled as clusters, then examples within
+the drawn seed; 10,000 replicates, seed `0x5eed0101`). A seed-only sensitivity analysis
+is reported alongside. If the rule fails, say which component failed; an inconclusive
+result is not evidence of equivalence.
+
+## Terminal outcomes
+
+- **A — completed experiment:** gates pass, ≥ 5 valid seeds per model trained and
+  evaluated, predictions and statistics preserved, conclusion applies the rule above.
+- **B — evidence-based inconclusive closeout:** a concrete blocker prevents valid
+  execution; it is documented with evidence and no confirmatory claim is made.
+
+The BPE `tests/bpe.rs` 272-vs-300 failure is unrelated and stays disclosed separately.

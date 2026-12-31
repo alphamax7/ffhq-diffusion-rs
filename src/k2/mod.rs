@@ -17,3 +17,4 @@ pub mod graph;
 pub mod json;
 pub mod manifest;
 pub mod model;
+pub mod sha256;

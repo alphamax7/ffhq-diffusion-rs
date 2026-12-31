@@ -23,6 +23,15 @@ pub const RESEARCH_INSTRUCTION_SHA: &str = "befa48e3f7f60220884efb408ec0db333ca2
 /// The matching tolerance the candidates were selected under.
 pub const MATCH_TOLERANCE: f64 = 0.02;
 
+/// Manifest schema version of the Cycle 010 final (frozen) manifest.
+pub const SCHEMA_VERSION_FINAL: u32 = 2;
+/// The Cycle 010 (final) cycle number.
+pub const CYCLE_FINAL: u32 = 10;
+/// The FFHQ `main` head Cycle 010 was written against (Cycle 009 head).
+pub const FFHQ_CYCLE009_COMMIT: &str = "c1605315d7caf9f013843d0bc3f725e9b9c5af33";
+/// The `ai_research` instruction commit of Cycle 010 (the final cycle).
+pub const RESEARCH_INSTRUCTION_SHA_010: &str = "7a555fed16e43f5312ef88c1484cbc3f237177a5";
+
 /// The nominal matched-compute CLN-0 candidate (d 16, k 8, heads 2, cycles 14, ff 32,
 /// enc_hops 2): 6,593 parameters, 755,216 dense-equivalent MACs per example.
 pub fn nominal_cln0() -> Cln0Config {
@@ -142,6 +151,13 @@ pub fn splits_json() -> Json {
     a.push(split_json("test_len", &TEST_LEN));
     a.push(split_json("stress", &STRESS));
     a
+}
+
+fn obj_mut<'a>(j: &'a mut Json, key: &str) -> Option<&'a mut Json> {
+    match j {
+        Json::Obj(o) => o.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v),
+        _ => None,
+    }
 }
 
 /// Build the Cycle 009 manifest.
@@ -412,6 +428,183 @@ pub fn manifest() -> Json {
     m
 }
 
+/// Build the Cycle 010 final (frozen) manifest: the Cycle 009 manifest plus the
+/// adversarial slices, the implemented pipeline fields, the changes since Cycle 009, the
+/// frozen-artifact record and the terminal outcome (null until reported).
+pub fn final_manifest() -> Json {
+    let mut m = manifest();
+    m.set("schema_version", Json::uint(SCHEMA_VERSION_FINAL as u64));
+    m.set("cycle", Json::uint(CYCLE_FINAL as u64));
+    m.set("status", Json::str("frozen_final"));
+    m.set("ffhq_base_commit", Json::str(FFHQ_CYCLE009_COMMIT));
+    m.set("research_instruction_sha", Json::str(RESEARCH_INSTRUCTION_SHA_010));
+
+    if let Some(g) = obj_mut(&mut m, "generator") {
+        let mut adv = Json::arr();
+        for name in super::graph::ADV_NAMES {
+            adv.push(Json::str(name));
+        }
+        g.set("adversarial_slices", adv);
+    }
+
+    let mut adv = Json::arr();
+    for (name, prop) in [
+        ("adv_cycles", "positives contain a directed cycle"),
+        ("adv_branch", "positives have a dead-end branch reachable from the source"),
+        ("adv_highdeg", "positives have source out-degree and target in-degree >= 4"),
+        ("adv_degmatch", "degree-preserving reachable/unreachable pairs at test size"),
+    ] {
+        let mut o = Json::obj();
+        o.set("name", Json::str(name));
+        o.set("n_min", Json::uint(24));
+        o.set("n_max", Json::uint(32));
+        let mut p = Json::arr();
+        for x in [2u64, 4, 6, 8] {
+            p.push(Json::uint(x));
+        }
+        o.set("paths", p);
+        o.set("property", Json::str(prop));
+        o.set("evaluation_only", Json::bool(true));
+        adv.push(o);
+    }
+    m.set("adversarial_slices", adv);
+
+    if let Some(p) = obj_mut(&mut m, "protocol") {
+        if let Some(tr) = obj_mut(p, "training") {
+            tr.set(
+                "checkpoint_selection",
+                Json::str("best validation accuracy, earliest step on ties (implemented in Cycle 010)"),
+            );
+            tr.set(
+                "test_access_during_training",
+                Json::str("off: k2 train --no-test; k2 eval refuses test/test_len without --allow-test"),
+            );
+            tr.set(
+                "prediction_export",
+                Json::str("k2 eval --data DIR --ckpt FILE --split NAME --out FILE"),
+            );
+        }
+        if let Some(st) = obj_mut(p, "statistics") {
+            st.set("bootstrap_reps", Json::uint(10000));
+            st.set("rng_seed", Json::uint(0x5eed_0101));
+        }
+    }
+
+    m.set(
+        "changes_from_cycle_009",
+        str_arr(&[
+            "exact directed colour-preserving isomorphism decides every 1-WL relabelled-duplicate candidate",
+            "audit report records provenance: command, environment, generation seed, per-split RNG start states, commit",
+            "four adversarial holdout slices added (cycles, distractor branch, high-degree endpoints, degree-matched)",
+            "shortcut baseline reports fit split, deterministic fit, and a 1000-rep example-bootstrap 95% interval",
+            "k2 train selects the checkpoint by validation accuracy (earliest step on ties) instead of the final step",
+            "k2 eval exports per-example predictions and per-slice metrics; refuses test/test_len without --allow-test",
+            "k2 gen writes the adversarial slices after the six primary splits (the primary RNG stream is unchanged)",
+            "k2 manifest --final --fill fills measured hashes and seed from the audit report; k2 manifest --hash prints the SHA-256",
+        ]),
+    );
+
+    let mut frozen = Json::obj();
+    frozen.set("cycle", Json::uint(CYCLE_FINAL as u64));
+    frozen.set("manifest_file", Json::str("k2/CYCLE010_MANIFEST.json"));
+    frozen.set("manifest_sha256_file", Json::str("k2/CYCLE010_MANIFEST.sha256"));
+    frozen.set("protocol_file", Json::str("k2/PROTOCOL.md"));
+    frozen.set("data_dir", Json::str("k2data"));
+    frozen.set("artifacts_dir", Json::str("runs"));
+    frozen.set("note", Json::str("hashes of the manifest and the protocol are recorded in k2/CYCLE010_MANIFEST.sha256; dataset hashes come from k2 audit (measured.*)"));
+    m.set("frozen", frozen);
+
+    m.set("outcome", Json::Null);
+
+    m.set(
+        "unresolved",
+        str_arr(&[
+            "training budgets are matched by steps only; parameter counts differ (6,593 / 3,329 / 16,257)",
+            "dataset seed and split hashes are not stored in K2D1 files: fill measured.* with k2 manifest --final --fill",
+            "split sample counts are not frozen in this manifest: k2 gen defaults are 10000/2000/2000/2000/2000/2000 and 2000 adversarial",
+            "the audit and the training runs are executed by the user on Windows: the sandbox has no Rust toolchain or GPU",
+            "outcome is null until the user-run evidence is reported (A completed experiment or B inconclusive closeout)",
+            "CLRS-30 is out of scope for this cycle",
+        ]),
+    );
+
+    if let Some(meas) = obj_mut(&mut m, "measured") {
+        let mut ah = Json::obj();
+        for name in super::graph::ADV_NAMES {
+            ah.set(name, Json::Null);
+        }
+        meas.set("adversarial_hashes_fnv1a64", ah);
+        meas.set("audit_report_sha256", Json::Null);
+    }
+
+    if let Some(g) = obj_mut(&mut m, "gate") {
+        g.set("pilot_authorized", Json::bool(true));
+        g.set(
+            "reason",
+            Json::str("Cycle 010 confirmatory run: training and evaluation are authorized behind Gate A and Gate B"),
+        );
+    }
+    m
+}
+
+/// Fill the `measured` section of a manifest from an audit report (`k2 audit --out`).
+/// Only measured values are written; a missing value stays null. Returns the fields set.
+pub fn fill_measured(m: &mut Json, audit: &Json, audit_sha256: &str) -> Vec<String> {
+    let mut filled = Vec::new();
+    let Some(meas) = obj_mut(m, "measured") else {
+        return filled;
+    };
+    let seed = audit
+        .get("provenance")
+        .and_then(|p| p.get("generation_seed"))
+        .and_then(|v| v.as_u64());
+    if let Some(sd) = seed {
+        meas.set("dataset_seed", Json::uint(sd));
+        filled.push("measured.dataset_seed".to_string());
+    }
+    let mut hashes: Vec<(String, String)> = Vec::new();
+    if let Some(splits) = audit.get("splits").and_then(|v| v.as_arr()) {
+        for sp in splits {
+            if let (Some(name), Some(h)) = (
+                sp.get("name").and_then(|v| v.as_str()),
+                sp.get("hash_fnv1a64").and_then(|v| v.as_str()),
+            ) {
+                hashes.push((name.to_string(), h.to_string()));
+            }
+        }
+    }
+    if !hashes.is_empty() {
+        if let Some(sh) = obj_mut(meas, "split_hashes_fnv1a64") {
+            for (name, h) in &hashes {
+                sh.set(name, Json::str(h));
+                filled.push(format!("measured.split_hashes_fnv1a64.{name}"));
+            }
+        }
+    }
+    let mut adv_hashes: Vec<(String, String)> = Vec::new();
+    if let Some(splits) = audit.get("adversarial").and_then(|v| v.as_arr()) {
+        for sp in splits {
+            if let (Some(name), Some(h)) = (
+                sp.get("name").and_then(|v| v.as_str()),
+                sp.get("hash_fnv1a64").and_then(|v| v.as_str()),
+            ) {
+                adv_hashes.push((name.to_string(), h.to_string()));
+            }
+        }
+    }
+    if !adv_hashes.is_empty() {
+        let mut ah = Json::obj();
+        for (name, h) in &adv_hashes {
+            ah.set(name, Json::str(h));
+            filled.push(format!("measured.adversarial_hashes_fnv1a64.{name}"));
+        }
+        meas.set("adversarial_hashes_fnv1a64", ah);
+    }
+    meas.set("audit_report_sha256", Json::str(audit_sha256));
+    filled.push("measured.audit_report_sha256".to_string());
+    filled
+}
+
 // ---------------------------------------------------------------------------------------
 // Validation
 // ---------------------------------------------------------------------------------------
@@ -571,11 +764,49 @@ pub fn validate(m: &Json) -> Vec<String> {
         errs.push("manifest is not a JSON object".to_string());
         return errs;
     }
-    if m.get("schema_version").and_then(|v| v.as_u64()) != Some(SCHEMA_VERSION as u64) {
-        errs.push(format!("schema_version must be {SCHEMA_VERSION}"));
+    let sv = m.get("schema_version").and_then(|v| v.as_u64());
+    let cy = m.get("cycle").and_then(|v| v.as_u64());
+    let final_schema = sv == Some(SCHEMA_VERSION_FINAL as u64);
+    match (sv, cy) {
+        (Some(a), Some(b))
+            if (a == SCHEMA_VERSION as u64 && b == CYCLE as u64)
+                || (a == SCHEMA_VERSION_FINAL as u64 && b == CYCLE_FINAL as u64) => {}
+        _ => errs.push(format!(
+            "schema_version/cycle must be ({SCHEMA_VERSION}, {CYCLE}) or ({SCHEMA_VERSION_FINAL}, {CYCLE_FINAL})"
+        )),
     }
-    if m.get("cycle").and_then(|v| v.as_u64()) != Some(CYCLE as u64) {
-        errs.push(format!("cycle must be {CYCLE}"));
+    if final_schema {
+        if m.get("ffhq_base_commit").and_then(|v| v.as_str()) != Some(FFHQ_CYCLE009_COMMIT) {
+            errs.push(format!("ffhq_base_commit must be {FFHQ_CYCLE009_COMMIT}"));
+        }
+        if m.get("research_instruction_sha").and_then(|v| v.as_str())
+            != Some(RESEARCH_INSTRUCTION_SHA_010)
+        {
+            errs.push(format!(
+                "research_instruction_sha must be {RESEARCH_INSTRUCTION_SHA_010}"
+            ));
+        }
+        match m.get("changes_from_cycle_009").and_then(|v| v.as_arr()) {
+            Some(a) if !a.is_empty() => {}
+            _ => errs.push("changes_from_cycle_009 must be a non-empty array".to_string()),
+        }
+        match m.get("frozen") {
+            Some(f) => {
+                if f.get("manifest_file").and_then(|v| v.as_str()).is_none() {
+                    errs.push("frozen.manifest_file must be a string".to_string());
+                }
+            }
+            None => errs.push("missing frozen".to_string()),
+        }
+        match m.get("outcome") {
+            Some(v) if v.is_null() => {}
+            Some(v) if matches!(v.as_str(), Some("A") | Some("B")) => {}
+            _ => errs.push("outcome must be null, \"A\" or \"B\"".to_string()),
+        }
+        match m.get("adversarial_slices").and_then(|v| v.as_arr()) {
+            Some(a) if a.len() == 4 => {}
+            _ => errs.push("adversarial_slices must list the 4 holdout slices".to_string()),
+        }
     }
     if !is_sha(m.get("ffhq_base_commit")) {
         errs.push("ffhq_base_commit must be a 40-character hex SHA".to_string());
@@ -790,7 +1021,11 @@ pub fn validate(m: &Json) -> Vec<String> {
 
     match m.get("gate") {
         Some(g) => {
-            if g.get("pilot_authorized").and_then(|v| v.as_bool()) != Some(false) {
+            if final_schema {
+                if g.get("pilot_authorized").and_then(|v| v.as_bool()).is_none() {
+                    errs.push("gate.pilot_authorized must be a boolean".to_string());
+                }
+            } else if g.get("pilot_authorized").and_then(|v| v.as_bool()) != Some(false) {
                 errs.push("gate.pilot_authorized must be false in Cycle 009".to_string());
             }
         }

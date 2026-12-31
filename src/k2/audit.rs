@@ -22,7 +22,10 @@
 //! label-free graph statistics; if they separate the classes, the generator leaks.
 
 use super::data;
-use super::graph::{gen_split_stats, bfs, Sample, SplitSpec, MAX_NODES, STRESS, TEST, TEST_LEN, TRAIN, VAL, VAL_LEN};
+use super::graph::{
+    adv_kind, bfs, gen_split_stats, has_cycle, AdvKind, Sample, SplitSpec, ADV_NAMES, HIGH_DEG_MIN,
+    MAX_NODES, STRESS, TEST, TEST_LEN, TRAIN, VAL, VAL_LEN,
+};
 use super::json::Json;
 use crate::unet::Rng;
 use std::collections::BTreeMap;
@@ -73,22 +76,24 @@ pub fn graph_key(s: &Sample) -> Vec<u8> {
     v
 }
 
-/// A relabel-invariant fingerprint of a graph (1-WL colour refinement seeded with the
-/// source/target marks and the in/out degrees). Two isomorphic graphs have the same
-/// fingerprint; two graphs with the same fingerprint are *candidate* relabellings (the
-/// fingerprint is a necessary, not a sufficient, condition).
-pub fn wl_fingerprint(s: &Sample) -> u64 {
+/// Per-node 1-WL colours of a graph: seeded with the in/out degree (and, when `marks`,
+/// the source and target flags), then refined for three rounds by the sorted multisets
+/// of out- and in-neighbour colours. Two isomorphic graphs produce the same colour for
+/// corresponding nodes; the colour multiset is the relabel-invariant fingerprint.
+pub fn wl_colours(s: &Sample, marks: bool) -> Vec<u64> {
     let n = s.n;
     if n == 0 || s.adj.len() != n {
-        return 0;
+        return Vec::new();
     }
     let out_deg = s.out_deg();
     let in_deg = s.in_deg();
     let mut col: Vec<u64> = (0..n)
         .map(|v| {
             let mut h = 0xcbf2_9ce4_8422_2325u64;
-            mix(&mut h, (v == s.src) as u64);
-            mix(&mut h, (v == s.dst) as u64);
+            if marks {
+                mix(&mut h, (v == s.src) as u64);
+                mix(&mut h, (v == s.dst) as u64);
+            }
             mix(&mut h, out_deg[v] as u64);
             mix(&mut h, in_deg[v] as u64);
             h
@@ -127,14 +132,144 @@ pub fn wl_fingerprint(s: &Sample) -> u64 {
         }
         col = next;
     }
+    col
+}
+
+/// A relabel-invariant fingerprint of a graph (the sorted 1-WL colours with the
+/// source/target marks). Two isomorphic graphs have the same fingerprint; two graphs
+/// with the same fingerprint are *candidate* relabellings (a necessary, not sufficient,
+/// condition — see [`isomorphic`] for the exact verdict).
+pub fn wl_fingerprint(s: &Sample) -> u64 {
+    let mut col = wl_colours(s, true);
+    if col.is_empty() {
+        return 0;
+    }
     col.sort_unstable();
     let mut h = 0xcbf2_9ce4_8422_2325u64;
-    mix(&mut h, n as u64);
+    mix(&mut h, s.n as u64);
     for c in &col {
         mix(&mut h, *c);
     }
     h
 }
+
+/// Exact directed graph isomorphism by colour-class backtracking (Cycle 010).
+///
+/// `marks = true` requires the bijection to send `src` to `src` and `dst` to `dst` (the
+/// query-preserving isomorphism); `marks = false` ignores the source/target flags (same
+/// graph, possibly a different query). The 1-WL colours are only a necessary condition
+/// and are used to shrink the search; the answer is decided by checking every edge
+/// against the candidate bijection.
+pub fn isomorphic(a: &Sample, b: &Sample, marks: bool) -> bool {
+    if a.n != b.n || a.adj.len() != a.n || b.adj.len() != b.n {
+        return false;
+    }
+    let n = a.n;
+    if n == 0 {
+        return true;
+    }
+    let ca = wl_colours(a, marks);
+    let cb = wl_colours(b, marks);
+    if ca.len() != n || cb.len() != n {
+        return false;
+    }
+    let mut cand: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for i in 0..n {
+        for j in 0..n {
+            if ca[i] == cb[j] {
+                cand[i].push(j);
+            }
+        }
+        if cand[i].is_empty() {
+            return false;
+        }
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&i| cand[i].len());
+    let mut map = vec![usize::MAX; n];
+    let mut used = vec![false; n];
+    iso_backtrack(a, b, &cand, &order, 0, &mut map, &mut used)
+}
+
+fn iso_backtrack(
+    a: &Sample,
+    b: &Sample,
+    cand: &[Vec<usize>],
+    order: &[usize],
+    k: usize,
+    map: &mut Vec<usize>,
+    used: &mut Vec<bool>,
+) -> bool {
+    if k == order.len() {
+        return true;
+    }
+    let i = order[k];
+    for &j in &cand[i] {
+        if used[j] {
+            continue;
+        }
+        let mut ok = true;
+        for &i2 in &order[..k] {
+            let j2 = map[i2];
+            let a_out = (a.adj[i] >> i2) & 1;
+            let b_out = (b.adj[j] >> j2) & 1;
+            let a_in = (a.adj[i2] >> i) & 1;
+            let b_in = (b.adj[j2] >> j) & 1;
+            if a_out != b_out || a_in != b_in {
+                ok = false;
+                break;
+            }
+        }
+        if !ok {
+            continue;
+        }
+        map[i] = j;
+        used[j] = true;
+        if iso_backtrack(a, b, cand, order, k + 1, map, used) {
+            return true;
+        }
+        used[j] = false;
+        map[i] = usize::MAX;
+    }
+    false
+}
+
+/// The exact verdict on a pair of graphs that share a 1-WL fingerprint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelabelVerdict {
+    /// isomorphic with the source and target mapped onto each other: a duplicate query
+    /// under node relabelling
+    SameQuery,
+    /// isomorphic as a graph, but the query (source/target) differs
+    SameGraphOtherQuery,
+    /// the 1-WL fingerprints collide but no bijection exists: a false positive
+    NotIsomorphic,
+}
+
+impl RelabelVerdict {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RelabelVerdict::SameQuery => "same_query",
+            RelabelVerdict::SameGraphOtherQuery => "same_graph_other_query",
+            RelabelVerdict::NotIsomorphic => "not_isomorphic",
+        }
+    }
+}
+
+/// Exact verdict for a candidate pair: query-preserving isomorphism first, then plain
+/// graph isomorphism, else a 1-WL false positive.
+pub fn relabel_verdict(a: &Sample, b: &Sample) -> RelabelVerdict {
+    if isomorphic(a, b, true) {
+        RelabelVerdict::SameQuery
+    } else if isomorphic(a, b, false) {
+        RelabelVerdict::SameGraphOtherQuery
+    } else {
+        RelabelVerdict::NotIsomorphic
+    }
+}
+
+/// The method string recorded in the audit artifact.
+pub const ISOMORPHISM_METHOD: &str = "exact_directed_colour_preserving_backtracking_v1";
 
 // ---------------------------------------------------------------------------------------
 // Per-split audit
@@ -167,8 +302,15 @@ pub struct SplitAudit {
     pub duplicate_graphs: usize,
     /// repeated `(graph, src, dst)` inside the split
     pub duplicate_queries: usize,
-    /// distinct relabellings sharing a 1-WL fingerprint
+    /// distinct relabellings sharing a 1-WL fingerprint that are an exact duplicate query
+    /// under node relabelling (exact isomorphism with src/dst mapped onto each other)
     pub relabelled_duplicates: usize,
+    /// isomorphic as a graph but with a different source/target query
+    pub same_graph_other_query: usize,
+    /// 1-WL fingerprint collisions that are not isomorphic (false positives)
+    pub wl_false_positives: usize,
+    /// the candidate pairs that were decided exactly: (a, b, verdict)
+    pub relabel_candidates: Vec<(usize, usize, &'static str)>,
     pub mean_n: f64,
     pub mean_edges: f64,
     pub mean_density: f64,
@@ -285,14 +427,35 @@ pub fn audit_split(name: &str, s: &[Sample]) -> SplitAudit {
         }
     }
 
-    for idxs in wl.values() {
+    // exact verdicts for every 1-WL collision pair (not just the fingerprint count)
+    let mut other_query = 0usize;
+    let mut wl_false = 0usize;
+    let mut candidates: Vec<(usize, usize, &'static str)> = Vec::new();
+    let mut buckets: Vec<&Vec<usize>> = wl.values().collect();
+    buckets.sort();
+    for idxs in buckets {
         if idxs.len() < 2 {
             continue;
         }
-        let mut keys: Vec<Vec<u8>> = idxs.iter().map(|&i| graph_key(&s[i])).collect();
-        keys.sort();
-        keys.dedup();
-        relabelled += keys.len() - 1;
+        // keep the pair loop bounded if a bucket is huge
+        let idxs = if idxs.len() > 64 { &idxs[..64] } else { idxs.as_slice() };
+        for a in 0..idxs.len() {
+            for b in (a + 1)..idxs.len() {
+                let (ia, ib) = (idxs[a], idxs[b]);
+                if graph_key(&s[ia]) == graph_key(&s[ib]) {
+                    continue; // exact duplicate, counted by duplicate_graphs
+                }
+                let v = relabel_verdict(&s[ia], &s[ib]);
+                match v {
+                    RelabelVerdict::SameQuery => relabelled += 1,
+                    RelabelVerdict::SameGraphOtherQuery => other_query += 1,
+                    RelabelVerdict::NotIsomorphic => wl_false += 1,
+                }
+                if candidates.len() < 128 {
+                    candidates.push((ia, ib, v.as_str()));
+                }
+            }
+        }
     }
 
     // pairing: samples are emitted as (positive, negative) pairs
@@ -329,6 +492,9 @@ pub fn audit_split(name: &str, s: &[Sample]) -> SplitAudit {
         duplicate_graphs: dup_graphs,
         duplicate_queries: dup_queries,
         relabelled_duplicates: relabelled,
+        same_graph_other_query: other_query,
+        wl_false_positives: wl_false,
+        relabel_candidates: candidates,
         mean_n: mean(&ns),
         mean_edges: mean(&es),
         mean_density: mean(&dens),
@@ -398,6 +564,18 @@ impl SplitAudit {
         o.set("duplicate_graphs", Json::uint(self.duplicate_graphs as u64));
         o.set("duplicate_queries", Json::uint(self.duplicate_queries as u64));
         o.set("relabelled_duplicates", Json::uint(self.relabelled_duplicates as u64));
+        o.set("same_graph_other_query", Json::uint(self.same_graph_other_query as u64));
+        o.set("wl_false_positives", Json::uint(self.wl_false_positives as u64));
+        o.set("isomorphism_method", Json::str(ISOMORPHISM_METHOD));
+        let mut rc = Json::arr();
+        for (a, b, v) in &self.relabel_candidates {
+            let mut e = Json::obj();
+            e.set("a", Json::uint(*a as u64));
+            e.set("b", Json::uint(*b as u64));
+            e.set("verdict", Json::str(v));
+            rc.push(e);
+        }
+        o.set("relabel_candidates", rc);
         o.set("mean_n", Json::num(round6(self.mean_n)));
         o.set("mean_edges", Json::num(round6(self.mean_edges)));
         o.set("mean_density", Json::num(round6(self.mean_density)));
@@ -437,6 +615,18 @@ impl CrossLeaks {
         o.set("duplicate_graphs", Json::uint(self.duplicate_graphs as u64));
         o.set("duplicate_queries", Json::uint(self.duplicate_queries as u64));
         o.set("relabelled_duplicates", Json::uint(self.relabelled_duplicates as u64));
+        o.set("same_graph_other_query", Json::uint(self.same_graph_other_query as u64));
+        o.set("wl_false_positives", Json::uint(self.wl_false_positives as u64));
+        o.set("isomorphism_method", Json::str(ISOMORPHISM_METHOD));
+        let mut rc = Json::arr();
+        for (a, b, v) in &self.relabel_candidates {
+            let mut e = Json::obj();
+            e.set("a", Json::uint(*a as u64));
+            e.set("b", Json::uint(*b as u64));
+            e.set("verdict", Json::str(v));
+            rc.push(e);
+        }
+        o.set("relabel_candidates", rc);
         let mut a = Json::arr();
         for e in &self.examples {
             a.push(Json::str(e));
@@ -540,22 +730,45 @@ pub fn shortcut_features(s: &Sample) -> [f64; 8] {
     [s.n as f64, e, density, src_out, dst_in, e / n, max_out, max_in]
 }
 
-/// The shortcut baseline result: logistic regression on [`SHORTCUT_FEATURES`].
+/// One scored split: accuracy, the majority-class reference and the bootstrap interval.
+#[derive(Clone, Debug)]
+pub struct EvalScore {
+    pub split: String,
+    pub accuracy: f64,
+    pub majority: f64,
+    /// 2.5 % percentile of the example-bootstrap accuracy
+    pub ci_lo: f64,
+    /// 97.5 % percentile of the example-bootstrap accuracy
+    pub ci_hi: f64,
+}
+
+/// The shortcut baseline result: logistic regression on [`SHORTCUT_FEATURES`], fitted on
+/// the training split and scored on every split, with an example-level bootstrap interval
+/// (a point estimate alone is not evidence that shortcuts are absent).
 #[derive(Clone, Debug)]
 pub struct ShortcutReport {
     pub features: Vec<String>,
     pub iterations: usize,
     pub learning_rate: f64,
+    /// the split the classifier was fitted on
+    pub fit_split: String,
+    pub bootstrap_reps: usize,
+    pub bootstrap_seed: u64,
     pub train_accuracy: f64,
     pub train_majority: f64,
-    /// (split name, model accuracy, majority-class accuracy)
-    pub evals: Vec<(String, f64, f64)>,
+    pub evals: Vec<EvalScore>,
 }
+
+/// Number of example-bootstrap resamples for the shortcut accuracy interval.
+pub const SHORTCUT_BOOTSTRAP_REPS: usize = 1000;
+/// RNG seed of the example bootstrap (fixed, so the report is reproducible).
+pub const SHORTCUT_BOOTSTRAP_SEED: u64 = 0x5eed_5eed;
 
 impl ShortcutReport {
     pub fn to_json(&self) -> Json {
         let mut o = Json::obj();
         o.set("model", Json::str("logistic_regression_on_graph_statistics"));
+        o.set("fit_split", Json::str(&self.fit_split));
         let mut f = Json::arr();
         for x in &self.features {
             f.push(Json::str(x));
@@ -563,15 +776,24 @@ impl ShortcutReport {
         o.set("features", f);
         o.set("iterations", Json::uint(self.iterations as u64));
         o.set("learning_rate", Json::num(self.learning_rate));
+        o.set("rng_seed", Json::Null);
+        o.set(
+            "rng_note",
+            Json::str("the fit is deterministic (zero init, full-batch GD); no RNG is used"),
+        );
+        o.set("bootstrap_reps", Json::uint(self.bootstrap_reps as u64));
+        o.set("bootstrap_seed", Json::uint(self.bootstrap_seed));
         o.set("train_accuracy", Json::num(round6(self.train_accuracy)));
         o.set("train_majority", Json::num(round6(self.train_majority)));
         let mut a = Json::arr();
-        for (name, acc, maj) in &self.evals {
-            let mut e = Json::obj();
-            e.set("split", Json::str(name));
-            e.set("accuracy", Json::num(round6(*acc)));
-            e.set("majority_accuracy", Json::num(round6(*maj)));
-            a.push(e);
+        for e in &self.evals {
+            let mut x = Json::obj();
+            x.set("split", Json::str(&e.split));
+            x.set("accuracy", Json::num(round6(e.accuracy)));
+            x.set("majority_accuracy", Json::num(round6(e.majority)));
+            x.set("ci95_lo", Json::num(round6(e.ci_lo)));
+            x.set("ci95_hi", Json::num(round6(e.ci_hi)));
+            a.push(x);
         }
         o.set("evals", a);
         o
@@ -682,16 +904,57 @@ pub fn shortcut_baseline(
     let mut ev = Vec::new();
     for (name, set) in evals {
         let (a, maj) = accuracy(*set);
-        ev.push((name.clone(), a, maj));
+        let (ci_lo, ci_hi) =
+            bootstrap_ci(*set, &predict, SHORTCUT_BOOTSTRAP_REPS, SHORTCUT_BOOTSTRAP_SEED);
+        ev.push(EvalScore {
+            split: name.clone(),
+            accuracy: a,
+            majority: maj,
+            ci_lo,
+            ci_hi,
+        });
     }
     ShortcutReport {
         features: SHORTCUT_FEATURES.iter().map(|s| s.to_string()).collect(),
         iterations: ITERS,
         learning_rate: LR,
+        fit_split: "train".to_string(),
+        bootstrap_reps: SHORTCUT_BOOTSTRAP_REPS,
+        bootstrap_seed: SHORTCUT_BOOTSTRAP_SEED,
         train_accuracy,
         train_majority,
         evals: ev,
     }
+}
+
+/// Percentile bootstrap interval of the accuracy of `predict` on `set`, resampling
+/// examples with replacement (deterministic for a fixed seed).
+fn bootstrap_ci(
+    set: &[Sample],
+    predict: &dyn Fn(&Sample) -> bool,
+    reps: usize,
+    seed: u64,
+) -> (f64, f64) {
+    let n = set.len();
+    if n == 0 || reps == 0 {
+        return (0.0, 0.0);
+    }
+    let mut rng = Rng::new(seed);
+    let mut accs: Vec<f64> = Vec::with_capacity(reps);
+    for _ in 0..reps {
+        let mut ok = 0usize;
+        for _ in 0..n {
+            let i = rng.below(n);
+            if predict(&set[i]) == set[i].label {
+                ok += 1;
+            }
+        }
+        accs.push(ok as f64 / n as f64);
+    }
+    accs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let lo = accs[((reps as f64 * 0.025) as usize).min(reps - 1)];
+    let hi = accs[((reps as f64 * 0.975) as usize).min(reps - 1)];
+    (lo, hi)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -701,28 +964,42 @@ pub fn shortcut_baseline(
 /// Everything the audit produced for one data directory.
 #[derive(Clone, Debug)]
 pub struct AuditReport {
+    /// the six primary splits (train, val, test, val_len, test_len, stress)
     pub splits: Vec<SplitAudit>,
+    /// the four adversarial holdout slices, kept separate from the primary splits
+    pub adversarial: Vec<SplitAudit>,
+    /// (slice, positives, positives with the adversarial property): coverage evidence
+    pub adv_coverage: Vec<(String, usize, usize)>,
     pub hashes: Vec<(String, Option<u64>)>,
     pub cross: CrossLeaks,
     pub shortcut: Option<ShortcutReport>,
     /// (split, samples, mismatches) when a regeneration check was requested
     pub regen: Option<Vec<(String, usize, usize)>>,
+    /// the `k2 gen --seed` value, when known
+    pub generation_seed: Option<u64>,
+    /// (split, RNG state at the start of that split) from the regeneration check
+    pub split_start_states: Vec<(String, u64)>,
+    pub environment: String,
+    pub command: String,
+    pub commit: Option<String>,
     pub notes: Vec<String>,
 }
 
 /// Regenerate the splits from `seed` (in the frozen generation order and with the sample
-/// counts found on disk) and compare them sample by sample.
+/// counts found on disk) and compare them sample by sample. Also returns the RNG state
+/// at the start of every split (the per-split generation seed).
 pub fn regen_check(
-    dir: &str,
     seed: u64,
     loaded: &[(String, Vec<Sample>)],
-) -> Result<Vec<(String, usize, usize)>, String> {
+) -> Result<(Vec<(String, usize, usize)>, Vec<(String, u64)>), String> {
     let mut rng = Rng::new(seed);
     let mut out = Vec::new();
+    let mut states = Vec::new();
     for (name, have) in loaded {
         let Some(spec) = split_spec(name) else {
             continue;
         };
+        states.push((name.clone(), rng.0));
         let (again, _st) = gen_split_stats(&mut rng, &spec, have.len());
         let mut bad = 0usize;
         let n = again.len().max(have.len());
@@ -734,12 +1011,46 @@ pub fn regen_check(
         }
         out.push((name.clone(), have.len(), bad));
     }
-    let _ = dir;
-    Ok(out)
+    Ok((out, states))
 }
 
-/// Audit every split file present in `dir`.
-pub fn audit_dir(dir: &str, seed: Option<u64>, regen: bool) -> Result<AuditReport, String> {
+/// How many positives of an adversarial slice carry its defining property.
+pub fn adv_property_hits(kind: AdvKind, s: &[Sample]) -> (usize, usize) {
+    let mut pos = 0usize;
+    let mut hits = 0usize;
+    for x in s.iter().filter(|x| x.label) {
+        pos += 1;
+        let ok = match kind {
+            AdvKind::Cycles => has_cycle(&x.adj),
+            AdvKind::Branch => (0..x.n).any(|v| {
+                v != x.src
+                    && bfs(&x.adj, x.src, v).is_some()
+                    && bfs(&x.adj, v, x.dst).is_none()
+            }),
+            AdvKind::HighDegree => {
+                let od = x.out_deg();
+                let id = x.in_deg();
+                od.get(x.src).copied().unwrap_or(0) >= HIGH_DEG_MIN
+                    && id.get(x.dst).copied().unwrap_or(0) >= HIGH_DEG_MIN
+            }
+            AdvKind::DegreeMatched => true,
+        };
+        if ok {
+            hits += 1;
+        }
+    }
+    (pos, hits)
+}
+
+/// Audit every split file present in `dir`: the six primary splits and the four
+/// adversarial holdout slices when they exist.
+pub fn audit_dir(
+    dir: &str,
+    seed: Option<u64>,
+    regen: bool,
+    command: &str,
+    commit: Option<&str>,
+) -> Result<AuditReport, String> {
     let mut loaded: Vec<(String, Vec<Sample>)> = Vec::new();
     let mut hashes: Vec<(String, Option<u64>)> = Vec::new();
     for name in SPLIT_NAMES {
@@ -771,21 +1082,52 @@ pub fn audit_dir(dir: &str, seed: Option<u64>, regen: bool) -> Result<AuditRepor
                 .collect();
             shortcut_baseline(train, &evals)
         });
-    let regen_out = match (regen, seed) {
-        (true, Some(sd)) => Some(regen_check(dir, sd, &loaded)?),
-        (true, None) => return Err("--regen needs --seed N".to_string()),
-        _ => None,
-    };
+    let mut regen_out = None;
+    let mut start_states: Vec<(String, u64)> = Vec::new();
+    if regen {
+        match seed {
+            Some(sd) => {
+                let (r, st) = regen_check(sd, &loaded)?;
+                regen_out = Some(r);
+                start_states = st;
+            }
+            None => return Err("--regen needs --seed N".to_string()),
+        }
+    }
+    // adversarial holdout slices, kept separate
+    let mut adversarial: Vec<SplitAudit> = Vec::new();
+    let mut adv_coverage: Vec<(String, usize, usize)> = Vec::new();
+    for name in ADV_NAMES {
+        let path = format!("{dir}/{name}.bin");
+        if !std::path::Path::new(&path).exists() {
+            continue;
+        }
+        let samples = data::load(&path)?;
+        let bytes = std::fs::read(&path).map_err(|e| format!("read {path}: {e}"))?;
+        hashes.push((name.to_string(), Some(fnv1a64(&bytes))));
+        if let Some(kind) = adv_kind(name) {
+            let (pos, hits) = adv_property_hits(kind, &samples);
+            adv_coverage.push((name.to_string(), pos, hits));
+        }
+        adversarial.push(audit_split(name, &samples));
+    }
     let mut notes = Vec::new();
     notes.push("K2D1 files carry no seed, generator version or split label; the seed is a k2 gen argument.".to_string());
-    notes.push("Relabelled duplicates are 1-WL fingerprint collisions (a necessary, not sufficient, condition for isomorphism).".to_string());
-    notes.push("No adversarial holdout slice (cycles, distractor branches, high-degree endpoints) exists in the generator yet.".to_string());
+    notes.push("Relabelled duplicates are now decided by exact colour-preserving backtracking isomorphism; the 1-WL fingerprint only proposes candidates.".to_string());
+    notes.push("Adversarial slices are evaluation-only and never merged into the primary graph-size accuracy.".to_string());
     Ok(AuditReport {
         splits,
+        adversarial,
+        adv_coverage,
         hashes,
         cross,
         shortcut,
         regen: regen_out,
+        generation_seed: seed,
+        split_start_states: start_states,
+        environment: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+        command: command.to_string(),
+        commit: commit.map(|c| c.to_string()),
         notes,
     })
 }
@@ -793,7 +1135,7 @@ pub fn audit_dir(dir: &str, seed: Option<u64>, regen: bool) -> Result<AuditRepor
 impl AuditReport {
     pub fn to_json(&self) -> Json {
         let mut o = Json::obj();
-        o.set("schema", Json::str("k2-audit-v1"));
+        o.set("schema", Json::str("k2-audit-v2"));
         let mut arr = Json::arr();
         for a in self.splits.iter() {
             let h = self
@@ -804,6 +1146,23 @@ impl AuditReport {
             arr.push(a.to_json(h));
         }
         o.set("splits", arr);
+        let mut adv = Json::arr();
+        for a in self.adversarial.iter() {
+            let h = self
+                .hashes
+                .iter()
+                .find(|(n, _)| *n == a.name)
+                .and_then(|(_, h)| *h);
+            let mut j = a.to_json(h);
+            for (name, pos, hits) in &self.adv_coverage {
+                if *name == a.name {
+                    j.set("positives", Json::uint(*pos as u64));
+                    j.set("property_hits", Json::uint(*hits as u64));
+                }
+            }
+            adv.push(j);
+        }
+        o.set("adversarial", adv);
         o.set("cross_split", self.cross.to_json());
         match &self.shortcut {
             Some(s) => o.set("shortcut_baseline", s.to_json()),
@@ -823,6 +1182,28 @@ impl AuditReport {
             }
             None => o.set("regen_check", Json::Null),
         };
+        let mut prov = Json::obj();
+        prov.set("tool", Json::str("k2 audit"));
+        prov.set("schema", Json::str("k2-audit-v2"));
+        prov.set("command", Json::str(&self.command));
+        prov.set("environment", Json::str(&self.environment));
+        match &self.commit {
+            Some(c) => prov.set("commit", Json::str(c)),
+            None => prov.set("commit", Json::Null),
+        };
+        match self.generation_seed {
+            Some(s) => prov.set("generation_seed", Json::uint(s)),
+            None => prov.set("generation_seed", Json::Null),
+        }
+        let mut ss = Json::arr();
+        for (name, state) in &self.split_start_states {
+            let mut e = Json::obj();
+            e.set("split", Json::str(name));
+            e.set("rng_state", Json::uint(*state));
+            ss.push(e);
+        }
+        prov.set("split_start_states", ss);
+        o.set("provenance", prov);
         let mut notes = Json::arr();
         for n in &self.notes {
             notes.push(Json::str(n));
@@ -868,8 +1249,11 @@ impl AuditReport {
                     sc.train_accuracy,
                     sc.train_majority
                 ));
-                for (name, acc, maj) in &sc.evals {
-                    s.push_str(&format!("  {name:8} accuracy {acc:.3} (majority {maj:.3})\n"));
+                for e in &sc.evals {
+                    s.push_str(&format!(
+                        "  {:8} accuracy {:.3} (majority {:.3}) 95% CI [{:.3}, {:.3}]\n",
+                        e.split, e.accuracy, e.majority, e.ci_lo, e.ci_hi
+                    ));
                 }
             }
             None => s.push_str("shortcut baseline: skipped (no train.bin)\n"),
@@ -882,6 +1266,31 @@ impl AuditReport {
             }
             None => s.push_str("regen check: skipped (pass --seed N --regen)\n"),
         }
+        for a in &self.adversarial {
+            let cov = self
+                .adv_coverage
+                .iter()
+                .find(|(n, _, _)| *n == a.name)
+                .map(|(_, p, h)| format!(", {h}/{p} positives carry the property"))
+                .unwrap_or_default();
+            let probs = a.problems();
+            s.push_str(&format!(
+                "adv {:12} {} samples ({} reachable / {} unreachable){}; {}\n",
+                a.name,
+                a.samples,
+                a.reachable,
+                a.unreachable,
+                cov,
+                if probs.is_empty() { "clean".to_string() } else { format!("PROBLEMS: {}", probs.join(", ")) }
+            ));
+        }
+        if self.adversarial.is_empty() {
+            s.push_str("adversarial slices: none found (run k2 gen)\n");
+        }
+        s.push_str(&format!(
+            "provenance: command {:?}, env {}, commit {}, generation seed {:?}\n",
+            self.command, self.environment, self.commit, self.generation_seed
+        ));
         for n in &self.notes {
             s.push_str(&format!("note: {n}\n"));
         }

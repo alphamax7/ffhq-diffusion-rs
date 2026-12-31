@@ -247,6 +247,43 @@ infeasible bucket / positive / negative, and `k2 gen` prints that breakdown.
 
 Tests: `tests/k2_audit.rs` (13), `tests/k2_manifest.rs` (10).
 
+## Cycle 010 — final cycle: exact audit, adversarial holdouts, pipeline, closeout
+
+**Cycle 010 is the final cycle; no Cycle 011 is planned.** It adds the last pieces the
+confirmatory run needs, and nothing else changes the models or the data recipe:
+
+| file | what |
+| --- | --- |
+| `src/k2/sha256.rs` | SHA-256 (FIPS 180-4), zero dependencies; hashes the manifest and the audit report |
+| `src/k2/audit.rs` | exact directed, source/target-preserving graph isomorphism (`isomorphic`, `relabel_verdict`) decides every 1-WL relabel candidate; per-split RNG start states; adversarial slice coverage; shortcut baseline with a 1000-rep example bootstrap 95 % interval; report schema `k2-audit-v2` |
+| `src/k2/graph.rs` | four adversarial holdout slices (`gen_adv_split`, `AdvKind`): `adv_cycles`, `adv_branch`, `adv_highdeg`, `adv_degmatch` — evaluation-only, generated after the six primary splits |
+| `src/k2/manifest.rs` | `final_manifest()` (schema 2, cycle 10) + `fill_measured()` (writes only measured values from the audit) |
+| `src/bin/k2.rs` | `k2 gen --adv N`, `k2 eval`, `k2 manifest --final --fill --hash`; `k2 train` selects the checkpoint by validation accuracy (earliest step on ties) |
+| `tools/k2_stats.py` | paired CLN-0-vs-baseline statistics, 10,000-replicate hierarchical bootstrap, the pre-registered decision rule |
+| `k2/CYCLE010_MANIFEST.json`, `.sha256` | the frozen final manifest and its hash |
+| `k2/PROTOCOL.md`, `k2/REPRODUCE.md`, `k2/CYCLE010_REPORT.md` | the final protocol, the exact commands, the report template |
+| `tests/k2_final.rs` | SHA-256 vectors, exact isomorphism, a 1-WL collision that is not an isomorphism, the adversarial slices, the final manifest and its hash |
+
+New commands:
+
+```
+k2 gen   --out k2data --seed 1 [--adv 2000]
+k2 audit --data k2data --seed 1 --regen --out k2/audit_report.json [--commit SHA]
+k2 manifest --final --fill k2/audit_report.json --out k2/CYCLE010_MANIFEST.json --hash
+k2 eval  --data k2data --ckpt runs/cln0_s1/cln0.bin --split test --out runs/pred/cln0_seed1_test.json --seed 1 --allow-test
+python tools/k2_stats.py --pred-dir runs/pred --split test --out k2/stats_report.json
+```
+
+`k2 eval` reads a `K2W1` checkpoint (the family is read from the header, the encoder hop
+count is recovered from the parameter count), scores one split with the deterministic
+slot-map RNG `seed ^ 0x5eed`, and writes per-example predictions (`k2-pred-v1`) plus
+accuracy, reachable/unreachable accuracy, the confusion matrix and per-`n` / per-path
+accuracies. It refuses the `test` and `test_len` splits unless `--allow-test` is passed.
+`k2 train` now saves the checkpoint with the best validation accuracy (earliest step on
+ties) instead of the final step.
+
+The full step-by-step run is in `k2/REPRODUCE.md`.
+
 ## Running it
 
 ```
@@ -262,6 +299,7 @@ cargo test --release --test k2_model -- --nocapture
 cargo test --release --test k2_cost -- --nocapture
 cargo test --release --test k2_audit -- --nocapture
 cargo test --release --test k2_manifest -- --nocapture
+cargo test --release --test k2_final -- --nocapture
 ```
 
 `gen` writes `k2data/{train,val,test,val_len,test_len,stress}.bin` (10 000 / 2 000 / 2 000

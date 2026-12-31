@@ -28,7 +28,7 @@ fn arg(argv: &[String], i: &usize, name: &str) -> Result<String, String> {
 }
 
 fn usage() -> String {
-    "k2 gen   --out DIR [--seed N] [--train N] [--val N] [--test N] [--len N] [--stress N]\n\
+    "k2 gen   --out DIR [--seed N] [--train N] [--val N] [--test N] [--len N] [--stress N] [--adv N]\n\
      k2 stats --data FILE\n\
      k2 cost  --model cln0|looped|deep [--d N --heads N --cycles N --layers N --k N --ff N --hops N]\n\
               [--edges N --nzflags N] [--nodes N]\n\
@@ -36,8 +36,9 @@ fn usage() -> String {
      k2 train --data DIR --out DIR [--model cln0] [--steps N] [--batch N] [--lr F] [--seed N]\n\
      \x20        [--d N] [--k N] [--heads N] [--cycles N] [--layers N] [--ff N] [--hops N]\n\
      \x20        [--eval-every N] [--no-test]\n\
-     k2 audit --data DIR [--seed N] [--regen] [--out FILE]\n\
-     k2 manifest [--out FILE] [--validate FILE]"
+     k2 audit --data DIR [--seed N] [--regen] [--out FILE] [--commit SHA]\n\
+     k2 eval  --data DIR --ckpt FILE --split NAME --out FILE [--seed N] [--allow-test]\n\
+     k2 manifest [--out FILE] [--validate FILE] [--final] [--fill AUDIT.json] [--hash]"
         .to_string()
 }
 
@@ -81,6 +82,14 @@ fn run() -> Result<(), String> {
     let mut validate_file = String::new();
     let mut no_test = false;
     let mut seed_set = false;
+    let mut n_adv = 2000usize;
+    let mut final_manifest = false;
+    let mut fill_file = String::new();
+    let mut print_hash = false;
+    let mut ckpt_file = String::new();
+    let mut split_name = String::new();
+    let mut allow_test = false;
+    let mut commit = String::new();
     let mut i = 1usize;
     while i < argv.len() {
         match argv[i].as_str() {
@@ -182,6 +191,35 @@ fn run() -> Result<(), String> {
                 i += 1;
                 eval_every = arg(&argv, &i, "--eval-every")?.parse().map_err(|_| "bad --eval-every".to_string())?;
             }
+            "--adv" => {
+                i += 1;
+                n_adv = arg(&argv, &i, "--adv")?.parse().map_err(|_| "bad --adv".to_string())?;
+            }
+            "--final" => {
+                final_manifest = true;
+            }
+            "--fill" => {
+                i += 1;
+                fill_file = arg(&argv, &i, "--fill")?;
+            }
+            "--hash" => {
+                print_hash = true;
+            }
+            "--ckpt" => {
+                i += 1;
+                ckpt_file = arg(&argv, &i, "--ckpt")?;
+            }
+            "--split" => {
+                i += 1;
+                split_name = arg(&argv, &i, "--split")?;
+            }
+            "--allow-test" => {
+                allow_test = true;
+            }
+            "--commit" => {
+                i += 1;
+                commit = arg(&argv, &i, "--commit")?;
+            }
             "--regen" => {
                 regen = true;
             }
@@ -202,7 +240,7 @@ fn run() -> Result<(), String> {
     }
 
     match cmd.as_str() {
-        "gen" => gen(&out, seed, n_train, n_val, n_test, n_len, n_stress),
+        "gen" => gen(&out, seed, n_train, n_val, n_test, n_len, n_stress, n_adv),
         "stats" => {
             if data_file.is_empty() {
                 return Err(format!("stats needs --data\n{}", usage()));
@@ -261,21 +299,41 @@ fn run() -> Result<(), String> {
             if data_file.is_empty() {
                 return Err(format!("audit needs --data (a directory of split files)\n{}", usage()));
             }
+            let cmd: Vec<String> = std::env::args().collect();
             audit_cmd(
                 &data_file,
                 if seed_set { Some(seed) } else { None },
                 regen,
                 if out_set { Some(out.as_str()) } else { None },
+                &cmd.join(" "),
+                if commit.is_empty() { None } else { Some(commit.as_str()) },
+            )
+        }
+        "eval" => {
+            if data_file.is_empty() || ckpt_file.is_empty() || split_name.is_empty() {
+                return Err(format!("eval needs --data DIR --ckpt FILE --split NAME\n{}", usage()));
+            }
+            eval_cmd(
+                &data_file,
+                &ckpt_file,
+                &split_name,
+                if out_set { Some(out.as_str()) } else { None },
+                seed,
+                allow_test,
             )
         }
         "manifest" => manifest_cmd(
             if out_set { Some(out.as_str()) } else { None },
             &validate_file,
+            final_manifest,
+            &fill_file,
+            print_hash,
         ),
         other => Err(format!("unknown command: {other}\n{}", usage())),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn gen(
     out: &str,
     seed: u64,
@@ -284,6 +342,7 @@ fn gen(
     n_test: usize,
     n_len: usize,
     n_stress: usize,
+    n_adv: usize,
 ) -> Result<(), String> {
     std::fs::create_dir_all(out).map_err(|e| format!("mkdir {out}: {e}"))?;
     let mut rng = Rng::new(seed);
@@ -311,6 +370,25 @@ fn gen(
             st.rejected_infeasible,
             st.rejected_positive,
             st.rejected_negative,
+        );
+    }
+    // adversarial holdout slices, after the six primary splits (the primary RNG stream
+    // is therefore unchanged)
+    for name in graph::ADV_NAMES {
+        let Some(kind) = graph::adv_kind(name) else {
+            continue;
+        };
+        let (samples, st) = graph::gen_adv_split(&mut rng, kind, n_adv);
+        let path = format!("{out}/{name}.bin");
+        data::save(&path, &samples)?;
+        let pos = samples.iter().filter(|s| s.label).count();
+        let (positives, hits) = audit::adv_property_hits(kind, &samples);
+        println!(
+            "{name:12} {path}: {} samples ({} reachable, {} unreachable), {hits}/{positives} positives carry the slice property, {} candidates rejected",
+            samples.len(),
+            pos,
+            samples.len() - pos,
+            st.rejected_total(),
         );
     }
     Ok(())
@@ -414,6 +492,10 @@ fn train_cln0(
     );
     let mut m = Cln0::init(cfg, seed);
     let mut flat = m.to_flat();
+    // validation-based checkpoint selection: best val accuracy, earliest step on ties
+    let mut best_va = -1.0f32;
+    let mut best_step = 0usize;
+    let mut best_flat = flat.clone();
     let mut mm = vec![0f32; flat.len()];
     let mut vv = vec![0f32; flat.len()];
     let mut rng = Rng::new(seed ^ 0x9e3779b97f4a7c15);
@@ -457,6 +539,11 @@ fn train_cln0(
         if step % eval_every == 0 || step == steps {
             let tr = accuracy(&m, &train[..train.len().min(2000)]);
             let va = accuracy(&m, &val);
+            if va > best_va {
+                best_va = va;
+                best_step = step;
+                best_flat = flat.clone();
+            }
             println!(
                 "step {step:5}  loss {:.4}  train acc {:.3}  val acc {:.3}  {:.1} s",
                 loss / n,
@@ -466,6 +553,11 @@ fn train_cln0(
             );
         }
     }
+    println!(
+        "selected checkpoint: step {best_step} (val acc {best_va:.3}); rule: best validation accuracy, earliest step on ties"
+    );
+    let flat = best_flat;
+    let m = Cln0::from_flat(cfg, &flat);
     if eval_test {
         let te = accuracy(&m, &test);
         println!("test acc {te:.3} ({} samples)", test.len());
@@ -516,6 +608,10 @@ fn train_looped(
     );
     let mut m = Looped::init(cfg, seed);
     let mut flat = m.to_flat();
+    // validation-based checkpoint selection: best val accuracy, earliest step on ties
+    let mut best_va = -1.0f32;
+    let mut best_step = 0usize;
+    let mut best_flat = flat.clone();
     let mut mm = vec![0f32; flat.len()];
     let mut vv = vec![0f32; flat.len()];
     let mut rng = Rng::new(seed ^ 0x9e3779b97f4a7c15);
@@ -570,6 +666,11 @@ fn train_looped(
         if step % eval_every == 0 || step == steps {
             let tr = acc_of(&m, &train[..train.len().min(2000)]);
             let va = acc_of(&m, &val);
+            if va > best_va {
+                best_va = va;
+                best_step = step;
+                best_flat = flat.clone();
+            }
             println!(
                 "step {step:5}  loss {:.4}  train acc {:.3}  val acc {:.3}  {:.1} s",
                 loss / n,
@@ -579,6 +680,11 @@ fn train_looped(
             );
         }
     }
+    println!(
+        "selected checkpoint: step {best_step} (val acc {best_va:.3}); rule: best validation accuracy, earliest step on ties"
+    );
+    let flat = best_flat;
+    let m = Looped::from_flat(cfg, &flat);
     if eval_test {
         let te = acc_of(&m, &test);
         println!("test acc {te:.3} ({} samples)", test.len());
@@ -629,6 +735,10 @@ fn train_deep(
     );
     let mut m = Deep::init(cfg, seed);
     let mut flat = m.to_flat();
+    // validation-based checkpoint selection: best val accuracy, earliest step on ties
+    let mut best_va = -1.0f32;
+    let mut best_step = 0usize;
+    let mut best_flat = flat.clone();
     let mut mm = vec![0f32; flat.len()];
     let mut vv = vec![0f32; flat.len()];
     let mut rng = Rng::new(seed ^ 0x9e3779b97f4a7c15);
@@ -683,6 +793,11 @@ fn train_deep(
         if step % eval_every == 0 || step == steps {
             let tr = acc_of(&m, &train[..train.len().min(2000)]);
             let va = acc_of(&m, &val);
+            if va > best_va {
+                best_va = va;
+                best_step = step;
+                best_flat = flat.clone();
+            }
             println!(
                 "step {step:5}  loss {:.4}  train acc {:.3}  val acc {:.3}  {:.1} s",
                 loss / n,
@@ -692,6 +807,11 @@ fn train_deep(
             );
         }
     }
+    println!(
+        "selected checkpoint: step {best_step} (val acc {best_va:.3}); rule: best validation accuracy, earliest step on ties"
+    );
+    let flat = best_flat;
+    let m = Deep::from_flat(cfg, &flat);
     if eval_test {
         let te = acc_of(&m, &test);
         println!("test acc {te:.3} ({} samples)", test.len());
@@ -861,8 +981,16 @@ fn match_cmd(tol: f64, out: Option<&str>) -> Result<(), String> {
 
 /// `k2 audit` — audit the frozen split files (labels, pairs, duplicates, leakage, the
 /// degree-only shortcut baseline) and optionally re-derive them from a seed.
-fn audit_cmd(dir: &str, seed: Option<u64>, regen: bool, out: Option<&str>) -> Result<(), String> {
-    let rep = audit::audit_dir(dir, seed, regen)?;
+#[allow(clippy::too_many_arguments)]
+fn audit_cmd(
+    dir: &str,
+    seed: Option<u64>,
+    regen: bool,
+    out: Option<&str>,
+    command: &str,
+    commit: Option<&str>,
+) -> Result<(), String> {
+    let rep = audit::audit_dir(dir, seed, regen, command, commit)?;
     print!("{}", rep.summary_text());
     if let Some(path) = out {
         std::fs::write(path, rep.to_json().to_string_pretty())
@@ -872,9 +1000,15 @@ fn audit_cmd(dir: &str, seed: Option<u64>, regen: bool, out: Option<&str>) -> Re
     Ok(())
 }
 
-/// `k2 manifest` — print (or write) the Cycle 009 experiment manifest, and/or validate a
-/// manifest file.
-fn manifest_cmd(out: Option<&str>, validate_file: &str) -> Result<(), String> {
+/// `k2 manifest` — print (or write) the experiment manifest, validate a manifest file,
+/// fill the measured fields from an audit report, and print its SHA-256.
+fn manifest_cmd(
+    out: Option<&str>,
+    validate_file: &str,
+    final_manifest: bool,
+    fill_file: &str,
+    print_hash: bool,
+) -> Result<(), String> {
     if !validate_file.is_empty() {
         let text = std::fs::read_to_string(validate_file)
             .map_err(|e| format!("read {validate_file}: {e}"))?;
@@ -882,7 +1016,7 @@ fn manifest_cmd(out: Option<&str>, validate_file: &str) -> Result<(), String> {
             .map_err(|e| format!("{validate_file}: {e}"))?;
         let errs = manifest::validate(&m);
         if errs.is_empty() {
-            println!("{validate_file}: valid Cycle 009 manifest");
+            println!("{validate_file}: valid manifest");
         } else {
             for e in &errs {
                 println!("  - {e}");
@@ -890,7 +1024,23 @@ fn manifest_cmd(out: Option<&str>, validate_file: &str) -> Result<(), String> {
             return Err(format!("{validate_file}: {} problems", errs.len()));
         }
     }
-    let m = manifest::manifest();
+    let mut m = if final_manifest {
+        manifest::final_manifest()
+    } else {
+        manifest::manifest()
+    };
+    if !fill_file.is_empty() {
+        let text = std::fs::read_to_string(fill_file)
+            .map_err(|e| format!("read {fill_file}: {e}"))?;
+        let audit_json = ffhq_diffusion_rs::k2::json::parse(&text)
+            .map_err(|e| format!("{fill_file}: {e}"))?;
+        let sha = ffhq_diffusion_rs::k2::sha256::sha256_hex(text.as_bytes());
+        let filled = manifest::fill_measured(&mut m, &audit_json, &sha);
+        println!(
+            "filled {} measured fields from {fill_file} (audit sha256 {sha})",
+            filled.len()
+        );
+    }
     let text = m.to_string_pretty();
     match out {
         Some(path) => {
@@ -898,6 +1048,252 @@ fn manifest_cmd(out: Option<&str>, validate_file: &str) -> Result<(), String> {
             println!("wrote {path}");
         }
         None => print!("{text}"),
+    }
+    if print_hash {
+        println!(
+            "sha256 {}",
+            ffhq_diffusion_rs::k2::sha256::sha256_hex(text.as_bytes())
+        );
+    }
+    Ok(())
+}
+
+/// `k2 eval` — score one `K2W1` checkpoint on one frozen split and write per-example
+/// predictions (`schema k2-pred-v1`). Refuses the test splits unless `--allow-test` is
+/// passed: the test data is read once, after the protocol freeze.
+fn eval_cmd(
+    data_dir: &str,
+    ckpt: &str,
+    split: &str,
+    out: Option<&str>,
+    seed: u64,
+    allow_test: bool,
+) -> Result<(), String> {
+    let is_test = split == "test" || split == "test_len";
+    if is_test && !allow_test {
+        return Err(format!(
+            "refusing to read the {split} split without --allow-test (the test split is read once, after the freeze)"
+        ));
+    }
+    let bytes = std::fs::read(ckpt).map_err(|e| format!("read {ckpt}: {e}"))?;
+    if bytes.len() < 32 || &bytes[0..4] != b"K2W1" {
+        return Err(format!("{ckpt}: not a K2W1 checkpoint"));
+    }
+    let mut hdr = [0u32; 7];
+    for (i, h) in hdr.iter_mut().enumerate() {
+        let o = 4 + 4 * i;
+        *h = u32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
+    }
+    let flat: Vec<f32> = bytes[32..]
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+    let slots = hdr[0] as usize;
+    let d = hdr[2] as usize;
+    let f3 = hdr[3] as usize;
+    let heads = hdr[4] as usize;
+    let f5 = hdr[5] as usize;
+    let d_ff = hdr[6] as usize;
+    // family: looped stores k = 0, deep stores cycles = 0, cln0 stores both
+    let family = if f3 == 0 {
+        "looped"
+    } else if f5 == 0 {
+        "deep"
+    } else {
+        "cln0"
+    };
+    // the K2W1 header does not store enc_hops: recover it from the parameter count
+    let mut hops_used = 0usize;
+    let mut cln0: Option<Cln0> = None;
+    let mut looped: Option<Looped> = None;
+    let mut deep: Option<Deep> = None;
+    for hops in 1..=8usize {
+        let n = match family {
+            "cln0" => {
+                let cfg = Cln0Config {
+                    slots,
+                    d,
+                    k: f3,
+                    heads,
+                    cycles: f5,
+                    d_ff,
+                    enc_hops: hops,
+                };
+                let n = Cln0::init(cfg, 0).n_params();
+                if n == flat.len() {
+                    cln0 = Some(Cln0::from_flat(cfg, &flat));
+                }
+                n
+            }
+            "looped" => {
+                let cfg = LoopedConfig {
+                    slots,
+                    d,
+                    heads,
+                    cycles: f5,
+                    d_ff,
+                    enc_hops: hops,
+                };
+                let n = Looped::init(cfg, 0).n_params();
+                if n == flat.len() {
+                    looped = Some(Looped::from_flat(cfg, &flat));
+                }
+                n
+            }
+            _ => {
+                let cfg = DeepConfig {
+                    slots,
+                    d,
+                    heads,
+                    layers: f3,
+                    d_ff,
+                    enc_hops: hops,
+                };
+                let n = Deep::init(cfg, 0).n_params();
+                if n == flat.len() {
+                    deep = Some(Deep::from_flat(cfg, &flat));
+                }
+                n
+            }
+        };
+        if n == flat.len() {
+            hops_used = hops;
+            break;
+        }
+    }
+    if hops_used == 0 {
+        return Err(format!(
+            "{ckpt}: {} floats do not match any {family} config (slots {slots}, d {d}, heads {heads}, ff {d_ff}) with 1..=8 encoder hops",
+            flat.len()
+        ));
+    }
+    let path = format!("{data_dir}/{split}.bin");
+    let samples = data::load(&path)?;
+    let mut rng = Rng::new(seed ^ 0x5eed);
+    let mut preds: Vec<(usize, f32, f32, bool)> = Vec::with_capacity(samples.len());
+    let mut correct = 0usize;
+    let mut reach_ok = 0usize;
+    let mut reach_n = 0usize;
+    let mut unreach_ok = 0usize;
+    let mut unreach_n = 0usize;
+    let mut tp = 0usize;
+    let mut fp = 0usize;
+    let mut tn = 0usize;
+    let mut fn_ = 0usize;
+    let mut per_n: std::collections::BTreeMap<usize, (usize, usize)> = std::collections::BTreeMap::new();
+    let mut per_path: std::collections::BTreeMap<usize, (usize, usize)> = std::collections::BTreeMap::new();
+    for (i, x) in samples.iter().enumerate() {
+        let map = data::random_slot_map(&mut rng, x.n);
+        let g = data::encode_graph(x, &map)?;
+        let logit = match family {
+            "cln0" => cln0.as_ref().unwrap().forward(&g, 0.0).0,
+            "looped" => looped.as_ref().unwrap().forward(&g).0,
+            _ => deep.as_ref().unwrap().forward(&g).0,
+        };
+        let prob = 1.0 / (1.0 + (-logit).exp());
+        let pred = logit > 0.0;
+        let ok = pred == x.label;
+        if ok {
+            correct += 1;
+        }
+        match (pred, x.label) {
+            (true, true) => tp += 1,
+            (true, false) => fp += 1,
+            (false, false) => tn += 1,
+            (false, true) => fn_ += 1,
+        }
+        if x.label {
+            reach_n += 1;
+            if ok {
+                reach_ok += 1;
+            }
+            if let Some(p) = x.dist {
+                let e = per_path.entry(p).or_insert((0, 0));
+                e.1 += 1;
+                if ok {
+                    e.0 += 1;
+                }
+            }
+        } else {
+            unreach_n += 1;
+            if ok {
+                unreach_ok += 1;
+            }
+        }
+        let e = per_n.entry(x.n).or_insert((0, 0));
+        e.1 += 1;
+        if ok {
+            e.0 += 1;
+        }
+        preds.push((i, logit, prob, pred));
+    }
+    let acc = correct as f64 / samples.len().max(1) as f64;
+    println!(
+        "eval {family} on {split}: {} samples, accuracy {acc:.4}, reachable {:.4} ({}), unreachable {:.4} ({}), tp {tp} fp {fp} tn {tn} fn {fn_}",
+        samples.len(),
+        reach_ok as f64 / reach_n.max(1) as f64,
+        reach_n,
+        unreach_ok as f64 / unreach_n.max(1) as f64,
+        unreach_n,
+    );
+    println!("  checkpoint {ckpt} ({family}, d {d}, heads {heads}, ff {d_ff}, hops {hops_used}, {} params)", flat.len());
+    println!("  test access: {}", if is_test { "YES (--allow-test)" } else { "no" });
+    if let Some(path) = out {
+        let mut j = ffhq_diffusion_rs::k2::json::Json::obj();
+        j.set("schema", ffhq_diffusion_rs::k2::json::Json::str("k2-pred-v1"));
+        j.set("split", ffhq_diffusion_rs::k2::json::Json::str(split));
+        j.set("family", ffhq_diffusion_rs::k2::json::Json::str(family));
+        j.set("checkpoint", ffhq_diffusion_rs::k2::json::Json::str(ckpt));
+        j.set(
+            "checkpoint_sha256",
+            ffhq_diffusion_rs::k2::json::Json::str(&ffhq_diffusion_rs::k2::sha256::sha256_hex(&bytes)),
+        );
+        j.set("seed", ffhq_diffusion_rs::k2::json::Json::uint(seed));
+        j.set("test_access", ffhq_diffusion_rs::k2::json::Json::bool(is_test));
+        j.set("samples", ffhq_diffusion_rs::k2::json::Json::uint(samples.len() as u64));
+        let mut sm = ffhq_diffusion_rs::k2::json::Json::obj();
+        sm.set("accuracy", ffhq_diffusion_rs::k2::json::Json::num(acc));
+        sm.set(
+            "reachable_accuracy",
+            ffhq_diffusion_rs::k2::json::Json::num(reach_ok as f64 / reach_n.max(1) as f64),
+        );
+        sm.set(
+            "unreachable_accuracy",
+            ffhq_diffusion_rs::k2::json::Json::num(unreach_ok as f64 / unreach_n.max(1) as f64),
+        );
+        let mut cf = ffhq_diffusion_rs::k2::json::Json::obj();
+        cf.set("tp", ffhq_diffusion_rs::k2::json::Json::uint(tp as u64));
+        cf.set("fp", ffhq_diffusion_rs::k2::json::Json::uint(fp as u64));
+        cf.set("tn", ffhq_diffusion_rs::k2::json::Json::uint(tn as u64));
+        cf.set("fn", ffhq_diffusion_rs::k2::json::Json::uint(fn_ as u64));
+        sm.set("confusion", cf);
+        let mut pn = ffhq_diffusion_rs::k2::json::Json::obj();
+        for (n, (ok, tot)) in &per_n {
+            pn.set(&n.to_string(), ffhq_diffusion_rs::k2::json::Json::num(*ok as f64 / (*tot).max(1) as f64));
+        }
+        sm.set("per_n_accuracy", pn);
+        let mut pp = ffhq_diffusion_rs::k2::json::Json::obj();
+        for (p, (ok, tot)) in &per_path {
+            pp.set(&p.to_string(), ffhq_diffusion_rs::k2::json::Json::num(*ok as f64 / (*tot).max(1) as f64));
+        }
+        sm.set("per_path_accuracy", pp);
+        j.set("summary", sm);
+        let mut arr = ffhq_diffusion_rs::k2::json::Json::arr();
+        for (i, logit, prob, pred) in &preds {
+            let mut e = ffhq_diffusion_rs::k2::json::Json::obj();
+            e.set("i", ffhq_diffusion_rs::k2::json::Json::uint(*i as u64));
+            e.set(
+                "label",
+                ffhq_diffusion_rs::k2::json::Json::uint(samples[*i].label as u64),
+            );
+            e.set("logit", ffhq_diffusion_rs::k2::json::Json::num(*logit as f64));
+            e.set("prob", ffhq_diffusion_rs::k2::json::Json::num(*prob as f64));
+            e.set("pred", ffhq_diffusion_rs::k2::json::Json::uint(*pred as u64));
+            arr.push(e);
+        }
+        j.set("predictions", arr);
+        std::fs::write(path, j.to_string_pretty()).map_err(|e| format!("write {path}: {e}"))?;
+        println!("wrote {path}");
     }
     Ok(())
 }
