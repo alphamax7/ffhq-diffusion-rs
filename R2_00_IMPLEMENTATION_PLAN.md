@@ -27,6 +27,7 @@ line in `src/lib.rs` (`pub mod r2;`) and a README pointer.
 | `src/r2/logic.rs` | formula AST, truth-table semantics, entailment, proof calculus, proof executor, reference proof constructor, independent proof checker |
 | `src/r2/generator.rs` | deterministic math / entailment / proof generators, structural splits, fingerprints, leakage audit |
 | `src/r2/baseline.rs` | smoke evaluation of the reference, rule-based and random-legal baselines |
+| `src/r2/learned.rs` | the learned typed-action scorer: features, linear model, deterministic training |
 | `src/bin/r2_00.rs` | the run: manifest, digests, leakage audit, baselines, JSON |
 | `tests/r2_00.rs` | Gates A–E tests |
 
@@ -42,7 +43,7 @@ line in `src/lib.rs` (`pub mod r2;`) and a README pointer.
 | generator sizes | math 300/100/100/100/100 (train, structural, compositional, depth, adversarial); entailment 300/100/100/100 (train, structural, depth, adversarial); proof 100 | a modest smoke manifest, chosen after checking uniqueness (semantic fingerprints are deduplicated globally) |
 | split design | structural, not random rows: train 1–2 var + 1–2 const per side (integer coefficients); structural holdout has no variable on the right; compositional holdout uses rational coefficients; depth holdout is 3 var + 3 const per side; adversarial adds 2 extra constant terms per side. Entailment: train atoms ≤ 3 depth ≤ 2; structural holdout queries over `iff`/`not`; depth holdout query depth 3; adversarial adds irrelevant premises | the held-out axis is a generator configuration, never a random seed |
 | fingerprints | math semantic fingerprint = the reduced pair `(A, B)` of `A x = B`; entailment fingerprint = renaming-invariant query plus sorted renaming-invariant premise texts; structural fingerprint = `lv…lc…rv…rc…` / `p<n>d<depth>` | semantic overlap across splits must be zero; structural overlap is reported (and the structural holdout must not share a shape with train) |
-| learned baseline | **not implemented in this increment** | the spec makes it conditional on Gates A–E and the resource ceiling; the deterministic baselines (reference, independent rule-based, random legal) and the independent checkers are delivered first. Recorded as pending, not as done. |
+| learned baseline | a linear softmax scorer over 22 id-free candidate features (22 `f64` = 176 bytes), trained by behaviour cloning on the `math/train` reference traces (30 epochs, lr 0.05, zero init, no PRNG), scored by the independent checker on every math split | the spec (§7 item 4) asks for a *small learned typed-action scorer over public state and enumerated candidates* that fits the resource ceiling: 22 parameters, no dependency, deterministic training in well under a second; the reference action is a training label only, never a feature |
 | hardware / resource ceiling | CPU only, single thread, < 1 GiB, seconds of runtime | the smoke manifest runs in seconds; no GPU is used |
 
 ## Phase map

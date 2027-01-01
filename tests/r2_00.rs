@@ -11,6 +11,7 @@ use ffhq_diffusion_rs::r2::generator::{
     entail_split_digest, generate_manifest, leakage_audit, math_split_digest, replay, ENTAIL_SPLITS,
     MATH_SPLITS,
 };
+use ffhq_diffusion_rs::r2::learned;
 use ffhq_diffusion_rs::r2::logic::{
     self, check as lcheck, counterexample, entails, is_legal as p_legal, reference_proof, Formula,
     ProofAction, ProofState, Rule,
@@ -485,4 +486,225 @@ fn entailment_splits_are_balanced_and_carry_counterexamples() {
     assert!(mean_premises("adversarial") > mean_premises("train"));
     // a validation split exists and is balanced too
     assert_eq!(m.entail.iter().filter(|e| e.split == "val").count(), 100);
+}
+
+// ---- Gate C (model level): candidate features, masks and ordering ----------------------
+
+/// Rename the opaque ids of a state with `map`, keeping each side sorted by id.
+fn rename_state(state: &State, map: &dyn Fn(u32) -> u32) -> State {
+    let f = |xs: &[Term]| -> Vec<Term> {
+        let mut v: Vec<Term> = xs
+            .iter()
+            .map(|t| Term { id: map(t.id), kind: t.kind, coeff: t.coeff })
+            .collect();
+        v.sort_unstable_by_key(|t| t.id);
+        v
+    };
+    State { left: f(&state.left), right: f(&state.right) }
+}
+
+/// Rename the ids an action refers to (the pair stays ordered as `(min, max)`).
+fn rename_action(a: &Action, map: &dyn Fn(u32) -> u32) -> Action {
+    match *a {
+        Action::CombineLikeTerms { side, a: x, b: y } => {
+            let (p, q) = (map(x), map(y));
+            Action::CombineLikeTerms { side, a: p.min(q), b: p.max(q) }
+        }
+        Action::MoveTerm { id } => Action::MoveTerm { id: map(id) },
+        Action::ScaleBothSides { id } => Action::ScaleBothSides { id: map(id) },
+        Action::Stop => Action::Stop,
+    }
+}
+
+/// The id-free semantic key of an action in a state (kind, side and coefficient only).
+fn semantic_key(state: &State, a: &Action) -> String {
+    let term_key = |t: &Term| -> String {
+        format!("{}{}", if t.kind == Kind::Var { "x" } else { "c" }, t.coeff.to_text())
+    };
+    match *a {
+        Action::CombineLikeTerms { side, a: x, b: y } => {
+            let list = if side == Side::Left { &state.left } else { &state.right };
+            let mut ks: Vec<String> = Vec::new();
+            for id in [x, y] {
+                if let Some(t) = list.iter().find(|t| t.id == id) {
+                    ks.push(term_key(t));
+                }
+            }
+            ks.sort();
+            format!(
+                "combine/{}/{}[{}]",
+                if side == Side::Left { "L" } else { "R" },
+                ks.len(),
+                ks.join(",")
+            )
+        }
+        Action::MoveTerm { id } => match state.find(id) {
+            Some((side, t)) => {
+                format!("move/{}/{}", if side == Side::Left { "L" } else { "R" }, term_key(&t))
+            }
+            None => "move/?".to_string(),
+        },
+        Action::ScaleBothSides { id } => match state.left.iter().find(|t| t.id == id) {
+            Some(t) => format!("scale/{}", term_key(t)),
+            None => "scale/?".to_string(),
+        },
+        Action::Stop => "stop".to_string(),
+    }
+}
+
+/// The multiset of candidate feature vectors of a state, as sorted bit patterns.
+fn feature_multiset(state: &State) -> Vec<Vec<u64>> {
+    let mut out: Vec<Vec<u64>> = Vec::new();
+    for a in math::candidates(state) {
+        if !math::is_legal(state, &a) {
+            continue;
+        }
+        let f = learned::features(state, &a);
+        out.push(f.iter().map(|x| x.to_bits()).collect());
+    }
+    out.sort();
+    out
+}
+
+/// The semantic keys of the legal candidates that tie for the highest score.
+fn best_keys(model: &learned::LinearScorer, state: &State) -> Vec<String> {
+    let mut best = f64::NEG_INFINITY;
+    let mut keys: Vec<String> = Vec::new();
+    for a in math::candidates(state) {
+        if !math::is_legal(state, &a) {
+            continue;
+        }
+        let s = model.score(state, &a);
+        if s > best + 1e-9 {
+            best = s;
+            keys.clear();
+            keys.push(semantic_key(state, &a));
+        } else if (s - best).abs() <= 1e-9 {
+            keys.push(semantic_key(state, &a));
+        }
+    }
+    keys.sort();
+    keys
+}
+
+#[test]
+fn learned_candidate_features_are_id_free_and_permutation_consistent() {
+    let m = generate_manifest().expect("manifest");
+    let train: Vec<_> = m.math.iter().filter(|e| e.split == "train").cloned().collect();
+    let (model, stats) = learned::train_math(&train, 10, 0.05).expect("train");
+    assert_eq!(stats.parameters, learned::FEATURES, "one parameter per feature");
+    assert!(stats.states > 0 && stats.candidates > 0);
+    assert!(
+        stats.final_loss <= stats.initial_loss + 1e-9,
+        "training must not increase the loss: {} -> {}",
+        stats.initial_loss,
+        stats.final_loss
+    );
+
+    let perm = |id: u32| -> u32 { 1000 - id };
+    for e in train.iter().take(20) {
+        let renamed = rename_state(&e.state, &perm);
+        // candidate features: same multiset, so the candidate representation carries no id
+        assert_eq!(
+            feature_multiset(&e.state),
+            feature_multiset(&renamed),
+            "the candidate feature multiset must be invariant to opaque-id reassignment"
+        );
+        // the model's choice is the same action up to the renaming
+        assert_eq!(
+            best_keys(&model, &e.state),
+            best_keys(&model, &renamed),
+            "the argmax action set must be permutation-consistent"
+        );
+        // the reference action is a legal candidate, and the target mask moves with the ids
+        let a = e.trace[0];
+        assert!(math::is_legal(&e.state, &a), "the reference action is a legal candidate");
+        let ra = rename_action(&a, &perm);
+        assert!(math::is_legal(&renamed, &ra), "the renamed reference action is legal too");
+        assert_eq!(
+            learned::features(&e.state, &a),
+            learned::features(&renamed, &ra),
+            "a candidate's features do not depend on the ids it names"
+        );
+        let legal: Vec<Action> = math::candidates(&e.state)
+            .into_iter()
+            .filter(|x| math::is_legal(&e.state, x))
+            .collect();
+        let legal_r: Vec<Action> = math::candidates(&renamed)
+            .into_iter()
+            .filter(|x| math::is_legal(&renamed, x))
+            .collect();
+        assert_eq!(legal.len(), legal_r.len(), "candidate count is id-free");
+        assert!(legal.iter().any(|x| *x == a));
+        assert!(legal_r.iter().any(|x| *x == ra));
+    }
+}
+
+#[test]
+fn candidate_order_does_not_encode_the_reference_action() {
+    let m = generate_manifest().expect("manifest");
+    let train: Vec<_> = m.math.iter().filter(|e| e.split == "train").collect();
+    let mut positions: Vec<usize> = Vec::new();
+    for e in &train {
+        let legal: Vec<Action> = math::candidates(&e.state)
+            .into_iter()
+            .filter(|a| math::is_legal(&e.state, a))
+            .collect();
+        let target = e.trace[0];
+        let idx = legal
+            .iter()
+            .position(|a| *a == target)
+            .expect("the reference action is one of the legal candidates");
+        positions.push(idx);
+    }
+    let n = positions.len();
+    let mut distinct = positions.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert!(
+        distinct.len() >= 3,
+        "the reference action sits at {} distinct positions only",
+        distinct.len()
+    );
+    let at_first = positions.iter().filter(|p| **p == 0).count();
+    assert!(
+        at_first * 4 < n * 3,
+        "the reference action is the first candidate in {at_first}/{n} states"
+    );
+}
+
+#[test]
+fn learned_features_use_only_the_public_state() {
+    let m = generate_manifest().expect("manifest");
+    let e = &m.math[0];
+    // the same public state with a different hidden root, id and trace
+    let mut other = e.clone();
+    other.id = "math/other/9999".to_string();
+    other.root = Rational::from_int(12345);
+    other.trace = vec![Action::Stop];
+    let a = e.trace[0];
+    assert_eq!(
+        learned::features(&e.state, &a),
+        learned::features(&other.state, &a),
+        "the hidden root and trace are not model inputs"
+    );
+    assert_eq!(e.state.to_text(), other.state.to_text());
+}
+
+#[test]
+fn learned_policy_rolls_out_through_the_independent_checker() {
+    let m = generate_manifest().expect("manifest");
+    let train: Vec<_> = m.math.iter().filter(|e| e.split == "train").cloned().collect();
+    let (model, _stats) = learned::train_math(&train, 10, 0.05).expect("train");
+    let ex: Vec<_> = m
+        .math
+        .iter()
+        .filter(|e| e.split == "structural_holdout")
+        .cloned()
+        .collect();
+    let mm = eval_math(&ex, |st, _rem| model.best(st), 24);
+    assert_eq!(mm.equations, 100);
+    assert_eq!(mm.invalid, 0, "the learned policy emits only legal actions");
+    assert!(mm.solved > 0, "the learned baseline solves at least one held-out equation");
+    assert!(model.bytes() == learned::FEATURES * 8, "the model is {} bytes", model.bytes());
 }

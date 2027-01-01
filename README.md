@@ -93,6 +93,11 @@ cargo run   --release --bin r2_00 -- r2_00_results.json
 The full record (design choices, splits, leakage audit, baselines, limitations) is
 `R2_00_REPORT.md`; the implementation plan is `R2_00_IMPLEMENTATION_PLAN.md`.
 
+Baselines: the deterministic reference solver (oracle control), an independently written
+rule-based policy, a random legal-action policy, and the small learned typed-action
+scorer in `src/r2/learned.rs` (a linear softmax over 22 id-free candidate features,
+trained on `math/train`, 22 parameters).
+
 ## Tests
 
 | id | what | state |

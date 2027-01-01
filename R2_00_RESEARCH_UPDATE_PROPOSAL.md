@@ -18,9 +18,10 @@ changed.
   random legal 3–53 % math and 0/100 proofs. **R2-00A** (entailment dataset repair,
   `c80a1f2`) makes every entailment split label-balanced (positive/negative reasoning
   families, counterexample witnesses, a new `val` split, majority-class baseline).
-* `reasoning/ROADMAP.md` — R2-00 implemented on branch `r2-00`; R2-00A implemented;
-  open items: the learned typed-action baseline and the model-level invariance checks
-  (spec §7 item 4, §6). R2-01 not started.
+* `reasoning/ROADMAP.md` — R2-00 implemented on branch `r2-00`; R2-00A implemented; the
+  learned typed-action baseline (spec §7 item 4) and the model-level invariance checks
+  (spec §6, Gate C) are implemented in `src/r2/learned.rs` and `tests/r2_00.rs` and await
+  the host run that produces their numbers. R2-01 not started.
 * `reasoning/R2_00_SPECIFICATION.md` — unchanged (the specification is the contract).
 
 ## R2-00A — entailment dataset repair (proposed status: DONE, pending host run)
@@ -64,3 +65,24 @@ pasted run was the pre-R2-00A build, so the new digests are not yet quoted here.
 2. **Learned baseline remains a separate step.** Spec §7 item 4 is conditional; R2-00
    should be recorded as complete only when it is delivered, or explicitly scoped out by
    a research decision.
+
+## R2-00B — learned typed-action baseline (proposed status: implemented, numbers pending host run)
+
+`src/r2/learned.rs` adds the baseline the specification lists as §7 item 4:
+
+* a linear softmax scorer over 22 hand-defined, **id-free** features of `(public state,
+  candidate action)` — action type, side, kind, coefficient sign and integer/size flags,
+  the pair sum of a combine, and `Stop` in the solved form; no opaque id, no term order,
+  no root, no trace position, no split label;
+* 22 parameters (176 bytes), zero dependencies, deterministic training: zero init,
+  behaviour cloning on the reference traces of `math/train` only, online cross-entropy
+  SGD, 30 epochs at lr 0.05;
+* the policy takes the argmax over the legal candidates of the current state; rollouts
+  are scored by the independent checker, with the same action budget (24) as the other
+  math baselines.
+
+Gate C model-level tests now exist: the candidate feature multiset and the argmax action
+set are unchanged under opaque-id reassignment; the target mask moves with the ids; the
+candidate order does not encode the reference action; and the hidden root/trace are not
+model inputs. The learned baseline's scores and the regenerated R2-00A digests are not
+quoted until the host run has been pasted back.

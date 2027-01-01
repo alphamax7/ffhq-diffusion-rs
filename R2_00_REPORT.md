@@ -28,6 +28,7 @@ edits outside it are `pub mod r2;` in `src/lib.rs` and a README pointer.
 | `logic.rs` | `Formula` AST + `to_text`/`parse` + renaming fingerprint, truth-table `entails`, proof calculus (`AndIntro`, `AndElimLeft`, `AndElimRight`, `ImpElim`), `ProofState`, executor, reference proof constructor, rule-based proof policy, `check` — the independent proof checker |
 | `generator.rs` | deterministic math / entailment / proof generators, structural splits, semantic and structural fingerprints, leakage audit, per-split SHA-256 digests |
 | `baseline.rs` | the fixed smoke evaluation: reference, rule-based, random-legal baselines, scored by the independent checkers |
+| `learned.rs` | the small learned typed-action scorer: id-free candidate features, linear softmax model, deterministic behaviour-cloning training on `math/train` |
 | `src/bin/r2_00.rs` | the run: manifest, digests, leakage audit, baselines, JSON |
 
 Choices recorded in `R2_00_IMPLEMENTATION_PLAN.md` (Phase 0): bounded `i64`/`i128`
@@ -62,7 +63,14 @@ cargo run --release --bin r2_00 -- r2_00_results.json
 
 Tests (full output in `R2_00_TEST_OUTPUT.txt`): **11 passed; 0 failed; 0 ignored**
 (0.37 s). The first run of the suite failed 4 tests; the failures and their fixes are
-recorded in §10.
+recorded in §9.
+
+**Pending a fresh run.** That captured output is the pre-R2-00A build. The tree now also
+holds the R2-00A changes (balanced entailment splits, `val` split, counterexample
+witnesses, majority-class baseline — 1 test) and the learned-baseline work
+(`learned.rs` — 4 tests), i.e. 16 tests in total; none of them has been compiled or run
+yet. Everything in §5–§7 below is the pre-R2-00A numbers and must be replaced from the
+next host run.
 
 Smoke evaluation (from the committed `r2_00_results.json`):
 
@@ -152,12 +160,24 @@ Entailment (truth-table label; random answer baseline):
 Proof tasks (budget 8, 100 tasks): reference 100/100 (239 actions), rule-based 100/100
 (277 actions), random legal 0/100 (800 actions, 100 budget-outs).
 
-**Learned baseline: not implemented.** Spec §7 item 4 (a small learned typed-action
-scorer) is conditional on Gates A–E and the resource ceiling; this increment delivers the
-deterministic baselines and the independent checkers only. Recorded as **pending**, not
-as done. Consequently no parameter count, no memory and no training run exist to report,
-and the model-level invariance checks (candidate masks, logits, policy actions) are
-**pending** rather than passed.
+**Learned baseline (spec §7 item 4).** `src/r2/learned.rs` is a linear softmax scorer
+over a fixed 22-dimensional, id-free feature vector of `(public state, candidate
+action)`; 22 `f64` parameters (176 bytes), zero dependencies, deterministic training
+(weights start at zero, samples in manifest order, online cross-entropy SGD, 30 epochs at
+lr 0.05 on the reference traces of `math/train` only — the reference action is the
+training *label*, never a feature, and no root, trace position or split label is a
+feature). The policy enumerates the legal candidates of the current state, scores them
+and takes the argmax; each rollout is scored by the independent checker like every other
+baseline. The feature table and the training loop are documented at the top of
+`learned.rs`.
+
+The numbers for this baseline are produced by the host run of
+`cargo run --release --bin r2_00 -- r2_00_results.json` (the JSON `learned` object:
+parameters, model bytes, epochs, loss before/after training, train/eval seconds and the
+per-split rows). **They are not quoted here yet** — the run has not been pasted back, so
+no learned-baseline score is claimed. The model-level invariance checks (candidate
+features, target masks, argmax action under opaque-id reassignment, candidate ordering)
+are in `tests/r2_00.rs` and are likewise pending that run.
 
 ## 8. Gate table
 
@@ -165,9 +185,9 @@ and the model-level invariance checks (candidate masks, logits, policy actions) 
 | --- | --- | --- |
 | A — schema and semantics | **PASS** | rational normalization/arithmetic, three-way terminal classification, action schema validation, formula semantics and AST round trip, renaming fingerprint (3 tests) |
 | B — executor and independent checker | **PASS** | reference traces verify and substitute; 12 corrupted cases rejected; source-level independence test; checker accepted 700/700 math + 200/200 proof valid traces |
-| C — invariance | **PASS (implemented parts); model-level checks PENDING** | opaque-id reassignment and term reordering preserve legality, successor signature, classification and trace length; atom renaming preserves entailment and fingerprint. Candidate-mask/logit invariance is not tested because no model exists |
+| C — invariance | **PASS (implemented parts); model-level checks pending the host run** | opaque-id reassignment and term reordering preserve legality, successor signature, classification and trace length; atom renaming preserves entailment and fingerprint. Model level: `learned_candidate_features_are_id_free_and_permutation_consistent` (feature multiset and argmax action set unchanged under id renaming, target mask moves with the ids), `candidate_order_does_not_encode_the_reference_action`, `learned_features_use_only_the_public_state` |
 | D — dataset integrity | **PASS, with a documented defect** | deterministic regeneration; zero duplicate ids, zero semantic cross-split overlap, zero structural-holdout overlap, zero visible-root/trace leaks. **Defect:** entailment labels are heavily imbalanced (§10) |
-| E — baseline reproducibility | **PASS for the deterministic baselines; learned baseline PENDING** | all baselines run on the fixed manifest; denominators, budgets, invalid actions and budget-outs reported; no learned model exists |
+| E — baseline reproducibility | **PASS for the deterministic baselines; learned baseline implemented, scores pending the host run** | all baselines run on the fixed manifest; denominators, budgets, invalid actions and budget-outs reported. The learned scorer is implemented and evaluated by the same `eval_math` loop with the same budget and the independent checker; its numbers are in the `learned` object of `r2_00_results.json` |
 
 ## 9. Failures found and fixed during implementation
 
@@ -187,8 +207,12 @@ and the model-level invariance checks (candidate masks, logits, policy actions) 
    baseline. Fix: add non-entailed variants to every family (e.g. drop or flip one
    premise) and re-freeze the manifest. Not fixed in this increment because it changes
    the frozen digests and needs another run.
-2. **Learned baseline pending** (spec §7 item 4) and therefore the model-level invariance
-   checks are pending as well.
+2. **Learned baseline: implemented, scores not yet reported here.** The scorer is a
+   linear model over hand-defined features (no embedding, no transformer); its accuracy
+   on the smoke manifest comes from the host run and is not quoted until it has been
+   pasted back. Entailment has no learned baseline (only the truth table, random and
+   majority-class baselines); spec §7 item 5 (a direct-answer baseline) is optional and
+   not implemented.
 3. **Proof calculus without assumption scopes** — deliberately deferred; the calculus is
    not complete for propositional logic and no completeness claim is made.
 4. **Bounded rationals** — `i64` numerator/denominator with `i128` intermediates; the
@@ -201,7 +225,8 @@ and the model-level invariance checks (candidate masks, logits, policy actions) 
 
 ## 11. Single next recommended action
 
-Fix the entailment generator's label balance (add non-entailed variants per family,
-re-freeze the manifest and re-run the smoke evaluation), then implement the small learned
-typed-action baseline on the math splits and test candidate-mask/logit invariance — the
-two remaining items before R2-00 can be called complete.
+Run `cargo test --release --test r2_00 -- --nocapture` and
+`cargo run --release --bin r2_00 -- r2_00_results.json` on the host, paste the output
+back, and record in this report the regenerated R2-00A manifest digests (balanced
+entailment splits, `val` split, counterexample witnesses), the majority-class numbers and
+the learned-baseline rows. That closes the last two open items of the task.

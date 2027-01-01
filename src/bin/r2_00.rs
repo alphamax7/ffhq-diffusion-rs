@@ -4,9 +4,11 @@
 //! cargo run --release --bin r2_00 -- [out.json]
 //! ```
 //!
-//! CPU only, deterministic. No learned model is evaluated here (the learned baseline is
-//! not part of this build): the baselines are the reference solver / truth table, the
-//! independently written rule-based policy and the random legal-action policy.
+//! CPU only, deterministic. Baselines: the reference solver / truth table (oracle
+//! control), the independently written rule-based policy, the random legal-action policy,
+//! and the small learned typed-action scorer (`r2::learned`, spec §7 item 4).
+
+use std::time::Instant;
 
 use ffhq_diffusion_rs::core::error::Result;
 use ffhq_diffusion_rs::r2::baseline::{
@@ -16,6 +18,7 @@ use ffhq_diffusion_rs::r2::generator::{
     entail_balance, entail_split_digest, generate_manifest, leakage_audit, math_split_digest,
     split_counts, ENTAIL_SPLITS, MATH_SPLITS,
 };
+use ffhq_diffusion_rs::r2::learned;
 
 /// Action budget of a math rollout.
 const MATH_BUDGET: usize = 24;
@@ -108,6 +111,40 @@ fn main() -> Result<()> {
         }
     }
     json.push_str(&format!("\"math\": [{}],\n", math_rows.join(", ")));
+
+    println!("\n== learned typed-action baseline (spec 7 item 4) ==");
+    let train: Vec<_> = m.math.iter().filter(|e| e.split == "train").cloned().collect();
+    let t0 = Instant::now();
+    let (model, stats) = learned::train_math(&train, learned::EPOCHS, learned::LR)?;
+    let train_seconds = t0.elapsed().as_secs_f64();
+    println!(
+        "  trained on math/train: {} examples, {} states, {} candidate evaluations, {} epochs at lr {}, loss {:.4} -> {:.4}",
+        stats.examples, stats.states, stats.candidates, stats.epochs, learned::LR,
+        stats.initial_loss, stats.final_loss
+    );
+    println!(
+        "  model: linear softmax over {} id-free candidate features, {} parameters ({} bytes), train {:.3} s",
+        learned::FEATURES, stats.parameters, model.bytes(), train_seconds
+    );
+    let t1 = Instant::now();
+    let mut learned_rows: Vec<String> = Vec::new();
+    for s in MATH_SPLITS {
+        let ex: Vec<_> = m.math.iter().filter(|e| e.split == s).cloned().collect();
+        let lm = eval_math(&ex, |st, _rem| model.best(st), MATH_BUDGET);
+        println!("  math/{s:<24} learned {}/{} ({:.1}%)", lm.solved, lm.equations, lm.solved_pct());
+        learned_rows.push(format!(
+            "{{\"split\": \"{s}\", \"baseline\": \"learned_linear\", \"equations\": {}, \"solved\": {}, \"solved_pct\": {:.2}, \"actions\": {}, \"invalid\": {}, \"budget_out\": {}, \"mean_steps\": {:.3}}}",
+            lm.equations, lm.solved, lm.solved_pct(), lm.actions, lm.invalid, lm.budget_out, lm.mean_steps()
+        ));
+    }
+    let eval_seconds = t1.elapsed().as_secs_f64();
+    println!("  eval {:.3} s", eval_seconds);
+    json.push_str(&format!(
+        "\"learned\": {{\"model\": \"linear_softmax_over_candidates\", \"features\": {}, \"parameters\": {}, \"model_bytes\": {}, \"epochs\": {}, \"lr\": {}, \"train_examples\": {}, \"train_states\": {}, \"candidate_evaluations\": {}, \"initial_loss\": {:.4}, \"final_loss\": {:.4}, \"train_seconds\": {:.3}, \"eval_seconds\": {:.3}, \"rows\": [{}]}},\n",
+        learned::FEATURES, stats.parameters, model.bytes(), stats.epochs, learned::LR,
+        stats.examples, stats.states, stats.candidates, stats.initial_loss, stats.final_loss,
+        train_seconds, eval_seconds, learned_rows.join(", ")
+    ));
 
     println!("\n== entailment baselines ==");
     let mut entail_rows: Vec<String> = Vec::new();
