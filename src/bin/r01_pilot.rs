@@ -92,7 +92,7 @@ fn eval_json(ev: &Eval) -> String {
     format!(
         "{{\"equations\":{},\"presentations\":{},\"solved_equations\":{},\"solved_presentations\":{},\
 \"invalid_presentations\":{},\"premature_stops\":{},\"budget_outs\":{},\"actions_emitted\":{},\
-\"invalid_actions\":{},\"invalid_by_kind\":[\"combine\":{},\"move\":{},\"scale\":{},\"stop\":{}],\
+\"invalid_actions\":{},\"invalid_by_kind\":{{\"combine\":{},\"move\":{},\"scale\":{},\"stop\":{}}},\
 \"mean_steps\":{:.4},\"solved_pct\":{:.2},\"invalid_action_rate\":{:.4},\
 \"premature_stop_rate\":{:.4},\"permutation_consistency\":{:.4}}}",
         ev.equations,

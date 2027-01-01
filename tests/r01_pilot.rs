@@ -9,7 +9,7 @@ use ffhq_diffusion_rs::r01::equation::{
 };
 use ffhq_diffusion_rs::r01::features::{candidate_features, group_masks, state_set, state_slots};
 use ffhq_diffusion_rs::r01::generator::{generate_dataset, generate_split, SplitData, GENERATOR_SEED};
-use ffhq_diffusion_rs::r01::policy::{EncoderKind, Policy};
+use ffhq_diffusion_rs::r01::policy::EncoderKind;
 use ffhq_diffusion_rs::r01::run::{acceptable_mask, eval_split, teacher_pairs, train_policy};
 use ffhq_diffusion_rs::r01::solver::{
     check_substitution, reference_trace, rollout as solver_rollout, verify_replay, verify_trace,
@@ -258,7 +258,7 @@ fn every_reference_trace_verifies_within_the_budget() {
 #[test]
 fn the_handwritten_policy_solves_the_test_equations() {
     let ds = generate_dataset().expect("dataset");
-    let ev = eval_split(&ds.test.equations, |s, r| handwritten_policy(s, r));
+    let ev = eval_split(&ds.test.equations, |s, _r| handwritten_policy(s));
     assert_eq!(ev.solved_equations, ds.test.equations.len());
     assert_eq!(ev.invalid_presentations, 0);
 }
@@ -358,7 +358,7 @@ fn teacher_pairs_cover_the_reference_traces() {
 #[test]
 fn the_reference_solver_as_a_policy_solves_every_test_equation() {
     let ds = generate_dataset().expect("dataset");
-    let ev = eval_split(&ds.test.equations, |s, r| reference_next(s));
+    let ev = eval_split(&ds.test.equations, |s, _r| reference_next(s));
     assert_eq!(ev.solved_equations, ds.test.equations.len());
     assert_eq!(ev.invalid_presentations, 0);
     // the rollout helper agrees with the trace
