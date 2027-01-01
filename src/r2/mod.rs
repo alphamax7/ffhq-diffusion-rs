@@ -24,6 +24,9 @@
 //! | `plan.rs` | R2-02: blocks-world state, actions, transitions, BFS oracle |
 //! | `plan_gen.rs` | R2-02: instance generator and splits |
 //! | `plan_learn.rs` | R2-02: features, MLP policy, training, rollouts, baselines |
+//! | `expr_d.rs` | R2-03: equation states with variables, sound rewrites, BFS oracle, independent checker |
+//! | `expr_d_gen.rs` | R2-03: deterministic instance splits and fingerprints |
+//! | `expr_d_learn.rs` | R2-03: features, MLP policy, training, rollouts, baselines |
 //!
 //! The driver is the binary `r2_00`; the tests are `tests/r2_00.rs`. The module is
 //! isolated: it does not touch the diffusion, LLM, K2 or R01 code.
@@ -42,6 +45,9 @@ pub mod expr_learn;
 pub mod generator;
 pub mod learned;
 pub mod logic;
+pub mod expr_d;
+pub mod expr_d_gen;
+pub mod expr_d_learn;
 pub mod plan;
 pub mod plan_gen;
 pub mod plan_learn;
