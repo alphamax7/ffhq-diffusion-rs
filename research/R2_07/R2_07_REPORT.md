@@ -1,7 +1,7 @@
 # R2-07 — Report: causal and counterfactual reasoning
 
 **Task:** `reasoning/R2_07_TASK.md` (ai_research) · **Branch:** `r2-07` (from `r2-06` at `277e0d4`) ·
-**Implementation commit:** see the progress record (`research/progress.md`)
+**Implementation commit:** `fbe7181`
 **Date:** 2027-01-02
 **Status: COMPLETE_EXECUTED** — implementation, tests and the experiment were all run in the
 implementation sandbox (rustc 1.101.0 from conda-forge, release profile).
