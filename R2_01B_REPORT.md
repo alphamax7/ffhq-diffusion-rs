@@ -26,7 +26,7 @@ policy solves **100 %** of every split on all three seeds with target-set accura
 | release build | `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` |
 | dependencies | none added |
 | schema / generator | `expr_b::SCHEMA_VERSION_B = 2`, `expr_gen_b::GENERATOR_VERSION_B = 2`, `SLACK = 1` |
-| provenance | Sarvam-run in this sandbox; no host run for R2-01B yet |
+| provenance | Sarvam-run in this sandbox, **reproduced on the Windows release host run**: `cargo test --release --test r2_01b` 11 passed, 0 failed (1.80 s); `cargo run --release --bin r2_01b` gives the same six digests, the same baselines (random legal 233/882 val, 23/993 depth), the same learned rows (3,110 parameters, loss 0.6167/0.6227/0.6168 -> 0.0000, target accuracy 1.000, val target mass 1.0000); timings differ (train 7.7-14.9 s, eval 2.4-4.2 s) |
 | resources | peak RSS 61 MiB, whole run 17.4 s, each learned seed 3.9–4.1 s train + 1.25 s eval |
 
 ## 3. Task definition (written before coding, `R2_01B_IMPLEMENTATION_PLAN.md`)
@@ -143,7 +143,9 @@ Learned model: 3,110 parameters (24,880 bytes), 39,900 training states, 6 epochs
 4. The R2-01B manifest is a filtered subset of the R2-01 manifest (2,259 of 15,000 tasks
    dropped), so the two share expressions; the R2-01B digests cover the budgets as well.
 5. The heuristic's depth tie-break uses the larger opaque id.
-6. No host run yet for R2-01B (sandbox, Linux, rustc 1.75.0).
+6. R2-01B evidence is Sarvam-run in this sandbox (Linux, rustc 1.75.0) and reproduced on the
+   Windows release host run (11 tests passed; identical digests, baselines, losses and
+   accuracies; different timings).
 
 ## 10. Single next recommended action
 
