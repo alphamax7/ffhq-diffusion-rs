@@ -19,6 +19,8 @@
 //! - [`progress`]: zero-dependency tqdm-style progress bar
 //! - [`reasoning`]: verified mathematics/reasoning data — schema, exact oracles, generators,
 //!   leakage checks, curriculum, corpus and dataset (F13)
+//! - [`reasoning_arch`]: the modular multi-domain reasoning architecture — encoder, attention,
+//!   recurrent refinement, working memory, early exit, answer heads, ablation suite (F14)
 
 pub mod autograd;
 pub mod bpe;
@@ -42,6 +44,7 @@ pub mod optim;
 pub mod prof;
 pub mod progress;
 pub mod reasoning;
+pub mod reasoning_arch;
 pub mod tensor;
 pub mod train;
 pub mod unet;

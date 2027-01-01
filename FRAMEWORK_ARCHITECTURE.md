@@ -128,6 +128,9 @@ src/
     schema.rs  rational.rs  oracle.rs  split.rs  leakage.rs  curriculum.rs
     corpus.rs  dataset.rs  generators/{mod,arithmetic,linear_eq}.rs
 
+  reasoning_arch/            L9'' — depends on core, tensor, autograd, nn, optim, train,
+    config.rs  encoding.rs  model.rs  task.rs  eval.rs  ablation.rs   data, reasoning, itself (F14)
+
   checkpoint/                L8 — depends on core, tensor, nn
     format.rs (versioned envelope)  adapters/{ffhqchk2,llmckpt3,k2w1}.rs
 
@@ -301,6 +304,28 @@ instead of repairing. `ReasoningDataset` implements the F08 `Dataset` trait unch
 re-verifies every record in its constructor. The token input is the canonical text's
 bytes widened to `u32` — an encoding, not a tokenizer. Details:
 `docs/REASONING_DATA_CONTRACT.md` (including §7, the oracle limits).
+
+**F14 note.** The layer is `reasoning_arch/{mod,config,encoding,model,task,eval,ablation}`
+(one `pub mod reasoning_arch;` line and one doc bullet added to `src/lib.rs`; no other
+file outside `src/reasoning_arch/` changed except the new test file, the new example,
+the new contract document and this note). It is the application layer of the reasoning
+programme: it imports `core`, `tensor`, `autograd`, `nn`, `optim`, `train`, `data`,
+`reasoning` and itself, and the source-text check is
+`tests/reasoning_arch.rs::reasoning_arch_source_rules`. `ReasoningNet` is one model
+built from an `ArchConfig`: byte encoder, optional causal attention block, optional
+recurrent refinement cell (`h ← h + W2·silu(W1·h)`, `recurrence_steps` times), optional
+working memory (`memory_slots × d` state with an explicit read — attention over the
+slots — and write — gated outer-product update — inside every step), a confidence early
+exit (`halt_threshold`, inference-time only, reported as `steps_used`), and a structured
+answer head (`answer_slots × answer_classes`, shared or one per domain). The ablation
+suite is the same code with one config field changed: baseline, attention, recurrence,
+memory, per_domain_heads, hybrid, hybrid_early_exit, each trained by the F09 trainer on
+the F13 data with the same seed, at matched steps and at matched compute. Config
+presets (`small`, `medium`) and a resource estimator (exact parameter count, closed-form
+MAC and activation estimates) are in `config.rs`; the measured forward cost is
+`eval::measure_forward_millis`. Only arithmetic and algebra have F13 data, so only
+those two have a head — no logic task, no graph benchmark and no claim of general
+intelligence. Details and the measured numbers: `docs/REASONING_ARCH_CONTRACT.md`.
 
 Forbidden edges, enforced by review in every task from F02 on:
 
