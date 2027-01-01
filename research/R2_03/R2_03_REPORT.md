@@ -240,3 +240,48 @@ seed.
 
 Then: commit `r2_03_results.json`, `R2_03_TEST_OUTPUT.txt` (captured stdout of the three
 commands) and replace Section 9 of this report with the measured numbers.
+
+---
+
+## 13. Addendum 2027-01-02 — first compiled run and the oracle repair
+
+The implementation sandbox gained a Rust toolchain on 2027-01-02 (rustc 1.101.0 installed
+from conda-forge through `micromamba`, with the conda gcc as linker). R2-03 was compiled
+and run for the first time. It did **not** work.
+
+### 13.1 Defect found and fixed
+
+`optimal_actions` compared the successor's *forward* BFS distance with `d - 1`, where `d`
+is the forward distance of the state itself. For the initial state `d = 0`, so the
+function returned the empty set for every root state, `oracle_plan` therefore returned
+`None`, and the generator's `try_accept` rejected every candidate. `tests/r2_03.rs:175`
+(`assert!(!first.is_empty())`) failed.
+
+The forward distance from the root cannot answer "is this action on a shortest
+derivation": that needs the **remaining** distance. The repair adds a `rem` map to
+`Oracle`, computed by a reverse breadth-first search inside the explored ball (the ball
+of radius `opt` is closed under every optimal continuation, so the answers are exact for
+every state on an optimal path). `optimal_actions` now returns the actions whose
+successor has remaining distance `rem[s] - 1`.
+
+Two further changes made the search fit the sandbox:
+
+* `remaining_distances` builds its reverse edges from references into `dist` instead of
+  cloning states (the first version roughly doubled peak memory);
+* `ORACLE_STATES = 300_000` caps the number of distinct states in the search ball. The
+  expansion cap alone does not bound memory: one 9-node instance reached a ball of
+  137 038 states and the manifest run died with `memory allocation of 128 bytes failed`
+  after 4 minutes at the 1.6 GB sandbox limit.
+
+### 13.2 What ran
+
+* `cargo test --release --test r2_03` after the repair: `bfs_optimality_and_derivation_replay`
+  and `checker_independence` **pass**; `derivation_replay_and_checker_on_the_manifest`
+  needs the manifest and did not finish inside the 280 s command ceiling.
+* `cargo run --release --bin r2_03`: the manifest phase alone runs longer than 280 s on
+  one core (703 oracle calls took 60 s in a standalone probe, ≈ 85 ms per call, and the
+  manifest needs a few thousand calls). The command ceiling of this sandbox is 300 s, so
+  the experiment is still **pending**; it needs a host that can run it in one go
+  (≈ 10–20 min).
+
+The expected numbers in Section 9 are still absent. Section 12's commands remain valid.

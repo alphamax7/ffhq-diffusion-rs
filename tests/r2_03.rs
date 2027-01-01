@@ -168,7 +168,7 @@ fn bfs_optimality_and_derivation_replay() {
     assert_eq!(oracle(&s).expect("oracle").opt, 0, "x = 5 is already solved");
 
     // the optimal first-action set: every member is legal and leads to a state at
-    // distance opt - 1
+    // forward distance 1 whose remaining distance is opt - 1
     let s = st(add(mul(c(2), v(0)), c(4)), c(10), 0);
     let o = oracle(&s).expect("oracle");
     let first = optimal_actions(&o, &s);
@@ -176,7 +176,17 @@ fn bfs_optimality_and_derivation_replay() {
     for a in first.iter() {
         assert!(is_legal(&s, a));
         let n = apply(&s, a).expect("legal");
-        assert_eq!(o.dist.get(&n), Some(&(o.opt - 1)));
+        assert_eq!(o.dist.get(&n), Some(&1));
+        assert_eq!(o.rem.get(&n), Some(&(o.opt - 1)));
+    }
+    // no non-optimal action leads to a state with remaining distance opt - 1
+    for a in candidates(&s) {
+        let n = apply(&s, &a).expect("legal");
+        assert_eq!(
+            o.rem.get(&n) == Some(&(o.opt - 1)),
+            first.iter().any(|x| *x == a),
+            "the optimal set is exactly the actions that decrease the remaining distance"
+        );
     }
     // a plan from the oracle replays to a solved state and the checker accepts it
     let plan = oracle_plan(&o, &s).expect("plan");

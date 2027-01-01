@@ -84,6 +84,14 @@ pub const ORACLE_CAP: usize = 200_000;
 /// Maximum derivation depth the oracle searches.
 pub const ORACLE_DEPTH: usize = 16;
 
+/// Maximum number of distinct states the oracle may hold in its search ball. The
+/// expansion cap alone does not bound memory: every expansion can add several new
+/// states to the ball, so an unbounded ball of a few million states is reachable and
+/// exhausted the 1.6 GB sandbox during the R2-03 manifest run. A state that would push
+/// the ball past this limit ends the search with `None` (the instance is then dropped
+/// by the generator, exactly like an expansion-cap miss).
+pub const ORACLE_STATES: usize = 300_000;
+
 fn zero() -> Rational {
     Rational::from_int(0)
 }
@@ -1218,10 +1226,62 @@ pub fn replay(s: &StateD, plan: &[ActD]) -> Result<StateD> {
 pub struct Oracle {
     /// The shortest derivation length to a solved state.
     pub opt: usize,
-    /// The distance of every state reached within `opt`.
+    /// The distance of every state reached within `opt` (distance from the root).
     pub dist: HashMap<StateD, usize>,
+    /// The shortest remaining distance to a solved state, for every state in the ball of
+    /// radius `opt` around the root. A state whose continuation would have to leave the
+    /// ball is absent: every optimal continuation stays inside it.
+    pub rem: HashMap<StateD, usize>,
     /// The number of states expanded.
     pub expanded: usize,
+}
+
+/// Reverse breadth-first search inside the explored ball: the shortest remaining
+/// distance from each state to a solved state. The reverse edges borrow the keys of
+/// `dist`, so the pass allocates no state copies.
+fn remaining_distances(
+    root: &StateD,
+    opt: usize,
+    dist: &HashMap<StateD, usize>,
+) -> HashMap<StateD, usize> {
+    // reverse edges: successor -> predecessors, only from expanded states (dist < opt)
+    let mut preds: HashMap<&StateD, Vec<&StateD>> = HashMap::new();
+    for (x, d) in dist.iter() {
+        if *d >= opt {
+            continue;
+        }
+        for a in candidates(x) {
+            if let Ok(next) = apply(x, &a) {
+                if let Some((k, _)) = dist.get_key_value(&next) {
+                    preds.entry(k).or_insert_with(Vec::new).push(x);
+                }
+            }
+        }
+    }
+    let mut rem: HashMap<StateD, usize> = HashMap::new();
+    let mut q: VecDeque<&StateD> = VecDeque::new();
+    for (x, d) in dist.iter() {
+        if *d == opt && is_solved(x) {
+            rem.insert(x.clone(), 0);
+            q.push_back(x);
+        }
+    }
+    if is_solved(root) {
+        rem.insert(root.clone(), 0);
+        q.push_back(root);
+    }
+    while let Some(x) = q.pop_front() {
+        let r = rem[x];
+        if let Some(ps) = preds.get(x) {
+            for p in ps.iter() {
+                if !rem.contains_key(*p) {
+                    rem.insert((*p).clone(), r + 1);
+                    q.push_back(p);
+                }
+            }
+        }
+    }
+    rem
 }
 
 /// Breadth-first search: shortest derivation length and the distance of every state
@@ -1230,9 +1290,12 @@ pub fn oracle(s: &StateD) -> Option<Oracle> {
     let mut dist: HashMap<StateD, usize> = HashMap::new();
     dist.insert(s.clone(), 0);
     if is_solved(s) {
+        let mut rem = HashMap::new();
+        rem.insert(s.clone(), 0usize);
         return Some(Oracle {
             opt: 0,
             dist,
+            rem,
             expanded: 0,
         });
     }
@@ -1266,6 +1329,9 @@ pub fn oracle(s: &StateD) -> Option<Oracle> {
                 continue;
             }
             dist.insert(next.clone(), d + 1);
+            if dist.len() > ORACLE_STATES {
+                return None;
+            }
             if is_solved(&next) {
                 if found.is_none() {
                     found = Some(d + 1);
@@ -1281,26 +1347,30 @@ pub fn oracle(s: &StateD) -> Option<Oracle> {
             }
         }
     }
-    found.map(|f| Oracle {
-        opt: f,
-        dist,
-        expanded,
+    found.map(|f| {
+        let rem = remaining_distances(s, f, &dist);
+        Oracle {
+            opt: f,
+            dist,
+            rem,
+            expanded,
+        }
     })
 }
 
 /// The set of optimal first actions of a state, given an oracle built from it.
 pub fn optimal_actions(o: &Oracle, s: &StateD) -> Vec<ActD> {
-    let d = match o.dist.get(s) {
+    let r = match o.rem.get(s) {
         Some(x) => *x,
         None => return Vec::new(),
     };
-    if d == 0 {
+    if r == 0 {
         return Vec::new();
     }
     let mut out = Vec::new();
     for a in candidates(s) {
         if let Ok(next) = apply(s, &a) {
-            if o.dist.get(&next) == Some(&(d - 1)) {
+            if o.rem.get(&next) == Some(&(r - 1)) {
                 out.push(a);
             }
         }
