@@ -58,6 +58,7 @@ and the `#[ignore]` benchmarks in `tests/bench.rs`.
 | `k2/PROTOCOL.md`, `k2/EXPERIMENT_MANIFEST.json` | the frozen Cycle 009 protocol and its machine-readable manifest |
 | `k2/CYCLE010_MANIFEST.json`, `k2/REPRODUCE.md` | the Cycle 010 (final) manifest and the exact reproduction commands |
 | `src/bpe.rs` | byte-level BPE: pre-tokenize, train merges, encode/decode (same `BPEV1`/`BPEM1` files as `tools/bpe.py`) |
+| `src/r2/` | R2-00 vertical slice: exact-rational linear equations and propositional logic — typed state/actions, independent checkers, deterministic split generators, baselines (see `R2_00_REPORT.md`) |
 | `src/jepa/` | experimental JEPA side loss for the LLM (predictor MLP + cosine loss) |
 | `src/prof.rs` | optional per-op profile (`FFHQ_PROFILE=1`) |
 | `src/progress.rs` | zero-dependency tqdm-style progress bar |
@@ -77,6 +78,20 @@ and the `#[ignore]` benchmarks in `tests/bench.rs`.
 | `tools/export_bin.py` | packs an image folder into the flat binary the trainer reads (thread pool) |
 | `tools/bpe.py` | Python reference BPE (same commands and formats as `bpetool`) |
 | `AUDIT.md` | the architecture/performance audit and its ranked roadmap |
+
+## R2-00 (reasoning slice)
+
+`src/r2/` is the isolated R2-00 vertical slice (exact-rational one-variable linear
+equations + propositional logic). It is not part of the diffusion/LLM code and adds no
+dependency. Run it with:
+
+```bash
+cargo test  --release --test r2_00 -- --nocapture     # Gates A-E
+cargo run   --release --bin r2_00 -- r2_00_results.json
+```
+
+The full record (design choices, splits, leakage audit, baselines, limitations) is
+`R2_00_REPORT.md`; the implementation plan is `R2_00_IMPLEMENTATION_PLAN.md`.
 
 ## Tests
 
