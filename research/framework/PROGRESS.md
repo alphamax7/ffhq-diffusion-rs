@@ -6,6 +6,20 @@
 **Status:** F00 VERIFIED; F01 VERIFIED; F02 VERIFIED; F03 VERIFIED; F04 VERIFIED; F05 VERIFIED; F06 VERIFIED; F07 VERIFIED; F08 VERIFIED; F09 VERIFIED; F10 VERIFIED; F11 VERIFIED; F12 IN PROGRESS (families 1, 3 and 5 of 5 migrated: tiny MLP example, JEPA predictor/loss, K2 models CLN-0/looped/deep; families 2 and 4 blocked on device-resident parameters)
 **Current task:** `F12_MIGRATE_EXISTING_MODELS.md`
 
+> **BLOCKED — USER DECISION REQUIRED before F12 can finish.**
+> Families 1, 3 and 5 are migrated and verified; families 2 (LLM decoder) and 4 (U-Net) cannot be
+> migrated without device-resident framework parameters and a parity gate that only the RTX 3050 can
+> run. Five consecutive scheduled runs have stopped at this same point with no decision recorded.
+> Pick one and say so in a reply:
+> **(a)** schedule a new framework task for device-resident `Parameter` + device op dispatch (built and
+> verified on the RTX 3050), then migrate families 2 and 4 after it;
+> **(b)** accept a host-only port of families 2 and 4 (weights on the host; behaviour change for
+> `bin/llmtrain` / `bin/train`; parity evidence only from a command you run);
+> **(c)** close F12 with families 2 and 4 recorded as blocked-by-design (legacy retained) and advance
+> the pointer to F13.
+> Facts behind this: `docs/MODELS_CONTRACT.md` §7.1. Until then the pointer stays on
+> `F12_MIGRATE_EXISTING_MODELS.md` and no code is written for those two families.
+
 ## Mandatory execution rules
 1. Read `framework/QUALITY_GATE.md` before every task attempt.
 2. Execute only the current task.
@@ -280,6 +294,14 @@
   - Tests: NOT RUN this run — no code changed and no Rust toolchain in the sandbox (see the environment finding above); the family-1/3/5 results recorded earlier stand. GPU checks: SKIPPED — requires the user's RTX 3050 (sm_86), unavailable to the scheduled agent; commands for the user: `cargo test --release --test models_mlp -- --nocapture`, `cargo test --release --test models_jepa -- --nocapture`, `cargo test --release --test models_k2 -- --nocapture`, `cargo test --release --test llm_model -- --nocapture`, `cargo test --release --test unet -- --nocapture`, `cargo test --release -- --nocapture`.
   - Sync check: upstream `unknown-xenon-star/ai_research` main fetched (`git clone --depth 1`) and diffed against the mirror; only `framework/PROGRESS.md` differs (upstream still says `Not started` / `F00_REPOSITORY_AUDIT.md`; local is authoritative and was kept), and `research/MIRROR.md` / `research/AGENT_LOCK.md` exist only locally. No sync commit was needed.
   - Concurrency guard: `research/AGENT_LOCK.md` was absent on the remote at start; it was committed and pushed as `c074d58` before any work and is deleted in the same push as this update.
+  - Run of 2027-01-01 (UTC 03:53-04:05; agent-lock commit `e591fca`, base `388ffbd`). Task state on entry, verified directly in the fresh clone: `src/models/{mlp,jepa,k2,mod}.rs`, `tests/models_{mlp,jepa,k2}.rs`, `examples/{tiny_mlp,jepa_predictor,k2_models}.rs` and `docs/MODELS_CONTRACT.md` present, working tree clean — F12 IN PROGRESS, families 2 and 4 NOT STARTED.
+  - What was attempted this run: a fifth read-only re-check of the blocker, then an escalation of its visibility. Blocker unchanged in the tree: `src/nn/param.rs:51` `require_host` -> `Error::Device` from `Parameter::new` (:83), `Parameter::frozen` (:90) and `Buffer::new` (:198); `src/functional/mod.rs:95` `Storage::Dev` -> `Error::Unsupported`; `src/llm_model.rs` takes `&Gpu` at 20 sites and holds weights in `crate::gpu::Buffer`, `src/llm.rs` is 100% PTX wrappers (no CPU reference path), `src/unet.rs:451` `forward(gpu: &Gpu, ...)`. Environment re-checked: `verify_requirements(["binary:cargo","binary:rustc","network:host:static.rust-lang.org"])` -> all three unavailable, so nothing can be compiled or tested here.
+  - Change this run: a **BLOCKED — USER DECISION REQUIRED** banner added at the top of this file (right under `Current task`) so the pending decision is visible without reading the full log, restating options (a), (b) and (c). No Rust source, test, example, kernel, PTX, `k2/` artifact, `tests/data/` file, `docs/` file or other `research/` file was changed; nothing was invented to paper over the gap.
+  - Tests: NOT RUN this run — no code changed and no Rust toolchain in the sandbox. GPU checks: SKIPPED — requires the user's RTX 3050 (sm_86), unavailable to the scheduled agent; commands for the user: `cargo test --release --test models_mlp -- --nocapture`, `cargo test --release --test models_jepa -- --nocapture`, `cargo test --release --test models_k2 -- --nocapture`, `cargo test --release --test llm_model -- --nocapture`, `cargo test --release --test unet -- --nocapture`, `cargo test --release -- --nocapture`.
+  - **Exact blocker (unchanged) and the required user action:** a decision on (a), (b) or (c) above; written up in `docs/MODELS_CONTRACT.md` §7.1 and in the banner at the top of this file. **Fifth consecutive run at this decision point; the pointer stays on F12.**
+  - Sync check: upstream `unknown-xenon-star/ai_research` main (`7ff9c99`) cloned and diffed against the mirror; only `framework/PROGRESS.md` differs (local is authoritative and was kept); `research/MIRROR.md` and `research/AGENT_LOCK.md` exist only locally. No sync commit was needed.
+  - Concurrency guard: `research/AGENT_LOCK.md` was absent on the remote at start; committed and pushed as `e591fca` before any work and deleted in the same push as this update.
+
 ## Ordered task pointer
 1. F00_REPOSITORY_AUDIT.md (VERIFIED)
 2. F01_ARCHITECTURE_BOUNDARIES.md (VERIFIED)
