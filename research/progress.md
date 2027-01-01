@@ -14,7 +14,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-01B | done | passed (11 tests, host run) | executed | COMPLETE_EXECUTED | `1879fd0` |
 | R2-01C | done | passed (host run) | executed | COMPLETE_EXECUTED | `4096105` |
 | R2-02 | done | not compiled in the implementation sandbox | **pending host execution** | COMPLETE_IMPLEMENTATION_ONLY | `f6988e5` |
-| R2-03 | done | not compiled in the implementation sandbox | **pending host execution** | COMPLETE_IMPLEMENTATION_ONLY | see the `r2-03` branch tip |
+| R2-03 | done | not compiled in the implementation sandbox | **pending host execution** | COMPLETE_IMPLEMENTATION_ONLY | `e4a4f0c` |
 | R2-04 | not started | — | — | — | — |
 
 ## Per-task records

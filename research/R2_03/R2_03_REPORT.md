@@ -1,6 +1,6 @@
 # R2-03 — Report: multi-step mathematical derivation
 
-**Task:** `reasoning/R2_03_TASK.md` (ai_research) · **Branch:** `r2-03` (from `r2-02` at `f6988e5`)
+**Task:** `reasoning/R2_03_TASK.md` (ai_research) · **Branch:** `r2-03` (from `r2-02` at `f6988e5`) · **Commit:** `e4a4f0c`
 **Date:** 2027-01-01
 **Status: COMPLETE_IMPLEMENTATION_ONLY — the experiment has not been executed.**
 
