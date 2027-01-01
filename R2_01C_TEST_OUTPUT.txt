@@ -1,0 +1,64 @@
+Command: cargo test --test r2_01c -- --nocapture
+Host: Linux x86_64 sandbox, rustc 1.75.0, cargo 1.65.0, debug (unoptimized) profile
+
+running 6 tests
+test anti_shortcut_gate_and_encoder_vs_bias_only ... ok
+test checker_c_accepts_valid_traces_and_rejects_corruption ... ok
+test checker_c_is_independent_of_executor_and_planner ... ok
+test manifest_c_is_deterministic_and_budgeted ... ok
+test opaque_ids_and_candidate_order_do_not_change_the_outcome ... ok
+test prices_budgets_and_goal ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.36s
+
+
+Command: cargo run --release --bin r2_01c -- r2_01c_results.json
+
+ffhq-diffusion-rs 0.2.0 (built 2027-01-01 15:24:32 UTC)
+
+== manifest (generator version 3, budget = optimal + slack) ==
+  train                  n=2000  mean_optimal=39.92 slack=2 digest e4bf0223f88be3ed2cda5671452e40506f53ad6f9ef704b65733cd446188c546
+  val                    n=400   mean_optimal=36.15 slack=2 digest 471789279835e7f6234304f141522c0eaf2508d4bcc8c8d98921edb6f9ce6640
+  structural_holdout     n=400   mean_optimal=95.82 slack=2 digest 9ae2ce2047742ff25b11ad22463473578c6808484e790663f36584040fa6f6de
+  compositional_holdout  n=400   mean_optimal=87.99 slack=2 digest 41204df01c914836304baa7570ebe64132771e88e95b471a1e273698b7dd049b
+  depth_holdout          n=400   mean_optimal=95.60 slack=2 digest d544d8cb52ca708da8aca56d0f9f65c093199f423b2f15ff2ab9312cd37fc95e
+  budget_holdout         n=400   mean_optimal=35.32 slack=0 digest e511cccdb4427f6fc93439fbbe8c3f4679afc2b4accbc2533f398c4509fb84c1
+  adversarial            n=400   mean_optimal=97.10 slack=2 digest 009505ad36901c5aa69fd0f256b448b7fca3c25abdc05952a72340d54669b4f8
+
+== baselines ==
+  train                  reference 100.0%  greedy 97.3%  first-legal 36.0%  prefer-reduce 73.7%  random 52.5%
+  val                    reference 100.0%  greedy 99.0%  first-legal 43.8%  prefer-reduce 79.2%  random 59.8%
+  structural_holdout     reference 100.0%  greedy 92.5%  first-legal 13.0%  prefer-reduce 37.2%  random 18.0%
+  compositional_holdout  reference 100.0%  greedy 94.0%  first-legal 24.0%  prefer-reduce 40.2%  random 28.0%
+  depth_holdout          reference 100.0%  greedy 95.8%  first-legal 19.5%  prefer-reduce 55.2%  random 33.5%
+  budget_holdout         reference 100.0%  greedy 93.2%  first-legal 41.8%  prefer-reduce 68.2%  random 42.8%
+  adversarial            reference 100.0%  greedy 94.2%  first-legal 11.5%  prefer-reduce 32.2%  random 15.0%
+
+== learned policies (set-valued target) ==
+  seed 1 train                  encoder 100.0%  bias-only 73.7%  paired diff +26.3 pts
+  seed 1 val                    encoder 100.0%  bias-only 79.2%  paired diff +20.8 pts
+  seed 1 structural_holdout     encoder 98.8%  bias-only 37.2%  paired diff +61.5 pts
+  seed 1 compositional_holdout  encoder 100.0%  bias-only 40.2%  paired diff +59.8 pts
+  seed 1 depth_holdout          encoder 97.0%  bias-only 55.2%  paired diff +41.8 pts
+  seed 1 budget_holdout         encoder 99.2%  bias-only 68.2%  paired diff +31.0 pts
+  seed 1 adversarial            encoder 99.2%  bias-only 32.2%  paired diff +67.0 pts
+  seed 1: 3110 parameters (24880 bytes), loss 0.7397 -> 0.0005, train 1.74 s, eval 0.97 s, frozen-encoder bias-only val 79.2%
+  seed 2 train                  encoder 100.0%  bias-only 73.7%  paired diff +26.3 pts
+  seed 2 val                    encoder 100.0%  bias-only 79.2%  paired diff +20.8 pts
+  seed 2 structural_holdout     encoder 99.2%  bias-only 37.2%  paired diff +62.0 pts
+  seed 2 compositional_holdout  encoder 100.0%  bias-only 40.2%  paired diff +59.8 pts
+  seed 2 depth_holdout          encoder 97.8%  bias-only 55.2%  paired diff +42.5 pts
+  seed 2 budget_holdout         encoder 99.0%  bias-only 68.2%  paired diff +30.8 pts
+  seed 2 adversarial            encoder 99.8%  bias-only 32.2%  paired diff +67.5 pts
+  seed 2: 3110 parameters (24880 bytes), loss 0.7432 -> 0.0005, train 1.67 s, eval 0.94 s, frozen-encoder bias-only val 79.2%
+  seed 3 train                  encoder 100.0%  bias-only 73.7%  paired diff +26.3 pts
+  seed 3 val                    encoder 100.0%  bias-only 79.2%  paired diff +20.8 pts
+  seed 3 structural_holdout     encoder 99.0%  bias-only 37.2%  paired diff +61.8 pts
+  seed 3 compositional_holdout  encoder 100.0%  bias-only 40.2%  paired diff +59.8 pts
+  seed 3 depth_holdout          encoder 96.2%  bias-only 55.2%  paired diff +41.0 pts
+  seed 3 budget_holdout         encoder 99.5%  bias-only 68.2%  paired diff +31.2 pts
+  seed 3 adversarial            encoder 99.8%  bias-only 32.2%  paired diff +67.5 pts
+  seed 3: 3110 parameters (24880 bytes), loss 0.7390 -> 0.0005, train 1.69 s, eval 0.94 s, frozen-encoder bias-only val 79.2%
+
+results written to r2_01c_results.json
+exit 0

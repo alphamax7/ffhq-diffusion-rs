@@ -122,6 +122,20 @@ cargo run  --release --bin r2_01b -- r2_01b_results.json
 Random legal solves 26.4 % of validation and the learned policy 100 % (three seeds); see
 `R2_01B_REPORT.md`.
 
+### R2-01C (state-dependent constrained reduction)
+
+`src/r2/expr_c.rs` prices each reduction by `op_cost(kind) · (1 + operators)` and gives
+each task a budget of `optimal_cost + slack`; `src/r2/expr_gen_c.rs` is the manifest and
+`src/r2/expr_learn_c.rs` the learned policy. Run:
+
+```bash
+cargo test --release --test r2_01c -- --nocapture
+cargo run  --release --bin r2_01c -- r2_01c_results.json
+```
+
+The encoder reaches 96–100 % on every split while a bias-only policy reaches 32–79 % and a
+constant reduce preference 32–79 %; see `R2_01C_REPORT.md` and `R2_01C_DESIGN.md`.
+
 Baselines: the deterministic reference solver (oracle control), an independently written
 rule-based policy, a random legal-action policy, and the small learned typed-action
 scorer in `src/r2/learned.rs` (a linear softmax over 22 id-free candidate features,

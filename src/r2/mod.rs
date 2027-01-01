@@ -18,6 +18,9 @@
 //! | `expr_b.rs` | R2-01B: swap action, progress measure, target set, extended checker |
 //! | `expr_gen_b.rs` | R2-01B: versioned manifest with swap filter and per-example budgets |
 //! | `expr_learn_b.rs` | R2-01B: set-valued objective, model over the extended action schema |
+//! | `expr_c.rs` | R2-01C: priced reductions, budget, exact planner, independent checker |
+//! | `expr_gen_c.rs` | R2-01C: versioned manifest with budgets |
+//! | `expr_learn_c.rs` | R2-01C: set-valued training over the constrained task |
 //!
 //! The driver is the binary `r2_00`; the tests are `tests/r2_00.rs`. The module is
 //! isolated: it does not touch the diffusion, LLM, K2 or R01 code.
@@ -25,6 +28,9 @@
 pub mod baseline;
 pub mod expr;
 pub mod expr_b;
+pub mod expr_c;
+pub mod expr_gen_c;
+pub mod expr_learn_c;
 pub mod expr_b_audit;
 pub mod expr_learn_b;
 pub mod expr_gen;
