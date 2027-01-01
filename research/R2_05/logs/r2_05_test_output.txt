@@ -1,0 +1,21 @@
+== cargo test --release --test r2_05 ==
+
+warning: `ffhq-diffusion-rs` (bin "r2_05") generated 5 warnings
+    Finished `release` profile [optimized] target(s) in 0.01s
+     Running tests/r2_05.rs (/scratch/work/target/release/build/ffhq-diffusion-rs/25f6c864ca8c044e/out/r2_05-25f6c864ca8c044e)
+
+running 11 tests
+test baselines_and_learned_smoke ... ok
+test delayed_recall_and_distractor_invariance ... ok
+test generated_labels_are_exact ... ok
+test generated_streams_exercise_the_semantics ... ok
+test gradients_match_finite_differences ... ok
+test online_only_input ... ok
+test overwrite_and_delete_semantics ... ok
+test priority_precedence_is_explicit ... ok
+test relations_and_rename_semantics ... ok
+test split_separation ... ok
+test update_ordering_and_overwrite ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.51s
+

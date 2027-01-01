@@ -16,6 +16,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-02 | done | **compiled 2027-01-02; the generator aborts** (train split cannot be filled) | **blocked** by the generator | PARTIAL | `f6988e5` |
 | R2-03 | done + oracle repair | compiled; 2/9 tests pass, manifest test exceeds the 300 s ceiling | **pending** (needs ≈10–20 min on one core) | PARTIAL | `6857b62` |
 | R2-04 | done | passed (8 tests, rustc 1.101.0, release) | executed (27 s) | COMPLETE_EXECUTED | `445da0b` |
+| R2-05 | done | passed (11 tests, rustc 1.101.0, release) | executed (2 min 08 s) | COMPLETE_EXECUTED | PENDING_COMMIT |
 
 ## Per-task records
 
@@ -28,6 +29,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-02 | `R2_02_REPORT.md` | none yet — the experiment is blocked by the generator |
 | R2-03 | `research/R2_03/R2_03_REPORT.md` | `research/R2_03/logs/EXECUTION_LOG.md`; no results JSON yet |
 | R2-04 | `research/R2_04/R2_04_REPORT.md` | `research/R2_04/results.json`, `research/R2_04/logs/` |
+| R2-05 | `research/R2_05/R2_05_REPORT.md` | `research/R2_05/results.json`, `research/R2_05/logs/` |
 
 ## Findings so far
 
@@ -47,6 +49,16 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
   nonzero rational factor. 2027-01-02: the oracle's `optimal_actions` compared a forward
   BFS distance and returned the empty set at every root state; repaired with a
   remaining-distance map (branch `r2-03`, commit `6857b62`).
+* R2-05: explicit working memory on a symbolic world (entities, attributes, relations,
+  events; overwrite / delete / priority precedence / rename / distractors; closed-world
+  query semantics). 7000 streams, 12 778 queries; the independent backward checker agrees
+  with the forward reference on every label. Baselines on `val`: exact rule tracker
+  100 %, hand-coded 4-event rule 78.0 %, last-observation 61.3 %, majority 50.0 %.
+  Learned: bounded-window MLP 65.0–67.3 %, Elman RNN 48.9–61.5 % (three seeds). On the
+  delay holdout (decisive write ≥ 8 events back) the learned models reach 29–37 % against
+  17–18 % for majority / last-observation — a small gain, not recall. Negative finding:
+  neither learned model reaches the simple rules; the window ablation (W = 1 → 8:
+  39.8 → 54.1 %) shows the learned window model does use the events it can see.
 * R2-04: constructive propositional proof traces. A 985-parameter MLP proof-step policy
   completes 85–100 % of the provable splits; every completed trace passes the
   independent checker (100 % accepted, 0 invalid steps); it beats random legal, the
@@ -66,7 +78,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
    300 s command ceiling of the sandbox. On a host: `cargo test --release --test r2_03
    -- --nocapture` and `cargo run --release --bin r2_03 -- r2_03_results.json`; commit
    the results and fill Section 9 of `research/R2_03/R2_03_REPORT.md`.
-3. R2-05 and later: not started. They follow the authorized sequence.
+3. R2-06 and later: not started. They follow the authorized sequence.
 
 ## Known limitations
 
@@ -78,3 +90,6 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
   its generator, R2-03 needed the oracle repair described above.
 * R2-03's oracle is exact only within its search cap; instances beyond the cap are
   dropped by the generator.
+* R2-05: the learned systems are weak (below the hand-coded window rule). Reported as a
+  negative finding; the sandbox has no GPU and a 1.6 GB memory limit, so only small models
+  were trained.

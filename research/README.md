@@ -27,6 +27,7 @@ R2-12 → R2-13 → R2-14.** Specifications live in `unknown-xenon-star/ai_resea
 | R2-02 | `R2_02_REPORT.md` | none — experiment pending (see below) |
 | R2-03 | `research/R2_03/R2_03_REPORT.md` | `research/R2_03/logs/EXECUTION_LOG.md` |
 | R2-04 | `research/R2_04/R2_04_REPORT.md` | `research/R2_04/results.json`, `research/R2_04/logs/` |
+| R2-05 | `research/R2_05/R2_05_REPORT.md` | `research/R2_05/results.json`, `research/R2_05/logs/` |
 
 The per-task status table is in [`progress.md`](progress.md).
 
@@ -42,11 +43,18 @@ The per-task status table is in [`progress.md`](progress.md).
   experiment need more than the 300 s command ceiling of the sandbox.
 * R2-04: **complete and executed** — 8 tests pass, the experiment ran, results and logs
   are committed.
+* R2-05: **complete and executed** — 11 tests pass, the experiment ran (2 min 08 s,
+  7000 streams, 21 trained models), results and logs are committed.
 
 ## Important findings
 
 * R2-01 was saturated by a fixed action preference; R2-01B and R2-01C made the choice
   state-dependent.
+* R2-05 (negative): on an explicit working-memory task the learned systems (bounded-window
+  MLP 65–67 % on `val`, Elman RNN 49–62 %) do not reach the exact rule-based state tracker
+  (100 %) or even a hand-coded 4-event rule (78 %). Across a delay of ≥ 8 events both stay
+  near the last-observation baseline. The learned window model does use the events it can
+  see (accuracy rises 39.8 → 54.1 % as its window grows from 1 to 8).
 * R2-04: a small MLP proof-step policy (985 parameters) completes 85–100 % of the
   provable splits of a classical propositional sequent calculus, and every completed
   trace is accepted by an independent checker (100 % accepted, 0 invalid steps). It beats

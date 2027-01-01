@@ -1,0 +1,102 @@
+ffhq-diffusion-rs 0.2.0 (built 2027-01-01 21:06:02 UTC)
+
+== manifest (explicit working memory, generator version 1) ==
+  train                          streams=5000 queries=9785  len=9.0 delay=2.01 depth=1.55 rename=1326 conflict=1539 none=0.354 digest 95bb52241226a560
+  val                            streams=400  queries=782   len=9.0 delay=2.04 depth=1.57 rename=111 conflict=124 none=0.326 digest 40b19347c8fabb0c
+  long_sequence_holdout          streams=300  queries=481   len=26.2 delay=2.76 depth=2.33 rename=85 conflict=103 none=0.189 digest a451e1a25dd1a161
+  entity_count_holdout           streams=300  queries=576   len=11.1 delay=2.48 depth=1.96 rename=70 conflict=116 none=0.370 digest f5342b2c21697738
+  relation_combination_holdout   streams=300  queries=454   len=9.1 delay=2.20 depth=1.87 rename=83 conflict=90 none=0.198 digest 768eeb9ddf8660c2
+  delay_holdout                  streams=300  queries=300   len=16.2 delay=8.52 depth=7.11 rename=80 conflict=137 none=0.127 digest 37c4addbc170e81c
+  paired                         streams=400  queries=400   len=10.8 delay=2.94 depth=2.56 rename=106 conflict=126 none=0.037 digest 33e4578d30ca30fd
+  manifest built in 0.0 s
+
+== sample streams ==
+  train_0000 :: add r0(e2,e2) @p0 ; ? e0.a2 ; ping e1 ; ping e1 ; ? e0.a2 ; add r0(e2,e1) @p2 ; ? r0(e2,e1)  => [1] none (delay 1, depth 1)  => [4] none (delay 4, depth 1)  => [6] yes (delay 0, depth 0)
+  train_0001 :: ? e1.a2 ; set e3.a2 = v0 @p0 ; set e1.a2 = v2 @p2 ; ping e1 ; set e1.a0 = v2 @p0 ; ? e3.a2  => [0] none (delay 0, depth 0)  => [5] v0 (delay 3, depth 2)
+  paired_0000a :: set e0.a1 = v2 @p1 ; ping e3 ; ping e4 ; rename e0 -> e6 ; set e6.a1 = v1 @p1 ; add r0(e3,e7) @p0 ; set e6.a1 = v1 @p1 ; set e4.a1 = v2 @p1 ; del e3.a2 @p1 ; ping e6 ; del r0(e4,e4) @p2 ; set e4.a2 = v0 @p1 ; ? e6.a1  => [12] v1 (delay 5, depth 4)
+  paired_0000b :: set e0.a1 = v2 @p1 ; ping e3 ; ping e4 ; rename e0 -> e6 ; set e6.a1 = v1 @p1 ; add r0(e3,e7) @p0 ; set e6.a1 = v2 @p1 ; set e4.a1 = v2 @p1 ; del e3.a2 @p1 ; ping e6 ; del r0(e4,e4) @p2 ; set e4.a2 = v0 @p1 ; ? e6.a1  => [12] v2 (delay 5, depth 4)
+
+== baselines (rule based, no learning) ==
+  majority answer (train): attr -> none, rel -> no
+  train                          rule_tracker 100.0%  window_rule(1) 61.8%  window_rule(4) 80.3%  majority 51.7%
+  val                            rule_tracker 100.0%  window_rule(1) 61.3%  window_rule(4) 78.0%  majority 50.0%
+  long_sequence_holdout          rule_tracker 100.0%  window_rule(1) 43.5%  window_rule(4) 67.6%  majority 29.7%
+  entity_count_holdout           rule_tracker 100.0%  window_rule(1) 62.5%  window_rule(4) 74.8%  majority 51.9%
+  relation_combination_holdout   rule_tracker 100.0%  window_rule(1) 56.4%  window_rule(4) 81.3%  majority 39.9%
+  delay_holdout                  rule_tracker 100.0%  window_rule(1) 18.3%  window_rule(4) 22.0%  majority 17.0%
+  paired                         rule_tracker 100.0%  window_rule(1) 35.8%  window_rule(4) 56.5%  majority 20.0%
+
+== learned systems ==
+  rnn seed 1 train                          acc 59.6%  seq 33.0%  ci [58.6, 60.5]%
+  rnn seed 1 val                            acc 61.5%  seq 34.8%  ci [58.1, 64.9]%
+  rnn seed 1 long_sequence_holdout          acc 41.8%  seq 28.7%  ci [37.5, 46.2]%
+  rnn seed 1 entity_count_holdout           acc 55.9%  seq 31.3%  ci [51.8, 59.9]%
+  rnn seed 1 relation_combination_holdout   acc 83.5%  seq 76.7%  ci [79.8, 86.6]%
+  rnn seed 1 delay_holdout                  acc 36.7%  seq 36.7%  ci [31.4, 42.3]%
+  rnn seed 1 paired                         acc 32.8%  seq 32.8%  ci [28.3, 37.5]%
+  rnn seed 1: H=64, 7047 parameters (56376 bytes), loss 1.4439 -> 1.0766, train 7.34 s, eval 0.41 s
+  win seed 1 train                          acc 75.7%  seq 55.4%
+  win seed 1 val                            acc 65.0%  seq 38.5%
+  win seed 1 long_sequence_holdout          acc 45.9%  seq 31.7%
+  win seed 1 entity_count_holdout           acc 60.1%  seq 32.0%
+  win seed 1 relation_combination_holdout   acc 80.4%  seq 71.0%
+  win seed 1 delay_holdout                  acc 33.0%  seq 33.0%
+  win seed 1 paired                         acc 33.2%  seq 33.2%
+  win seed 1: W=4, H=64, 12679 parameters, loss 1.5420 -> 0.6839, train 5.29 s, eval 0.11 s
+  rnn seed 2 train                          acc 47.2%  seq 15.0%  ci [46.2, 48.2]%
+  rnn seed 2 val                            acc 48.8%  seq 17.2%  ci [45.4, 52.3]%
+  rnn seed 2 long_sequence_holdout          acc 30.1%  seq 14.0%  ci [26.2, 34.4]%
+  rnn seed 2 entity_count_holdout           acc 46.7%  seq 17.7%  ci [42.7, 50.8]%
+  rnn seed 2 relation_combination_holdout   acc 34.1%  seq 12.3%  ci [29.9, 38.6]%
+  rnn seed 2 delay_holdout                  acc 17.0%  seq 17.0%  ci [13.2, 21.7]%
+  rnn seed 2 paired                         acc 32.8%  seq 32.8%  ci [28.3, 37.5]%
+  rnn seed 2: H=64, 7047 parameters (56376 bytes), loss 1.4398 -> 1.1038, train 7.24 s, eval 0.38 s
+  win seed 2 train                          acc 79.7%  seq 63.0%
+  win seed 2 val                            acc 67.3%  seq 42.2%
+  win seed 2 long_sequence_holdout          acc 48.0%  seq 33.3%
+  win seed 2 entity_count_holdout           acc 61.6%  seq 36.3%
+  win seed 2 relation_combination_holdout   acc 80.4%  seq 71.0%
+  win seed 2 delay_holdout                  acc 29.3%  seq 29.3%
+  win seed 2 paired                         acc 45.8%  seq 45.8%
+  win seed 2: W=4, H=64, 12679 parameters, loss 1.5151 -> 0.6742, train 5.27 s, eval 0.11 s
+  rnn seed 3 train                          acc 59.8%  seq 30.8%  ci [58.9, 60.8]%
+  rnn seed 3 val                            acc 58.4%  seq 29.5%  ci [55.0, 61.8]%
+  rnn seed 3 long_sequence_holdout          acc 40.7%  seq 27.7%  ci [36.4, 45.2]%
+  rnn seed 3 entity_count_holdout           acc 55.6%  seq 27.3%  ci [51.5, 59.6]%
+  rnn seed 3 relation_combination_holdout   acc 85.7%  seq 79.0%  ci [82.2, 88.6]%
+  rnn seed 3 delay_holdout                  acc 36.7%  seq 36.7%  ci [31.4, 42.3]%
+  rnn seed 3 paired                         acc 20.0%  seq 20.0%  ci [16.4, 24.2]%
+  rnn seed 3: H=64, 7047 parameters (56376 bytes), loss 1.4010 -> 1.1402, train 7.23 s, eval 0.38 s
+  win seed 3 train                          acc 78.1%  seq 60.5%
+  win seed 3 val                            acc 65.3%  seq 41.2%
+  win seed 3 long_sequence_holdout          acc 47.8%  seq 32.0%
+  win seed 3 entity_count_holdout           acc 61.1%  seq 37.3%
+  win seed 3 relation_combination_holdout   acc 81.5%  seq 74.0%
+  win seed 3 delay_holdout                  acc 36.3%  seq 36.3%
+  win seed 3 paired                         acc 41.8%  seq 41.8%
+  win seed 3: W=4, H=64, 12679 parameters, loss 1.4541 -> 0.7010, train 5.27 s, eval 0.12 s
+
+== memory ablations (seed 1; split = val, delay_holdout, long_sequence_holdout) ==
+  rnn H=8   seed 1  mean over the three splits 46.3%
+  rnn H=8   seed 2  mean over the three splits 49.0%
+  rnn H=8   seed 3  mean over the three splits 47.1%
+  rnn H=24  seed 1  mean over the three splits 46.1%
+  rnn H=24  seed 2  mean over the three splits 46.4%
+  rnn H=24  seed 3  mean over the three splits 47.7%
+  rnn H=64  seed 1  mean over the three splits 46.7%
+  rnn H=64  seed 2  mean over the three splits 32.0%
+  rnn H=64  seed 3  mean over the three splits 45.3%
+  window W=1   seed 1  mean over the three splits 41.8%
+  window W=1   seed 2  mean over the three splits 37.5%
+  window W=1   seed 3  mean over the three splits 40.2%
+  window W=2   seed 1  mean over the three splits 45.1%
+  window W=2   seed 2  mean over the three splits 40.5%
+  window W=2   seed 3  mean over the three splits 43.9%
+  window W=4   seed 1  mean over the three splits 48.0%
+  window W=4   seed 2  mean over the three splits 48.2%
+  window W=4   seed 3  mean over the three splits 49.8%
+  window W=8   seed 1  mean over the three splits 54.1%
+  window W=8   seed 2  mean over the three splits 53.7%
+  window W=8   seed 3  mean over the three splits 54.5%
+
+results written to /scratch/work/impl/research/R2_05/results.json

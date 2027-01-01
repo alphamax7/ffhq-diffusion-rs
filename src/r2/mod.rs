@@ -31,6 +31,10 @@
 //! | `proof_check.rs` | R2-04: independent proof checker (its own parser and rule validation) |
 //! | `proof_gen.rs` | R2-04: backward instance generator, splits, fingerprints |
 //! | `proof_learn.rs` | R2-04: features, MLP proof-step policy, training, rollouts, baselines |
+//! | `wm.rs` | R2-05: world state, events, transition engine, exact closed-world query evaluator |
+//! | `wm_check.rs` | R2-05: independent backward-scan answer checker |
+//! | `wm_gen.rs` | R2-05: deterministic streams, delays, splits, fingerprints |
+//! | `wm_learn.rs` | R2-05: event encoding, recurrent model, bounded-window model, training, evaluation, baselines |
 //!
 //! The driver is the binary `r2_00`; the tests are `tests/r2_00.rs`. The module is
 //! isolated: it does not touch the diffusion, LLM, K2 or R01 code.
@@ -59,4 +63,8 @@ pub mod proof;
 pub mod proof_check;
 pub mod proof_gen;
 pub mod proof_learn;
+pub mod wm;
+pub mod wm_check;
+pub mod wm_gen;
+pub mod wm_learn;
 pub mod math;
