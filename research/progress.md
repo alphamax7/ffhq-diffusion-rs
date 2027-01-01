@@ -15,7 +15,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-01C | done | passed (host run) | executed | COMPLETE_EXECUTED | `4096105` |
 | R2-02 | done | **compiled 2027-01-02; the generator aborts** (train split cannot be filled) | **blocked** by the generator | PARTIAL | `f6988e5` |
 | R2-03 | done + oracle repair | compiled; 2/9 tests pass, manifest test exceeds the 300 s ceiling | **pending** (needs ≈10–20 min on one core) | PARTIAL | `6857b62` |
-| R2-04 | done | passed (8 tests, rustc 1.101.0, release) | executed (27 s) | COMPLETE_EXECUTED | see below |
+| R2-04 | done | passed (8 tests, rustc 1.101.0, release) | executed (27 s) | COMPLETE_EXECUTED | `445da0b` |
 
 ## Per-task records
 
