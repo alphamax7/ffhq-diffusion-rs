@@ -29,6 +29,7 @@ R2-12 → R2-13 → R2-14.** Specifications live in `unknown-xenon-star/ai_resea
 | R2-04 | `research/R2_04/R2_04_REPORT.md` | `research/R2_04/results.json`, `research/R2_04/logs/` |
 | R2-05 | `research/R2_05/R2_05_REPORT.md` | `research/R2_05/results.json`, `research/R2_05/logs/` |
 | R2-06 | `research/R2_06/R2_06_REPORT.md` | `research/R2_06/results.json`, `research/R2_06/logs/` |
+| R2-07 | `research/R2_07/R2_07_REPORT.md` | `research/R2_07/results.json`, `research/R2_07/logs/` |
 
 The per-task status table is in [`progress.md`](progress.md).
 
@@ -48,11 +49,23 @@ The per-task status table is in [`progress.md`](progress.md).
   7000 streams, 21 trained models), results and logs are committed.
 * R2-06: **complete and executed** — 12 tests pass, the experiment ran (5.3 s, 3300
   traces, nine splits), results and logs are committed.
+* R2-07: **complete and executed** — 16 tests pass, the experiment ran (33 s, 4000
+  causal instances in 8 splits, two model variants × three seeds), results and logs are
+  committed.
 
 ## Important findings
 
 * R2-01 was saturated by a fixed action preference; R2-01B and R2-01C made the choice
   state-dependent.
+* R2-07 (negative): on finite Boolean structural causal models a 5802-parameter
+  message-passing network reaches exact answer-class accuracy 0.834 on `val` / 0.803 on
+  `test`, below a local forward-propagation heuristic (0.930 / 0.890) and far below the
+  exact enumeration oracle (1.000). On matched pairs where conditioning and intervention
+  differ, the heuristic answers 0 % of the observational conditionals (it computes the
+  interventional answer instead) and the learned model 37 % — both far from correct.
+  The model memorises the training split (train accuracy 1.000). An auxiliary head that
+  predicts `P(X_i = 1 | context)` for every variable lowers that intermediate quantity's
+  MAE from 0.28 to 0.06 and adds 1–3 accuracy points.
 * R2-05 (negative): on an explicit working-memory task the learned systems (bounded-window
   MLP 65–67 % on `val`, Elman RNN 49–62 %) do not reach the exact rule-based state tracker
   (100 %) or even a hand-coded 4-event rule (78 %). Across a delay of ≥ 8 events both stay

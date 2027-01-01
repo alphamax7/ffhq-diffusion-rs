@@ -1,0 +1,153 @@
+warning: unused variable: `premises`
+   --> src/r2/rep.rs:454:5
+    |
+454 |     premises: &[LinEq],
+    |     ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_premises`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `premises`
+  --> src/r2/rep_check.rs:96:5
+   |
+96 |     premises: &[LinEq],
+   |     ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_premises`
+
+warning: unused variable: `split`
+   --> src/r2/rep_gen.rs:618:5
+    |
+618 |     split: &str,
+    |     ^^^^^ help: if this is intentional, prefix it with an underscore: `_split`
+
+warning: variable does not need to be mutable
+   --> src/r2/rep_learn.rs:394:17
+    |
+394 |         let mut push = |c: Cand, have: &mut HashSet<Claim>, out: &mut Vec<Cand>| {
+    |             ----^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `ent_a` is never read
+  --> src/r2/wm_learn.rs:39:36
+   |
+39 |     let mut ent_a: Option<usize> = None;
+   |                                    ^^^^ this value is reassigned later and never used
+...
+52 |             ent_a = Some(ent);
+   |             ----------------- `ent_a` is overwritten here before the previous value is read
+   |
+   = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `fsub` is never used
+    --> src/r2/expr_d.rs:1516:8
+     |
+1516 |     fn fsub(a: Fr, b: Fr) -> Result<Fr, String> {
+     |        ^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `ffhq-diffusion-rs` (lib) generated 6 warnings (run `cargo fix --lib -p ffhq-diffusion-rs` to apply 4 suggestions)
+    Finished `release` profile [optimized] target(s) in 0.01s
+     Running `target/release/r2_07 research/R2_07/results.json`
+ffhq-diffusion-rs 0.2.0 (built 2027-01-01 22:41:42 UTC)
+
+== manifest (causal models and queries, generator version 1) ==
+  train              n= 1600 digest=1a4444bf85e695e4 mean_vars=3.53 mean_edges=2.84 max_depth=3 kinds=["obs_marginal:452", "obs_conditional:375", "interventional:444", "counterfactual:329"]
+  val                n=  400 digest=1eb3c93c8104eaa4 mean_vars=3.51 mean_edges=2.81 max_depth=3 kinds=["obs_marginal:115", "obs_conditional:71", "interventional:116", "counterfactual:98"]
+  test               n=  400 digest=cf848c4c7b69bad7 mean_vars=3.52 mean_edges=2.83 max_depth=3 kinds=["obs_marginal:107", "obs_conditional:104", "interventional:108", "counterfactual:81"]
+  graph_holdout      n=  300 digest=ec964dfca5f8b071 mean_vars=3.54 mean_edges=2.88 max_depth=3 kinds=["obs_marginal:81", "obs_conditional:65", "interventional:102", "counterfactual:52"]
+  eqn_holdout        n=  300 digest=32b687cd0900b823 mean_vars=3.50 mean_edges=2.57 max_depth=3 kinds=["obs_marginal:83", "obs_conditional:83", "interventional:92", "counterfactual:42"]
+  size_holdout       n=  300 digest=2892f40249d83258 mean_vars=5.00 mean_edges=4.48 max_depth=3 kinds=["obs_marginal:85", "obs_conditional:69", "interventional:91", "counterfactual:55"]
+  interv_holdout     n=  300 digest=7a7b44736057f981 mean_vars=3.70 mean_edges=3.61 max_depth=3 kinds=["obs_marginal:0", "obs_conditional:0", "interventional:178", "counterfactual:122"]
+  matched_confounding n=  400 digest=11227181ca08b2ea mean_vars=3.54 mean_edges=3.33 max_depth=3 kinds=["obs_marginal:0", "obs_conditional:200", "interventional:200", "counterfactual:0"]
+
+  majority answer class on train: 8 (P = 0.5000)
+
+== baselines (exact answer-class accuracy) ==
+  train              prior 0.486  marginal 0.616  local 0.894  oracle 1.000
+  val                prior 0.460  marginal 0.600  local 0.930  oracle 1.000
+  test               prior 0.468  marginal 0.595  local 0.890  oracle 1.000
+  graph_holdout      prior 0.500  marginal 0.683  local 0.910  oracle 1.000
+  eqn_holdout        prior 0.550  marginal 0.653  local 0.903  oracle 1.000
+  size_holdout       prior 0.440  marginal 0.690  local 0.887  oracle 1.000
+  interv_holdout     prior 0.373  marginal 0.187  local 0.883  oracle 1.000
+  matched_confounding prior 0.393  marginal 0.448  local 0.487  oracle 1.000
+
+== learned model: message-passing encoder, 1600 train instances, 120 epochs, lr 0.02, seeds [1, 2, 3] ==
+
+  -- variant direct (aux weight 0)
+    seed 1: parameters 5802, loss 1.1987 -> 0.0020
+      train              exact 1.000  value 1.000  brier 0.0000
+      val                exact 0.810  value 0.875  brier 0.0402
+      test               exact 0.782  value 0.840  brier 0.0590
+      graph_holdout      exact 0.863  value 0.913  brier 0.0250
+      eqn_holdout        exact 0.717  value 0.763  brier 0.0642
+      size_holdout       exact 0.727  value 0.887  brier 0.0379
+      interv_holdout     exact 0.603  value 0.739  brier 0.1357
+      matched_confounding exact 0.593  value 0.621  brier 0.1259
+    seed 2: parameters 5802, loss 1.1893 -> 0.0022
+      train              exact 1.000  value 1.000  brier 0.0000
+      val                exact 0.785  value 0.843  brier 0.0452
+      test               exact 0.800  value 0.854  brier 0.0502
+      graph_holdout      exact 0.830  value 0.927  brier 0.0266
+      eqn_holdout        exact 0.713  value 0.763  brier 0.0518
+      size_holdout       exact 0.737  value 0.857  brier 0.0403
+      interv_holdout     exact 0.593  value 0.718  brier 0.1336
+      matched_confounding exact 0.623  value 0.724  brier 0.1071
+    seed 3: parameters 5802, loss 1.1782 -> 0.0021
+      train              exact 1.000  value 1.000  brier 0.0000
+      val                exact 0.823  value 0.880  brier 0.0337
+      test               exact 0.800  value 0.859  brier 0.0607
+      graph_holdout      exact 0.860  value 0.913  brier 0.0238
+      eqn_holdout        exact 0.733  value 0.748  brier 0.0546
+      size_holdout       exact 0.723  value 0.827  brier 0.0513
+      interv_holdout     exact 0.657  value 0.734  brier 0.1363
+      matched_confounding exact 0.595  value 0.654  brier 0.1174
+    summary train              mean 1.000 range [1.000, 1.000]
+    summary val                mean 0.806 range [0.785, 0.823]
+    summary test               mean 0.794 range [0.782, 0.800]
+    summary graph_holdout      mean 0.851 range [0.830, 0.863]
+    summary eqn_holdout        mean 0.721 range [0.713, 0.733]
+    summary size_holdout       mean 0.729 range [0.723, 0.737]
+    summary interv_holdout     mean 0.618 range [0.593, 0.657]
+    summary matched_confounding mean 0.603 range [0.593, 0.623]
+
+  -- variant aux (aux weight 1)
+    seed 1: parameters 5802, loss 1.8845 -> 0.3857
+      train              exact 1.000  value 1.000  brier 0.0000
+      val                exact 0.820  value 0.889  brier 0.0407
+      test               exact 0.787  value 0.869  brier 0.0491
+      graph_holdout      exact 0.863  value 0.920  brier 0.0252
+      eqn_holdout        exact 0.743  value 0.770  brier 0.0410
+      size_holdout       exact 0.737  value 0.869  brier 0.0246
+      interv_holdout     exact 0.667  value 0.739  brier 0.1253
+      matched_confounding exact 0.610  value 0.704  brier 0.0943
+    seed 2: parameters 5802, loss 1.8798 -> 0.3849
+      train              exact 1.000  value 1.000  brier 0.0000
+      val                exact 0.840  value 0.917  brier 0.0275
+      test               exact 0.820  value 0.892  brier 0.0397
+      graph_holdout      exact 0.853  value 0.933  brier 0.0201
+      eqn_holdout        exact 0.767  value 0.852  brier 0.0373
+      size_holdout       exact 0.747  value 0.869  brier 0.0302
+      interv_holdout     exact 0.610  value 0.707  brier 0.1364
+      matched_confounding exact 0.627  value 0.679  brier 0.1096
+    seed 3: parameters 5802, loss 1.8637 -> 0.3843
+      train              exact 1.000  value 1.000  brier 0.0000
+      val                exact 0.843  value 0.912  brier 0.0328
+      test               exact 0.802  value 0.864  brier 0.0507
+      graph_holdout      exact 0.880  value 0.953  brier 0.0183
+      eqn_holdout        exact 0.750  value 0.778  brier 0.0376
+      size_holdout       exact 0.727  value 0.839  brier 0.0401
+      interv_holdout     exact 0.647  value 0.745  brier 0.1291
+      matched_confounding exact 0.625  value 0.695  brier 0.0944
+    summary train              mean 1.000 range [1.000, 1.000]
+    summary val                mean 0.834 range [0.820, 0.843]
+    summary test               mean 0.803 range [0.787, 0.820]
+    summary graph_holdout      mean 0.866 range [0.853, 0.880]
+    summary eqn_holdout        mean 0.753 range [0.743, 0.767]
+    summary size_holdout       mean 0.737 range [0.727, 0.747]
+    summary interv_holdout     mean 0.641 range [0.610, 0.667]
+    summary matched_confounding mean 0.621 range [0.610, 0.627]
+
+wrote research/R2_07/results.json (32.5 s elapsed)

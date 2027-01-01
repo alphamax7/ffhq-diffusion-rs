@@ -35,11 +35,19 @@
 //! | `wm_check.rs` | R2-05: independent backward-scan answer checker |
 //! | `wm_gen.rs` | R2-05: deterministic streams, delays, splits, fingerprints |
 //! | `wm_learn.rs` | R2-05: event encoding, recurrent model, bounded-window model, training, evaluation, baselines |
+//! | `cf.rs` | R2-07: structural causal models, the four query semantics, exact enumeration reference |
+//! | `cf_check.rs` | R2-07: independent answer checker (parses the text, enumerates joint assignments) |
+//! | `cf_gen.rs` | R2-07: deterministic models, queries, splits, matched confounding pairs |
+//! | `cf_learn.rs` | R2-07: message-passing encoder over the causal graph, training, baselines, metrics |
 //!
 //! The driver is the binary `r2_00`; the tests are `tests/r2_00.rs`. The module is
 //! isolated: it does not touch the diffusion, LLM, K2 or R01 code.
 
 pub mod baseline;
+pub mod cf;
+pub mod cf_check;
+pub mod cf_gen;
+pub mod cf_learn;
 pub mod expr;
 pub mod expr_b;
 pub mod expr_c;

@@ -1,0 +1,43 @@
+# R2-07 test run — rustc 1.101.0 (4fe83d837 2026-12-22) — release profile (thin LTO, 4 codegen units, 1 job)
+
+## cargo test --release --test r2_07
+running 16 tests
+test baselines_and_oracle_on_the_manifest ... ok
+test checker_rejects_malformed_text ... ok
+test conditioning_differs_from_intervention_on_a_matched_pair ... ok
+test counterfactual_abduction_action_prediction ... ok
+test counterfactual_requires_abduction ... ok
+test encoder_is_permutation_invariant ... ok
+test expected_class_is_the_probability ... ok
+test generator_invariants ... ok
+test gradient_check_of_the_message_passing_network ... ok
+test graph_permutation_preserves_the_answer_and_the_key ... ok
+test independent_checker_agrees_on_every_manifest_instance ... ok
+test intervention_cuts_incoming_edges_and_keeps_outgoing_ones ... ok
+test matched_pairs_really_differ ... ok
+test reference_matches_hand_computed_values ... ok
+test splits_are_disjoint_and_hold_out_their_axes ... ok
+test the_encoding_never_sees_the_answer ... ok
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+
+## R2 regression suites
+running 16 tests
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.26s
+running 15 tests
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.10s
+running 11 tests
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.37s
+running 6 tests
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.09s
+running 8 tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 29.97s
+running 11 tests
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.50s
+running 12 tests
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+
+## lib unit tests (r2::cf)
+test r2::cf::tests::canonical_key_ignores_names_and_order ... ok
+test r2::cf::tests::table_index_convention ... ok
+test r2::cf_learn::tests::encoding_is_permutation_equivariant ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.00s

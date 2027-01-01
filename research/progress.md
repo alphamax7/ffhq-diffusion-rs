@@ -18,6 +18,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-04 | done | passed (8 tests, rustc 1.101.0, release) | executed (27 s) | COMPLETE_EXECUTED | `445da0b` |
 | R2-05 | done | passed (11 tests, rustc 1.101.0, release) | executed (2 min 08 s) | COMPLETE_EXECUTED | `750a192` |
 | R2-06 | done | passed (12 tests, rustc 1.101.0, release) | executed (5.3 s, 3300 traces) | COMPLETE_EXECUTED | `b2ff595` |
+| R2-07 | done | passed (16 tests + 7 R2 regression suites, rustc 1.101.0, release) | executed (33 s, 4000 instances, 2 model variants x 3 seeds) | COMPLETE_EXECUTED | `PENDING_HASH` |
 
 ## Per-task records
 
@@ -32,6 +33,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-04 | `research/R2_04/R2_04_REPORT.md` | `research/R2_04/results.json`, `research/R2_04/logs/` |
 | R2-05 | `research/R2_05/R2_05_REPORT.md` | `research/R2_05/results.json`, `research/R2_05/logs/` |
 | R2-06 | `research/R2_06/R2_06_REPORT.md` | `research/R2_06/results.json`, `research/R2_06/logs/` |
+| R2-07 | `research/R2_07/R2_07_REPORT.md` | `research/R2_07/results.json`, `research/R2_07/logs/` |
 
 ## Findings so far
 
@@ -76,6 +78,18 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
   the structure holdout (assumption blocks, never seen in training) fails completely
   (false alarm 1.000, full repair 0.000); unrecoverable (false-goal) traces are detected
   in only 9-19 %.
+* R2-07: causal and counterfactual reasoning on finite Boolean structural causal models
+  (4 query semantics: observational marginal, observational conditional, intervention,
+  counterfactual with abduction/action/prediction). 4000 instances in 8 splits (4 holdout
+  axes + matched confounding pairs); the independent checker (joint-assignment
+  enumeration) reproduces the reference enumeration on all 4000. A 5802-parameter
+  message-passing network reaches exact answer-class accuracy 0.834 on `val` and 0.803 on
+  `test` (3 seeds), against 0.930 / 0.890 for a local forward-propagation heuristic and
+  1.000 for the exact oracle. Negative findings: the learned model loses to the heuristic
+  on every split, memorises the training split (train accuracy 1.000), and answers only
+  37 % of the matched-pair observational conditionals (the heuristic answers 0 %); adding
+  an auxiliary head that predicts `P(X_i = 1 | context)` for every variable lowers that
+  intermediate quantity's MAE from 0.28 to 0.06 and adds 1-3 accuracy points.
 * R2-04: constructive propositional proof traces. A 985-parameter MLP proof-step policy
   completes 85–100 % of the provable splits; every completed trace passes the
   independent checker (100 % accepted, 0 invalid steps); it beats random legal, the
@@ -96,7 +110,8 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
    -- --nocapture` and `cargo run --release --bin r2_03 -- r2_03_results.json`; commit
    the results and fill Section 9 of `research/R2_03/R2_03_REPORT.md`.
 3. R2-06: **complete and executed** — no user action needed.
-4. R2-07 and later: not started. They follow the authorized sequence.
+4. R2-07: **complete and executed** — no user action needed.
+5. R2-08 and later: not started. They follow the authorized sequence.
 
 ## Known limitations
 
@@ -111,6 +126,11 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 * R2-05: the learned systems are weak (below the hand-coded window rule). Reported as a
   negative finding; the sandbox has no GPU and a 1.6 GB memory limit, so only small models
   were trained.
+* R2-07: `n <= 5` Boolean variables, at most two parents, depth <= 3, one noise bit per
+  variable; counterfactual queries are restricted to units whose noise is uniquely
+  identifiable (so the counterfactual answer alphabet is `{0, 16}`). The sandbox's 1.6 GB
+  memory limit forces the release build to use `CARGO_PROFILE_RELEASE_LTO=thin` and
+  `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4`; `Cargo.toml` is unchanged.
 * R2-06: the derivation language is small (three integer variables, seven rule kinds) and
   the learned models are tiny (1384 + 697 parameters); the learned diagnosis cannot do
   arithmetic, and the structure holdout fails completely. Both are reported as negative
