@@ -11,6 +11,7 @@
 //! - [`ckpt`]: checkpoint file format (`last.bin`)
 //! - [`llm`]: LLM building blocks (RMSNorm, RoPE, SwiGLU, softmax, cross-entropy)
 //! - [`llm_model`]: tiny decoder-only LLM (RMSNorm/RoPE/causal attention/SwiGLU)
+//! - [`models`]: the F12 model migration layer — `models::mlp::TinyMlp` (family 1 of 5)
 //! - [`jepa`]: experimental JEPA side loss for the LLM (predictor MLP + cosine loss)
 //! - [`optim`]: optimizers, gradient clipping, LR schedules and EMA (F07)
 //! - [`train`]: the reusable training engine — trainer, metrics, callbacks, profiling (F09)
@@ -33,6 +34,7 @@ pub mod k2;
 pub mod kernels;
 pub mod llm;
 pub mod llm_model;
+pub mod models;
 pub mod nn;
 pub mod optim;
 pub mod prof;
