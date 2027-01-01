@@ -395,3 +395,40 @@ matmul and a LayerNorm, all of which F03/F06 already had).
   flat parameter vector and analytic backward; the migration added
   `models::k2::{Cln0, Looped, Deep}` and `functional::bce_with_logits`, and touched no
   historical artifact (`k2/*.json`, `k2/PROTOCOL.md`, the manifest SHA-256).
+
+### 7.1 What lifting the device-resident blocker requires
+
+Recorded from a read-only re-check of the tree (no code change); it is the exact list of
+missing capabilities, so the decision on how to unblock it can be made on facts.
+
+1. **Device-resident state.** `Tensor` already has `Storage::Dev(DeviceBuf)` (F02) and
+   `upload` / `to_device`, but `Parameter::new` / `Parameter::frozen` reject a device tensor
+   with `Error::Device` (`src/nn/param.rs`, `require_host`), and `nn::layers` states in its
+   module docs that it has no device path ("device-resident layers arrive with the backend
+   split of F11 and the model migration of F12"). No task up to F11 delivered them, so a
+   device-resident `Parameter` + device-capable `Linear` / norm / attention / rope /
+   embedding layers is the missing framework capability.
+2. **Device dispatch for the ops.** `functional::host_data` returns
+   `Error::Unsupported` for a device tensor by design (F05: "host tensors only, no implicit
+   download"). The op *vocabulary* the two families need already exists on the host side
+   (`Graph::{rms_norm, rope, softmax, mask, gather, add_bias, silu, bmm, matmul}`,
+   `functional::{scaled_dot_product_attention, causal_mask, cross_entropy, embedding,
+   conv2d, group_norm, upsample_nearest2x, nchw_to_nhwc}`), so what is missing is the CUDA
+   dispatch behind those ops, not new maths.
+3. **A measurable parity gate.** Every test in `tests/llm_model.rs` and `tests/unet.rs`
+   early-returns with `SKIP ...: no CUDA driver here` when `Gpu::new()` fails, and both
+   legacy models run only on CUDA. In the scheduled sandbox the parity gate for families 2
+   and 4 can therefore only be recorded as SKIPPED, not as parity evidence — the migration
+   rule of §1 ("a model is migrated only when the framework version reproduces the legacy
+   one") cannot be satisfied here at all.
+
+**Decision needed from the user** (the pointer stays on F12 until then):
+
+* (a) schedule a framework task for device-resident parameters and device op dispatch,
+  developed and verified on the RTX 3050, and migrate families 2 and 4 after it; or
+* (b) accept a **host-only** port of these two families — framework weights on the host,
+  which is a behaviour change for `bin/llmtrain` / `bin/train` (they keep their weights in
+  `gpu::Buffer`s today) and whose parity evidence would be produced only by the user-run
+  command; or
+* (c) close F12 with families 2 and 4 recorded as blocked-by-design (legacy retained, as
+  the task's rule allows) and advance the pointer to F13.
