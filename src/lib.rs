@@ -17,6 +17,8 @@
 //! - [`train`]: the reusable training engine — trainer, metrics, callbacks, profiling (F09)
 //! - [`prof`]: optional per-op profiling (`FFHQ_PROFILE=1`)
 //! - [`progress`]: zero-dependency tqdm-style progress bar
+//! - [`reasoning`]: verified mathematics/reasoning data — schema, exact oracles, generators,
+//!   leakage checks, curriculum, corpus and dataset (F13)
 
 pub mod autograd;
 pub mod bpe;
@@ -39,6 +41,7 @@ pub mod nn;
 pub mod optim;
 pub mod prof;
 pub mod progress;
+pub mod reasoning;
 pub mod tensor;
 pub mod train;
 pub mod unet;

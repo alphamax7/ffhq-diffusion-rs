@@ -124,6 +124,10 @@ src/
   train/                     L9 — depends on core, tensor, autograd, nn, optim, data, progress
     config.rs  task.rs  engine.rs  metrics.rs  callback.rs  profiler.rs  error.rs
 
+  reasoning/                 L7'' — depends on core, data, itself (F13)
+    schema.rs  rational.rs  oracle.rs  split.rs  leakage.rs  curriculum.rs
+    corpus.rs  dataset.rs  generators/{mod,arithmetic,linear_eq}.rs
+
   checkpoint/                L8 — depends on core, tensor, nn
     format.rs (versioned envelope)  adapters/{ffhqchk2,llmckpt3,k2w1}.rs
 
@@ -274,6 +278,29 @@ out-of-memory allocation and a task contract violation; the failing step is neve
 The profiler is opt-in and never synchronizes a device. The legacy trainers
 (`src/bin/train.rs`, `llmtrain.rs`, `k2.rs`) and the legacy `prof` table are untouched —
 moving them is F12. Details: `docs/TRAIN_CONTRACT.md`.
+
+**F13 note.** The layer is `reasoning/{mod,schema,rational,oracle,split,leakage,curriculum,
+corpus,dataset}` under the **existing** `src/lib.rs` module list (one added
+`pub mod reasoning;` line and one doc bullet — no other file outside `src/reasoning/`
+changed except the new test file and the new contract document). It depends on `core`,
+`data` and itself only; the source-text check is
+`tests/reasoning_data.rs::reasoning_layer_source_rules`. The record schema is the F13
+list (`id`, `domain`, `skills`, `difficulty`, `template`, `split`, canonical `problem`,
+separate `surface`, typed `target`, optional `trace`, `generator`, `seed`, verification
+status) and the verification status is a **private field**: the only constructor,
+`ReasoningRecord::verified`, recomputes the answer with the oracle and refuses on a
+disagreement, so no model-generated answer can enter a corpus. Two oracles exist (checked
+integer arithmetic evaluated from the canonical *text*; exact rational linear equations
+solved and then substituted back) and two generators (`arith-expr` with four templates,
+`lin-eq` with three), each deterministic from a `SplitMix64` seed and deduplicated by
+canonical form. Evaluation isolation is a property of the `SplitProfile`: the three
+profiles have distinct seeds, **pairwise disjoint** template sets covering all seven
+templates, and the test profile holds out an operator (`/`), a wider value range and a
+deeper composition; `leakage::check_isolation` re-checks an actual corpus and reports
+instead of repairing. `ReasoningDataset` implements the F08 `Dataset` trait unchanged and
+re-verifies every record in its constructor. The token input is the canonical text's
+bytes widened to `u32` — an encoding, not a tokenizer. Details:
+`docs/REASONING_DATA_CONTRACT.md` (including §7, the oracle limits).
 
 Forbidden edges, enforced by review in every task from F02 on:
 
