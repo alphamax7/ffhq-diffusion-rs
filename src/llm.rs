@@ -23,16 +23,13 @@ fn launch_1d_llm(func: &Function, total: usize, params: &mut [*mut c_void]) -> R
     Ok(())
 }
 
-
-
-pub const RMSNORM_FWD_PTX: &str = include_str!("../ptx/rmsnorm_fwd.ptx");
-pub const RMSNORM_BWD_PTX: &str = include_str!("../ptx/rmsnorm_bwd.ptx");
-pub const ROPE_FWD_PTX: &str = include_str!("../ptx/rope_fwd.ptx");
-pub const ROPE_BWD_PTX: &str = include_str!("../ptx/rope_bwd.ptx");
-pub const SWIGLU_FWD_PTX: &str = include_str!("../ptx/swiglu_fwd.ptx");
-pub const SWIGLU_BWD_PTX: &str = include_str!("../ptx/swiglu_bwd.ptx");
-pub const SOFTMAX_ROWS_PTX: &str = include_str!("../ptx/softmax_rows.ptx");
-pub const CROSS_ENTROPY_PTX: &str = include_str!("../ptx/cross_entropy.ptx");
+// PTX sources live in one place (`src/kernels/ptx.rs`, F11); the public paths here
+// are kept as re-exports so `llm::<NAME>_PTX` keeps resolving.
+pub use crate::kernels::ptx::{
+    RMSNORM_FWD_PTX, RMSNORM_BWD_PTX, ROPE_FWD_PTX, ROPE_BWD_PTX,
+    SWIGLU_FWD_PTX, SWIGLU_BWD_PTX, SOFTMAX_ROWS_PTX, CROSS_ENTROPY_PTX,
+    CAUSAL_MASK_PTX, SOFTMAX_BWD_PTX, EMBED_GATHER_PTX, EMBED_SCATTER_PTX,
+};
 
 fn launch_rows(func: &Function, rows: usize, params: &mut [*mut c_void]) -> Result<(), String> {
     func.launch((rows as u32, 1, 1), (256, 1, 1), 0, params)
@@ -343,12 +340,6 @@ pub fn rope_tables(positions: &[usize], d: usize, base: f32) -> (Vec<f32>, Vec<f
     }
     (cos, sin)
 }
-
-
-pub const CAUSAL_MASK_PTX: &str = include_str!("../ptx/causal_mask.ptx");
-pub const SOFTMAX_BWD_PTX: &str = include_str!("../ptx/softmax_bwd.ptx");
-pub const EMBED_GATHER_PTX: &str = include_str!("../ptx/embed_gather.ptx");
-pub const EMBED_SCATTER_PTX: &str = include_str!("../ptx/embed_scatter.ptx");
 
 /// Zero out (set to -inf) the strictly upper triangle of every [n, n] score block.
 /// `scores` is [rows, n] with rows = batch * heads * n.

@@ -1,8 +1,10 @@
 //! Zero-dependency Rust port of ffhq-ddpm-4gb.
 //!
 //! Modules:
-//! - [`gpu`]: raw CUDA driver API bindings (nvcuda.dll / libcuda.so.1), loaded at runtime
-//! - [`kernels`]: hand-written PTX kernels and their launch helpers
+//! - [`backend`]: typed backend error, immutable kernel plan, capability queries, kernel
+//!   registry and the CUDA driver shim (`backend::cuda`, the only `unsafe` in the crate)
+//! - [`gpu`]: re-export shim for `backend::cuda` (nvcuda.dll / libcuda.so.1, loaded at runtime)
+//! - [`kernels`]: hand-written PTX kernels and their launch helpers, split by family
 //! - [`diffusion`]: noise schedule and sampler maths (CPU, pure f64)
 //! - [`cli`]: shared argument scanning for the binaries
 //! - [`checkpoint`]: versioned checkpoint envelope, state dicts, device map, legacy adapter (F10)
@@ -18,6 +20,7 @@
 pub mod autograd;
 pub mod bpe;
 pub mod checkpoint;
+pub mod backend;
 pub mod cli;
 pub mod ckpt;
 pub mod core;

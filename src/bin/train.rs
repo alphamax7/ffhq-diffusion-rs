@@ -196,14 +196,18 @@ fn sample_grid(
 fn run() -> Result<(), String> {
     ffhq_diffusion_rs::print_version();
     let a = parse_args()?;
+    // The kernel plan is a value read once here, at the edge (F11): the environment
+    // supplies the defaults (FFHQ_WINO / FFHQ_F16 / FFHQ_DB) and the flags override them.
+    // Nothing below this point reads the environment or a process-global switch.
+    let mut plan = unet::KernelPlan::from_env();
     if a.wino != 255 {
-        unet::set_wino_mode(a.wino);
+        plan = plan.with_wino(a.wino);
     }
     if a.f16 != 255 {
-        unet::set_f16_mode(a.f16 == 1);
+        plan = plan.with_f16(a.f16 == 1);
     }
     if a.db != 255 {
-        unet::set_db_mode(a.db == 1);
+        plan = plan.with_db(a.db == 1);
     }
     let gpu = Gpu::new()?;
     println!("device: {}", gpu.name);
@@ -249,20 +253,20 @@ fn run() -> Result<(), String> {
         "params: {n_params} in {n_tensors} tensors; steps {start_step}..{}; tc={} wino={} f16={} db={}",
         a.steps,
         a.tc,
-        if a.tc { unet::wino_name() } else { "off" },
-        a.tc && unet::f16_enabled(),
-        a.tc && unet::db_enabled()
+        if a.tc { plan.wino_name() } else { "off" },
+        a.tc && plan.f16_enabled(),
+        a.tc && plan.db_enabled()
     );
 
     if a.autotune {
         let shapes = unet::conv3_shapes(&model);
         let t0 = Instant::now();
-        let plan = unet::autotune_conv3(&gpu, &shapes)?;
+        let tuned = unet::autotune_conv3(&gpu, &shapes)?;
         let parts: Vec<String> = shapes
             .iter()
             .filter_map(|&(cin, cout)| {
-                plan.conv3
-                    .get(&(cin, cout))
+                tuned
+                    .variant(cin, cout)
                     .map(|v| format!("{cin}->{cout}:{}", v.name()))
             })
             .collect();
@@ -271,7 +275,11 @@ fn run() -> Result<(), String> {
             t0.elapsed().as_secs_f64(),
             parts.join("  ")
         );
-        unet::set_kernel_plan(plan);
+        for &(cin, cout) in &shapes {
+            if let Some(v) = tuned.variant(cin, cout) {
+                plan = plan.with_variant(cin, cout, v);
+            }
+        }
     }
 
     // device-resident optimiser state: weights, AdamW moments, EMA shadow, grad staging
@@ -319,7 +327,7 @@ fn run() -> Result<(), String> {
     // The weights live on the device: point each model tensor at its device buffer so the
     // WeightCache builds the transposed layouts there instead of copying through the host.
     // Winograd still transforms weights on the host, so it keeps the old per-step sync.
-    let dev_weights = !(a.tc && unet::wino_enabled());
+    let dev_weights = !(a.tc && plan.wino_enabled());
     // tensors the cached forward/backward still reads on the host (time embedding and the
     // per-resblock time projection): only these host copies are refreshed each step
     let host_flags = unet::host_read_flags(&mut model);
@@ -395,7 +403,7 @@ fn run() -> Result<(), String> {
         let ts_f: Vec<f32> = ts.iter().map(|&t| t as f32).collect();
         let t_fwd = Instant::now();
         let (pred, cache) =
-            unet::forward_with_cache_ts(&gpu, &model, &xt, &ts_f, a.tc, &mut wc)?;
+            unet::forward_with_cache_ts_plan(&gpu, &model, &xt, &ts_f, a.tc, &plan, &mut wc)?;
         let ms_fwd = t_fwd.elapsed().as_secs_f64() * 1000.0;
         let n_el = pred.len() as f32;
         let loss: f32 =
@@ -419,7 +427,8 @@ fn run() -> Result<(), String> {
         // device-to-device copy: only the host-computed tensors come back as host values
         let grads = {
             let sink = unet::GradSink { bufs: &g_dev };
-            unet::backward_into(&gpu, &model, &cache, &d_pred, a.tc, &mut wc, &sink)?.flatten()
+            unet::backward_into_plan(&gpu, &model, &cache, &d_pred, a.tc, &plan, &mut wc, &sink)?
+                .flatten()
         };
         let ms_bwd = t_bwd.elapsed().as_secs_f64() * 1000.0;
 

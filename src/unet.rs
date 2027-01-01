@@ -4,7 +4,6 @@
 //! written by the Python model with a fixed seed (see the README for the layout).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::gpu::{Buffer, CUdeviceptr, Gpu};
 use crate::kernels;
@@ -807,138 +806,94 @@ fn time_mlp_bwd_dev(
     }
 }
 
-/// Winograd F(2x2, 3x3) forward is opt-in: set FFHQ_WINO=1 (it changes the numerics).
-/// Double-buffered cp.async forward conv (opt-in: `FFHQ_DB=1`).
-static DB_MODE: AtomicU8 = AtomicU8::new(255);
+// ---------------------------------------------------------------------------
+// Kernel plan (F11)
+// ---------------------------------------------------------------------------
+//
+// Before F11 the convolution variant was chosen by three process-global atomic byte
+// switches read once from `FFHQ_DB`/`FFHQ_F16`/`FFHQ_WINO`, plus a lazily initialised
+// lock holding an optional autotune table. Those statics are gone. The choice is now a
+// plain immutable value,
+// `crate::backend::plan::KernelPlan`, that the caller builds and passes to the
+// plan-aware entry points (`forward_with_cache_ts_plan`, `forward_with_cache_plan`,
+// `backward_plan`, `backward_into_plan`).
+//
+// `KernelPlan::default_f32()` is the pre-F11 default (fp32 gemm, no winograd, no f16, no
+// double buffering) and reproduces it exactly. `KernelPlan::from_env()` is the only
+// function in the library that reads `FFHQ_DB`/`FFHQ_F16`/`FFHQ_WINO`; the binaries call
+// it once at start-up.
+//
+// The `set_*_mode` / `set_kernel_plan` / `clear_kernel_plan` / `*_enabled` / `wino_name`
+// functions below are the deprecated pre-F11 API. They are kept for one release window
+// (FRAMEWORK_ARCHITECTURE §9.3: nothing is removed before F17) and mutate the single
+// process-wide compatibility default that only the legacy entry points read.
 
+pub use crate::backend::plan::{Conv3Variant, KernelPlan};
+
+/// Deprecated in F11 — install a compatibility default plan. The plan-aware entry
+/// points never read it; pass the plan explicitly instead.
+pub fn set_kernel_plan(plan: KernelPlan) {
+    crate::backend::plan::set_default_plan(plan);
+}
+
+/// Deprecated in F11 — drop the compatibility default plan.
+pub fn clear_kernel_plan() {
+    crate::backend::plan::clear_default_plan();
+}
+
+/// Deprecated in F11 — the autotuned variant for this shape in the compatibility
+/// default plan. Use `plan.variant(cin, cout)` on a plan you own.
+pub fn plan_variant(cin: usize, cout: usize) -> Option<Conv3Variant> {
+    crate::backend::plan::default_plan().variant(cin, cout)
+}
+
+/// Deprecated in F11 — set the double-buffered `cp.async` forward conv on the
+/// compatibility default plan. Pass `plan.with_db(on)` explicitly instead.
 pub fn set_db_mode(on: bool) {
-    DB_MODE.store(if on { 1 } else { 0 }, Ordering::Relaxed);
+    eprintln!("warning: unet::set_db_mode is deprecated since F11 and changes the numerics of the legacy entry points; pass KernelPlan::with_db(..) to the plan-aware entry points");
+    crate::backend::plan::update_default_plan(|p| p.with_db(on));
 }
 
+/// Deprecated in F11 — read from the compatibility default plan.
 pub fn db_enabled() -> bool {
-    let m = DB_MODE.load(Ordering::Relaxed);
-    if m != 255 {
-        return m != 0;
-    }
-    let v = match std::env::var("FFHQ_DB").unwrap_or_default().as_str() {
-        "" | "0" => 0,
-        _ => 1,
-    };
-    DB_MODE.store(v, Ordering::Relaxed);
-    v != 0
+    crate::backend::plan::default_plan().db_enabled()
 }
 
-/// f16 tensor-core convs (m16n8k16, f32 accumulate) for the stride-1 3x3 convs.
-/// Unset falls back to the `FFHQ_F16` env var. Takes precedence over the Winograd mode.
-static F16_MODE: AtomicU8 = AtomicU8::new(255);
-
+/// Deprecated in F11 — set the f16 tensor-core convs on the compatibility default plan.
 pub fn set_f16_mode(on: bool) {
-    F16_MODE.store(if on { 1 } else { 0 }, Ordering::Relaxed);
+    eprintln!("warning: unet::set_f16_mode is deprecated since F11 and changes the numerics of the legacy entry points; pass KernelPlan::with_f16(..) to the plan-aware entry points");
+    crate::backend::plan::update_default_plan(|p| p.with_f16(on));
 }
 
+/// Deprecated in F11 — read from the compatibility default plan.
 pub fn f16_enabled() -> bool {
-    let m = F16_MODE.load(Ordering::Relaxed);
-    if m != 255 {
-        return m != 0;
-    }
-    let v = match std::env::var("FFHQ_F16").unwrap_or_default().as_str() {
-        "" | "0" => 0,
-        _ => 1,
-    };
-    F16_MODE.store(v, Ordering::Relaxed);
-    v != 0
+    crate::backend::plan::default_plan().f16_enabled()
 }
 
-static WINO_MODE: AtomicU8 = AtomicU8::new(255);
-
-/// Winograd F(2x2, 3x3) forward mode for the stride-1 3x3 convs (only with tc):
-/// 0 = off (direct tc conv), 1 = fused input transform (`wino_gemm_fused`),
-/// 2 = two-pass (`wino_in` + `wino_gemm`). Unset falls back to the `FFHQ_WINO` env var
-/// ("" or "0" = off, "2" = two-pass, anything else = fused).
+/// Deprecated in F11 — set the Winograd mode on the compatibility default plan.
 pub fn set_wino_mode(mode: u8) {
-    WINO_MODE.store(mode, Ordering::Relaxed);
+    eprintln!("warning: unet::set_wino_mode is deprecated since F11 and changes the numerics of the legacy entry points; pass KernelPlan::with_wino(..) to the plan-aware entry points");
+    crate::backend::plan::update_default_plan(|p| p.with_wino(mode));
 }
 
+/// Deprecated in F11 — read from the compatibility default plan.
 pub fn wino_mode() -> u8 {
-    let m = WINO_MODE.load(Ordering::Relaxed);
-    if m != 255 {
-        return m;
-    }
-    let v = match std::env::var("FFHQ_WINO").unwrap_or_default().as_str() {
-        "" | "0" => 0,
-        "2" => 2,
-        _ => 1,
-    };
-    WINO_MODE.store(v, Ordering::Relaxed);
-    v
+    crate::backend::plan::default_plan().wino_mode()
 }
 
+/// Deprecated in F11 — read from the compatibility default plan.
 pub fn wino_enabled() -> bool {
     wino_mode() != 0
 }
 
-/// Human-readable name of the current Winograd mode (for logs).
+/// Deprecated in F11 — human-readable name of the Winograd mode of the compatibility
+/// default plan (for logs).
 pub fn wino_name() -> &'static str {
     match wino_mode() {
         0 => "off",
         2 => "two-pass",
         _ => "fused",
     }
-}
-
-/// 3x3 conv forward: fp32 implicit GEMM, tf32 tensor cores, or Winograd on tensor cores.
-#[allow(clippy::too_many_arguments)]
-/// Per-shape choice for the stride-1 3x3 conv forward.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Conv3Variant {
-    Fp32,
-    Tc,
-    F16,
-    Db,
-}
-
-impl Conv3Variant {
-    pub const ALL: [Conv3Variant; 4] = [
-        Conv3Variant::Fp32,
-        Conv3Variant::Tc,
-        Conv3Variant::F16,
-        Conv3Variant::Db,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Conv3Variant::Fp32 => "fp32",
-            Conv3Variant::Tc => "tc",
-            Conv3Variant::F16 => "f16",
-            Conv3Variant::Db => "tc-db",
-        }
-    }
-}
-
-/// A per-shape dispatch table: (cin, cout) -> variant. When set it overrides the global
-/// switches (tc / f16 / db) for the stride-1 3x3 convs.
-#[derive(Clone, Default)]
-pub struct KernelPlan {
-    pub conv3: HashMap<(usize, usize), Conv3Variant>,
-}
-
-static PLAN: std::sync::OnceLock<std::sync::RwLock<Option<KernelPlan>>> = std::sync::OnceLock::new();
-
-pub fn set_kernel_plan(plan: KernelPlan) {
-    let lock = PLAN.get_or_init(|| std::sync::RwLock::new(None));
-    *lock.write().unwrap() = Some(plan);
-}
-
-pub fn clear_kernel_plan() {
-    let lock = PLAN.get_or_init(|| std::sync::RwLock::new(None));
-    *lock.write().unwrap() = None;
-}
-
-/// The variant chosen for this (cin, cout), if a plan is installed.
-pub fn plan_variant(cin: usize, cout: usize) -> Option<Conv3Variant> {
-    let lock = PLAN.get()?;
-    let g = lock.read().unwrap();
-    g.as_ref().and_then(|p| p.conv3.get(&(cin, cout)).copied())
 }
 
 fn launch_conv3_variant(
@@ -967,14 +922,14 @@ fn launch_conv3_variant(
 /// magnitude spans the range the real activations reach (f16 saturates past 65504).
 pub fn autotune_conv3(gpu: &Gpu, shapes: &[(usize, usize)]) -> Result<KernelPlan, String> {
     let (n, h, wd) = (1usize, 64usize, 64usize);
-    let mut plan = KernelPlan::default();
+    let mut plan = KernelPlan::default_f32();
     let mut seed: u32 = 0x1234_5678;
     let mut next = move || {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
         (seed >> 8) as f32 / 16_777_216.0 - 0.5
     };
     for &(cin, cout) in shapes {
-        if plan.conv3.contains_key(&(cin, cout)) {
+        if plan.variant(cin, cout).is_some() {
             continue;
         }
         let xv: Vec<f32> = (0..n * h * wd * cin).map(|_| next() * 400_000.0).collect();
@@ -1014,7 +969,7 @@ pub fn autotune_conv3(gpu: &Gpu, shapes: &[(usize, usize)]) -> Result<KernelPlan
                 best = (ms, v);
             }
         }
-        plan.conv3.insert((cin, cout), best.1);
+        plan = plan.with_variant(cin, cout, best.1);
     }
     Ok(plan)
 }
@@ -1068,9 +1023,10 @@ fn conv3_fwd_dispatch(
     cin: usize,
     cout: usize,
     tc: bool,
+    plan: &KernelPlan,
     wc: &mut WeightCache,
 ) -> Result<(), String> {
-    prof::timed(gpu, "conv3_fwd", || conv3_fwd_dispatch_inner(gpu, w, x, wt, b, y, n, h, wd, cin, cout, tc, wc))
+    prof::timed(gpu, "conv3_fwd", || conv3_fwd_dispatch_inner(gpu, w, x, wt, b, y, n, h, wd, cin, cout, tc, plan, wc))
 }
 
 fn conv3_fwd_dispatch_inner(
@@ -1086,19 +1042,20 @@ fn conv3_fwd_dispatch_inner(
     cin: usize,
     cout: usize,
     tc: bool,
+    plan: &KernelPlan,
     wc: &mut WeightCache,
 ) -> Result<(), String> {
-    if let Some(v) = plan_variant(cin, cout) {
+    if let Some(v) = plan.variant(cin, cout) {
         return launch_conv3_variant(gpu, v, x, wt, b, y, n, h, wd, cin, cout);
     }
-    if tc && db_enabled() {
+    if tc && plan.db_enabled() {
         return kernels::conv3_nhwc_fwd_tc_db_raw(gpu, x, wt, b, y, n, h, wd, cin, cout);
     }
-    if tc && f16_enabled() {
+    if tc && plan.f16_enabled() {
         return kernels::conv3_nhwc_fwd_f16_raw(gpu, x, wt, b, y, n, h, wd, cin, cout);
     }
     if tc && cin % 4 == 0 && cout % 4 == 0 {
-        let mode = wino_mode();
+        let mode = plan.wino_mode();
         if mode != 0 {
             let u = wc.wt_wino(gpu, w, cin, cout)?;
             return if mode == 2 {
@@ -1133,9 +1090,10 @@ fn conv3_fwd_dispatch_res(
     cin: usize,
     cout: usize,
     tc: bool,
+    plan: &KernelPlan,
     wc: &mut WeightCache,
 ) -> Result<(), String> {
-    prof::timed(gpu, "conv3_fwd_res", || conv3_fwd_dispatch_res_inner(gpu, w, x, wt, b, y, res, n, h, wd, cin, cout, tc, wc))
+    prof::timed(gpu, "conv3_fwd_res", || conv3_fwd_dispatch_res_inner(gpu, w, x, wt, b, y, res, n, h, wd, cin, cout, tc, plan, wc))
 }
 
 fn conv3_fwd_dispatch_res_inner(
@@ -1152,16 +1110,17 @@ fn conv3_fwd_dispatch_res_inner(
     cin: usize,
     cout: usize,
     tc: bool,
+    plan: &KernelPlan,
     wc: &mut WeightCache,
 ) -> Result<(), String> {
-    let plain_tc = match plan_variant(cin, cout) {
+    let plain_tc = match plan.variant(cin, cout) {
         Some(v) => v == Conv3Variant::Tc,
-        None => !db_enabled() && !f16_enabled() && wino_mode() == 0,
+        None => !plan.db_enabled() && !plan.f16_enabled() && plan.wino_mode() == 0,
     };
     if tc && plain_tc {
         return kernels::conv3_nhwc_fwd_tc_res_raw(gpu, x, wt, b, y, res, n, h, wd, cin, cout);
     }
-    conv3_fwd_dispatch(gpu, w, x, wt, b, y, n, h, wd, cin, cout, tc, wc)?;
+    conv3_fwd_dispatch(gpu, w, x, wt, b, y, n, h, wd, cin, cout, tc, plan, wc)?;
     kernels::add_f32_raw(gpu, y, res, y, n * h * wd * cout)
 }
 
@@ -1183,8 +1142,9 @@ fn conv3_bwd_dispatch(
     cin: usize,
     cout: usize,
     tc: bool,
+    plan: &KernelPlan,
 ) -> Result<(), String> {
-    prof::timed(gpu, "conv3_bwd", || conv3_bwd_dispatch_inner(gpu, x, w, wdx, dy, dx, dw, db, n, h, wd, cin, cout, tc))
+    prof::timed(gpu, "conv3_bwd", || conv3_bwd_dispatch_inner(gpu, x, w, wdx, dy, dx, dw, db, n, h, wd, cin, cout, tc, plan))
 }
 
 fn conv3_bwd_dispatch_inner(
@@ -1202,8 +1162,9 @@ fn conv3_bwd_dispatch_inner(
     cin: usize,
     cout: usize,
     tc: bool,
+    plan: &KernelPlan,
 ) -> Result<(), String> {
-    if tc && f16_enabled() {
+    if tc && plan.f16_enabled() {
         kernels::conv3_nhwc_bwd_f16_raw(gpu, x, wdx, dy, dx, dw, db, n, h, wd, cin, cout)
     } else if tc {
         kernels::conv3_nhwc_bwd_tc_raw(gpu, x, wdx, dy, dx, dw, db, n, h, wd, cin, cout)
@@ -1376,6 +1337,7 @@ fn resblock_fwd_cache(
     h: usize,
     wd: usize,
     tc: bool,
+    plan: &KernelPlan,
     wc: &mut WeightCache,
 ) -> Result<(Buffer, ResCache), String> {
     let hw = h * wd;
@@ -1401,7 +1363,7 @@ fn resblock_fwd_cache(
     ))?;
 
     let d = gpu.alloc(len_out)?;
-    conv3_fwd_dispatch(gpu, &rb.conv1_w, b.ptr(), c1w, c1b, d.ptr(), n, h, wd, rb.in_ch, rb.out_ch, tc, wc)?;
+    conv3_fwd_dispatch(gpu, &rb.conv1_w, b.ptr(), c1w, c1b, d.ptr(), n, h, wd, rb.in_ch, rb.out_ch, tc, plan, wc)?;
 
     // time projection on the device; silu(temb) is already a device buffer
     let btp = time_proj_forward(gpu, rb, t_silu, n, td, tc, wc)?;
@@ -1420,11 +1382,11 @@ fn resblock_fwd_cache(
         // same channels: the residual add rides along in the conv epilogue
         conv3_fwd_dispatch_res(
             gpu, &rb.conv2_w, f.ptr(), c2w, c2b, y.ptr(), x.ptr(), n, h, wd, rb.out_ch, rb.out_ch,
-            tc, wc,
+            tc, plan, wc,
         )?;
     } else {
         conv3_fwd_dispatch(
-            gpu, &rb.conv2_w, f.ptr(), c2w, c2b, y.ptr(), n, h, wd, rb.out_ch, rb.out_ch, tc, wc,
+            gpu, &rb.conv2_w, f.ptr(), c2w, c2b, y.ptr(), n, h, wd, rb.out_ch, rb.out_ch, tc, plan, wc,
         )?;
         let sw = wc.wt_1x1(gpu, &rb.skip_w, rb.in_ch, rb.out_ch)?;
         let sb = wc.ptr(gpu, &rb.skip_b)?;
@@ -1537,6 +1499,24 @@ pub fn forward_with_cache(
     forward_with_cache_ts(gpu, m, x, &ts, tc, wc)
 }
 
+/// One timestep for the whole batch under an explicit kernel plan (the plan-aware form
+/// of [`forward_with_cache`]).
+#[allow(clippy::too_many_arguments)]
+pub fn forward_with_cache_plan(
+    gpu: &Gpu,
+    m: &Unet,
+    x: &[f32],
+    t: f32,
+    tc: bool,
+    plan: &KernelPlan,
+    wc: &mut WeightCache,
+) -> Result<(Vec<f32>, UnetCache), String> {
+    let h0 = m.cfg.image_size;
+    let n = x.len() / (m.cfg.in_ch * h0 * h0);
+    let ts = vec![t; n];
+    forward_with_cache_ts_plan(gpu, m, x, &ts, tc, plan, wc)
+}
+
 /// Forward with one timestep per sample (`ts.len() == n`).
 pub fn forward_with_cache_ts(
     gpu: &Gpu,
@@ -1544,6 +1524,25 @@ pub fn forward_with_cache_ts(
     x: &[f32],
     ts: &[f32],
     tc: bool,
+    wc: &mut WeightCache,
+) -> Result<(Vec<f32>, UnetCache), String> {
+    let plan = crate::backend::plan::default_plan();
+    forward_with_cache_ts_plan(gpu, m, x, ts, tc, &plan, wc)
+}
+
+/// Forward with one timestep per sample (`ts.len() == n`) under an explicit kernel plan.
+///
+/// This is the plan-aware form of [`forward_with_cache_ts`]: the convolution variant is
+/// chosen by `plan` and by nothing else — no process-global switch and no environment
+/// read is involved.
+#[allow(clippy::too_many_arguments)]
+pub fn forward_with_cache_ts_plan(
+    gpu: &Gpu,
+    m: &Unet,
+    x: &[f32],
+    ts: &[f32],
+    tc: bool,
+    plan: &KernelPlan,
     wc: &mut WeightCache,
 ) -> Result<(Vec<f32>, UnetCache), String> {
     let _ = tc;
@@ -1561,7 +1560,7 @@ pub fn forward_with_cache_ts(
     let iw = wc.wt_conv(gpu, &m.init_w, cfg.in_ch, cfg.base_channels)?;
     let ib = wc.ptr(gpu, &m.init_b)?;
     let mut h = gpu.alloc(n * cfg.base_channels * h0 * h0)?;
-    conv3_fwd_dispatch(gpu, &m.init_w, bx.ptr(), iw, ib, h.ptr(), n, h0, h0, cfg.in_ch, cfg.base_channels, tc, wc)?;
+    conv3_fwd_dispatch(gpu, &m.init_w, bx.ptr(), iw, ib, h.ptr(), n, h0, h0, cfg.in_ch, cfg.base_channels, tc, plan, wc)?;
     dbg_check("init conv", &h);
 
     let mut skips: Vec<Buffer> = Vec::new();
@@ -1572,7 +1571,7 @@ pub fn forward_with_cache_ts(
         for block in &m.down[level] {
             match block {
                 Block::Res(rb) => {
-                    let (out, c) = resblock_fwd_cache(gpu, rb, h, t_silu_ptr, td, n, res, res, tc, wc)?;
+                    let (out, c) = resblock_fwd_cache(gpu, rb, h, t_silu_ptr, td, n, res, res, tc, plan, wc)?;
                     h = out;
                     dbg_check("down resblock", &h);
                     bc.push(BlockCache::Res(c));
@@ -1602,11 +1601,11 @@ pub fn forward_with_cache_ts(
         }
     }
 
-    let (h_m1, c_m1) = resblock_fwd_cache(gpu, &m.mid1, h, t_silu_ptr, td, n, res, res, tc, wc)?;
+    let (h_m1, c_m1) = resblock_fwd_cache(gpu, &m.mid1, h, t_silu_ptr, td, n, res, res, tc, plan, wc)?;
     dbg_check("mid1", &h_m1);
     let (h_ma, c_ma) = attn_fwd_cache(gpu, &m.mid_attn, h_m1, n, res, res, cfg.heads, tc, wc)?;
     dbg_check("mid attn", &h_ma);
-    let (h_m2, c_m2) = resblock_fwd_cache(gpu, &m.mid2, h_ma, t_silu_ptr, td, n, res, res, tc, wc)?;
+    let (h_m2, c_m2) = resblock_fwd_cache(gpu, &m.mid2, h_ma, t_silu_ptr, td, n, res, res, tc, plan, wc)?;
     dbg_check("mid2", &h_m2);
     h = h_m2;
 
@@ -1631,7 +1630,7 @@ pub fn forward_with_cache_ts(
             match block {
                 Block::Res(rb) => {
                     cur_ch = rb.out_ch;
-                    let (out, c) = resblock_fwd_cache(gpu, rb, h, t_silu_ptr, td, n, res, res, tc, wc)?;
+                    let (out, c) = resblock_fwd_cache(gpu, rb, h, t_silu_ptr, td, n, res, res, tc, plan, wc)?;
                     h = out;
                     dbg_check("up resblock", &h);
                     bc.push(BlockCache::Res(c));
@@ -1655,7 +1654,7 @@ pub fn forward_with_cache_ts(
             let wq = wc.wt_conv(gpu, w, cur_ch, cur_ch)?;
             let bq = wc.ptr(gpu, b)?;
             let y = gpu.alloc(n * cur_ch * res * res)?;
-            conv3_fwd_dispatch(gpu, w, up.ptr(), wq, bq, y.ptr(), n, res, res, cur_ch, cur_ch, tc, wc)?;
+            conv3_fwd_dispatch(gpu, w, up.ptr(), wq, bq, y.ptr(), n, res, res, cur_ch, cur_ch, tc, plan, wc)?;
             dbg_check("up conv", &y);
             up_conv_in.push(Some(up));
             h = y;
@@ -1679,7 +1678,7 @@ pub fn forward_with_cache_ts(
     let fw = wc.wt_conv(gpu, &m.final_w, cur_ch, cfg.out_ch)?;
     let fb = wc.ptr(gpu, &m.final_b)?;
     let out_buf = gpu.alloc(n * cfg.out_ch * res * res)?;
-    conv3_fwd_dispatch(gpu, &m.final_w, h_silu.ptr(), fw, fb, out_buf.ptr(), n, res, res, cur_ch, cfg.out_ch, tc, wc)?;
+    conv3_fwd_dispatch(gpu, &m.final_w, h_silu.ptr(), fw, fb, out_buf.ptr(), n, res, res, cur_ch, cfg.out_ch, tc, plan, wc)?;
     let out = kernels::nhwc_to_nchw(&out_buf.to_vec()?, n, cfg.out_ch, res, res);
 
     let cache = UnetCache {
@@ -1835,6 +1834,7 @@ fn resblock_backward(
     h: usize,
     wd: usize,
     tc: bool,
+    plan: &KernelPlan,
     wc: &mut WeightCache,
     sink: Option<&GradSink>,
     base: usize,
@@ -1861,7 +1861,7 @@ fn resblock_backward(
     let g_c2b = Buffer::zeros(gpu, rb.out_ch)?;   // the fused dW kernel accumulates it
     conv3_bwd_dispatch(
         gpu, c.f.ptr(), c2w, c2w_dx, dout.ptr(), d_f.ptr(), g_c2w.ptr(), g_c2b.ptr(),
-        n, h, wd, rb.out_ch, rb.out_ch, tc,
+        n, h, wd, rb.out_ch, rb.out_ch, tc, plan,
     )?;
 
     let d_d = gpu.alloc(len_out)?;
@@ -1900,7 +1900,7 @@ fn resblock_backward(
     let g_c1b = Buffer::zeros(gpu, rb.out_ch)?;   // the fused dW kernel accumulates it
     conv3_bwd_dispatch(
         gpu, c.b.ptr(), c1w, c1w_dx, d_d.ptr(), d_b.ptr(), g_c1w.ptr(), g_c1b.ptr(),
-        n, h, wd, rb.in_ch, rb.out_ch, tc,
+        n, h, wd, rb.in_ch, rb.out_ch, tc, plan,
     )?;
 
     let d_xn = gpu.alloc(len_in)?;
@@ -2058,6 +2058,7 @@ fn backward_impl(
     cache: &UnetCache,
     d_out: &[f32],
     tc: bool,
+    plan: &KernelPlan,
     wc: &mut WeightCache,
     sink: Option<&GradSink>,
 ) -> Result<UnetGrads, String> {
@@ -2106,7 +2107,7 @@ fn backward_impl(
     let fw_dx = wc.wt_dx(gpu, &m.final_w, base_ch, cfg.out_ch)?;
     conv3_bwd_dispatch(
         gpu, h_silu.ptr(), fw, fw_dx, bdout.ptr(), d_fgn.ptr(), g_fw.ptr(), g_fb.ptr(),
-        n, h0, h0, base_ch, cfg.out_ch, tc,
+        n, h0, h0, base_ch, cfg.out_ch, tc, plan,
     )?;
 
     let mut d_h = gpu.alloc(n * base_ch * h0 * h0)?;
@@ -2136,7 +2137,7 @@ fn backward_impl(
             let wq_dx = wc.wt_dx(gpu, w, skip_ch, skip_ch)?;
             conv3_bwd_dispatch(
                 gpu, h_up.ptr(), wq, wq_dx, d_h.ptr(), d_hup.ptr(), g_w.ptr(), g_b.ptr(),
-                n, r2, r2, skip_ch, skip_ch, tc,
+                n, r2, r2, skip_ch, skip_ch, tc, plan,
             )?;
             let cbase = lay.up_conv[idx].unwrap_or(0);
             up_conv_grads.push(Some((cap(&g_w, cbase)?, cap(&g_b, cbase + 1)?)));
@@ -2155,7 +2156,7 @@ fn backward_impl(
             match (&m.up[idx][bi], &cache.up[idx][bi]) {
                 (Block::Res(rb), BlockCache::Res(c)) => {
                     let (dx, g) = resblock_backward(
-                        gpu, rb, c, &d, t_silu_ptr, td, n, r, r, tc, wc, sink, lay.up[idx][bi], d_silu_acc.ptr(),
+                        gpu, rb, c, &d, t_silu_ptr, td, n, r, r, tc, plan, wc, sink, lay.up[idx][bi], d_silu_acc.ptr(),
                     )?;
                     bgrads.push(BlockGrads::Res(g));
                     d = dx;
@@ -2190,7 +2191,7 @@ fn backward_impl(
     let r_mid = cfg.level_res(nl - 1);
     let (d_m2, g_m2) = match &cache.mid2 {
         BlockCache::Res(c) => resblock_backward(
-            gpu, &m.mid2, c, &d_h, t_silu_ptr, td, n, r_mid, r_mid, tc, wc, sink, lay.mid2, d_silu_acc.ptr(),
+            gpu, &m.mid2, c, &d_h, t_silu_ptr, td, n, r_mid, r_mid, tc, plan, wc, sink, lay.mid2, d_silu_acc.ptr(),
         )?,
         _ => return Err("unet: mid2 cache mismatch".to_string()),
     };
@@ -2202,7 +2203,7 @@ fn backward_impl(
     };
     let (d_m1, g_m1) = match &cache.mid1 {
         BlockCache::Res(c) => resblock_backward(
-            gpu, &m.mid1, c, &d_ma, t_silu_ptr, td, n, r_mid, r_mid, tc, wc, sink, lay.mid1, d_silu_acc.ptr(),
+            gpu, &m.mid1, c, &d_ma, t_silu_ptr, td, n, r_mid, r_mid, tc, plan, wc, sink, lay.mid1, d_silu_acc.ptr(),
         )?,
         _ => return Err("unet: mid1 cache mismatch".to_string()),
     };
@@ -2220,8 +2221,8 @@ fn backward_impl(
             match (&m.down[level][bi], &cache.down[level][bi]) {
                 (Block::Res(rb), BlockCache::Res(c)) => {
                     let (dx, g) = resblock_backward(
-                        gpu, rb, c, &d_cur, t_silu_ptr, td, n, r, r, tc, wc, sink, lay.down[level][bi],
-                        d_silu_acc.ptr(),
+                        gpu, rb, c, &d_cur, t_silu_ptr, td, n, r, r, tc, plan, wc, sink,
+                        lay.down[level][bi], d_silu_acc.ptr(),
                     )?;
                     bgrads.push(BlockGrads::Res(g));
                     d_cur = dx;
@@ -2267,7 +2268,7 @@ fn backward_impl(
     let iw_dx = wc.wt_dx(gpu, &m.init_w, cfg.in_ch, cfg.base_channels)?;
     conv3_bwd_dispatch(
         gpu, cache.x_in.ptr(), iw, iw_dx, d_cur.ptr(), d_x.ptr(), g_iw.ptr(), g_ib.ptr(),
-        n, h0, h0, cfg.in_ch, cfg.base_channels, tc,
+        n, h0, h0, cfg.in_ch, cfg.base_channels, tc, plan,
     )?;
     let _ = d_x;
 
@@ -2306,7 +2307,23 @@ pub fn backward(
     tc: bool,
     wc: &mut WeightCache,
 ) -> Result<UnetGrads, String> {
-    backward_impl(gpu, m, cache, d_out, tc, wc, None)
+    let plan = crate::backend::plan::default_plan();
+    backward_impl(gpu, m, cache, d_out, tc, &plan, wc, None)
+}
+
+/// [`backward`] under an explicit kernel plan: the f16 tensor-core backward variant is
+/// chosen by `plan` and by nothing else.
+#[allow(clippy::too_many_arguments)]
+pub fn backward_plan(
+    gpu: &Gpu,
+    m: &Unet,
+    cache: &UnetCache,
+    d_out: &[f32],
+    tc: bool,
+    plan: &KernelPlan,
+    wc: &mut WeightCache,
+) -> Result<UnetGrads, String> {
+    backward_impl(gpu, m, cache, d_out, tc, plan, wc, None)
 }
 
 /// Like [`backward`], but copies every device-computed gradient into `sink` (device
@@ -2322,7 +2339,23 @@ pub fn backward_into(
     wc: &mut WeightCache,
     sink: &GradSink,
 ) -> Result<UnetGrads, String> {
-    backward_impl(gpu, m, cache, d_out, tc, wc, Some(sink))
+    let plan = crate::backend::plan::default_plan();
+    backward_impl(gpu, m, cache, d_out, tc, &plan, wc, Some(sink))
+}
+
+/// [`backward_into`] under an explicit kernel plan.
+#[allow(clippy::too_many_arguments)]
+pub fn backward_into_plan(
+    gpu: &Gpu,
+    m: &Unet,
+    cache: &UnetCache,
+    d_out: &[f32],
+    tc: bool,
+    plan: &KernelPlan,
+    wc: &mut WeightCache,
+    sink: &GradSink,
+) -> Result<UnetGrads, String> {
+    backward_impl(gpu, m, cache, d_out, tc, plan, wc, Some(sink))
 }
 
 /// One walk over the model's tensors, in `flatten_weights` order: `visit(slot, name, t)`.

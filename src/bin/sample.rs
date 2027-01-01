@@ -200,6 +200,9 @@ fn write_png(path: &str, rgb: &[u8], w: usize, h: usize) -> Result<(), String> {
 fn run() -> Result<(), String> {
     ffhq_diffusion_rs::print_version();
     let a = parse_args()?;
+    // The kernel plan is a value read once here, at the edge (F11); sample has no
+    // kernel-mode flags, so the environment (FFHQ_WINO / FFHQ_F16 / FFHQ_DB) decides.
+    let mut plan = unet::KernelPlan::from_env();
     let gpu = Gpu::new()?;
     println!("device: {}", gpu.name);
 
@@ -228,17 +231,21 @@ fn run() -> Result<(), String> {
     if a.autotune {
         let shapes = unet::conv3_shapes(&model);
         let t0 = Instant::now();
-        let plan = unet::autotune_conv3(&gpu, &shapes)?;
+        let tuned = unet::autotune_conv3(&gpu, &shapes)?;
         let parts: Vec<String> = shapes
             .iter()
             .filter_map(|&(cin, cout)| {
-                plan.conv3
-                    .get(&(cin, cout))
+                tuned
+                    .variant(cin, cout)
                     .map(|v| format!("{cin}->{cout}:{}", v.name()))
             })
             .collect();
         println!("autotune ({:.1}s): {}", t0.elapsed().as_secs_f64(), parts.join("  "));
-        unet::set_kernel_plan(plan);
+        for &(cin, cout) in &shapes {
+            if let Some(v) = tuned.variant(cin, cout) {
+                plan = plan.with_variant(cin, cout, v);
+            }
+        }
     }
 
     // the device NHWC path with a weight cache: ~2.4x the host NCHW path per DDIM step
@@ -255,7 +262,8 @@ fn run() -> Result<(), String> {
     for i in 0..seq.len() {
         let t = seq[i];
         let ts = vec![t as f32; a.count];
-        let (eps, _cache) = unet::forward_with_cache_ts(&gpu, &model, &x, &ts, a.tc, &mut wc)?;
+        let (eps, _cache) =
+            unet::forward_with_cache_ts_plan(&gpu, &model, &x, &ts, a.tc, &plan, &mut wc)?;
         if i + 1 == seq.len() {
             let a_t = ab[t] as f32;
             let s1 = (1.0 - a_t).sqrt();

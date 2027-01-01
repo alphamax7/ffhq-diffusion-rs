@@ -81,22 +81,48 @@ fn max_reg_used(entry: &str, prefix: &str) -> Option<usize> {
 fn ptx_files_from(src: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = src;
-    while let Some(i) = rest.find("include_str!(\"../ptx/") {
-        rest = &rest[i + "include_str!(\"../ptx/".len()..];
-        if let Some(end) = rest.find('"') {
-            out.push(rest[..end].to_string());
-            rest = &rest[end..];
+    // `../ptx/NAME.ptx` (a module directly under src/) or `../../ptx/NAME.ptx`
+    // (src/kernels/*.rs, F11); the file name is what the lint needs.
+    while let Some(i) = rest.find("include_str!(\"") {
+        rest = &rest[i + "include_str!(\"".len()..];
+        let Some(end) = rest.find('"') else { break };
+        let path = &rest[..end];
+        rest = &rest[end..];
+        if let Some(name) = path.strip_prefix("../ptx/").or_else(|| path.strip_prefix("../../ptx/")) {
+            out.push(name.to_string());
         }
     }
     out
+}
+
+/// Every `.rs` file under `src/`, so a kernel source included from a new module is
+/// linted without anyone having to remember to list it here (F11: `src/kernels.rs` was
+/// split into `src/kernels/*.rs`, and the PTX `include_str!`s moved to
+/// `src/kernels/ptx.rs`).
+fn rust_sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("read src dir") {
+        let p = entry.expect("dir entry").path();
+        if p.is_dir() {
+            rust_sources(&p, out);
+        } else if p.extension().map(|e| e == "rs").unwrap_or(false) {
+            out.push(p);
+        }
+    }
 }
 
 #[test]
 fn every_ptx_kernel_is_well_formed() {
     let root = env!("CARGO_MANIFEST_DIR");
     let mut files: Vec<String> = Vec::new();
-    for src in ["src/kernels.rs", "src/llm.rs"] {
-        let text = std::fs::read_to_string(format!("{root}/{src}")).expect("read source");
+    let mut sources = Vec::new();
+    rust_sources(&std::path::Path::new(root).join("src"), &mut sources);
+    sources.sort();
+    assert!(
+        sources.iter().any(|p| p.ends_with("kernels/ptx.rs")),
+        "expected the PTX constants module src/kernels/ptx.rs to exist"
+    );
+    for src in &sources {
+        let text = std::fs::read_to_string(src).expect("read source");
         files.extend(ptx_files_from(&text));
     }
     files.sort();

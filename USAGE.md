@@ -741,13 +741,14 @@ itself when stderr is not a terminal or `NO_PROGRESS` is set in the environment.
 
 | file | what is in it |
 | --- | --- |
-| `src/gpu.rs` | driver bindings, `Gpu`, `Buffer`, `Module`, `Function`, allocation pool |
-| `src/kernels.rs` | host wrappers and `*_raw` launchers for the kernels in `ptx/` |
+| `src/gpu.rs` | re-export shim for `src/backend/cuda/`: driver bindings, `Gpu`, `Buffer`, `Module`, `Function`, allocation pool |
+| `src/backend/` | typed backend error, immutable `KernelPlan`, capability queries, kernel registry (`cuda/` holds the only `unsafe`) |
+| `src/kernels/` | host wrappers and `*_raw` launchers for the kernels in `ptx/`, one module per kernel family; `ptx.rs` is the single include site |
 | `src/unet.rs` | UNet config/weights, forward/backward (device arena), `WeightCache`, RNG |
 | `src/diffusion.rs` | cosine schedule, `q_sample` |
 | `src/data.rs` | FFHQ64 binary dataset reader |
 | `src/ckpt.rs` | checkpoint format |
-| `ptx/` | one `.ptx` file per kernel (97 files, 101 entries), loaded with `include_str!` from `src/kernels.rs` / `src/llm.rs` |
+| `ptx/` | one `.ptx` file per kernel (97 files, 101 entries), loaded with `include_str!` from `src/kernels/ptx.rs` only (F11); the registry in `src/backend/registry.rs` names every entry |
 | `src/progress.rs` | zero-dependency tqdm-style progress bar (`Progress`, `fmt_secs`, `fmt_bytes`) |
 | `src/cli.rs` | shared argument scanner for the five binaries (`Scanner`, `usize_arg`/`u64_arg`/`f32_arg`) |
 | `src/jepa/` | JEPA side loss for the LLM: `predictor.rs` (two-layer MLP `h_t -> h_{t+horizon}`), `loss.rs` (cosine loss + gradient, `baseline_cosine`, `collapse_stats`), `device.rs` (the same on the GPU: `JepaDev`, `JepaDevGrads`, `jepa_term_dev`), `mod.rs` (`JepaConfig`, `jepa_term`) |

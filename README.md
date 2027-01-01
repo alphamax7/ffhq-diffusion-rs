@@ -23,8 +23,9 @@ Full usage guide (every flag, the data format, the library API, examples):
 
 | file | role |
 | --- | --- |
-| `src/gpu.rs` | raw CUDA driver API bindings: driver load, context, buffer pool (size-indexed), cached modules/functions, kernel launch |
-| `src/kernels.rs` | launchers for every kernel (PTX lives in `ptx/`, one file per kernel) |
+| `src/gpu.rs` | re-export shim: the CUDA bindings live in `src/backend/cuda/` (F11) |
+| `src/backend/` | the backend layer: CUDA driver shim (`cuda/`), typed `BackendError`, immutable `KernelPlan`, capability queries, the kernel registry |
+| `src/kernels/` | launchers for every kernel, split by family (`gemm`, `conv`, `conv_nhwc`, `conv_tc`, `conv_wino`, `conv_f16`, `norm`, `attention`, `optim`, `sampling`, `elementwise`, `layout`); `ptx.rs` holds every `include_str!` |
 | `ptx/` | 97 `.ptx` files (101 kernel entries), loaded with `include_str!` |
 | `src/diffusion.rs` | cosine beta schedule, alphas_cumprod, q_sample (pure CPU maths) |
 | `src/unet.rs` | the UNet: weights, device-resident forward/backward, `WeightCache`, `KernelPlan` |
