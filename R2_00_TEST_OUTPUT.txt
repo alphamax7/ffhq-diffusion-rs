@@ -1,21 +1,87 @@
-Command: cargo test --release --test r2_00 -- --nocapture
-Host: Windows, release profile, rustc (crate toolchain), ffhq-diffusion-rs 0.2.0
+Command: cargo test --test r2_00 -- --nocapture
+Host: Linux x86_64 sandbox, rustc 1.75.0, cargo 1.65.0, debug (unoptimized) profile
+Commit: c8ee297 (branch r2-00)
 
-running 11 tests
+running 16 tests
 test action_schema_validation_and_legality ... ok
-test checker_rejects_corrupted_transitions_and_traces ... ok
-test formula_semantics_and_serialization_roundtrip ... ok
 test atom_renaming_preserves_entailment ... ok
+test candidate_order_does_not_encode_the_reference_action ... ok
+test checker_rejects_corrupted_transitions_and_traces ... ok
+test entailment_splits_are_balanced_and_carry_counterexamples ... ok
+test formula_semantics_and_serialization_roundtrip ... ok
+test learned_candidate_features_are_id_free_and_permutation_consistent ... ok
+test learned_features_use_only_the_public_state ... ok
+test learned_policy_rolls_out_through_the_independent_checker ... ok
 test opaque_id_reassignment_preserves_legality_and_successor_signature ... ok
-test rational_normalization_and_equation_classification ... ok
 test proof_executor_and_checker_agree_and_reject_corruption ... ok
+test rational_normalization_and_equation_classification ... ok
 test reference_traces_verify_and_substitution_holds ... ok
+test the_baselines_run_on_the_smoke_manifest ... ok
 test the_checker_is_independent_of_the_executor ... ok
 test the_manifest_is_deterministic_and_leak_free ... ok
-test the_baselines_run_on_the_smoke_manifest ... ok
 
-test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.93s
 
-Command: cargo run --release --bin r2_00 -- r2_00_results.json
-(complete stdout is reproduced in R2_00_REPORT.md section 4; the machine-readable
-result file is r2_00_results.json)
+
+Command: cargo run --bin r2_00 -- r2_00_results.json
+
+  math/train                   n=300
+  math/structural_holdout      n=100
+  math/compositional_holdout   n=100
+  math/depth_holdout           n=100
+  math/adversarial             n=100
+  entail/train                 n=300
+  entail/val                   n=100
+  entail/structural_holdout    n=100
+  entail/depth_holdout         n=100
+  entail/adversarial           n=100
+  proof/train                  n=100
+  math/train                    digest c7e1cc8f777fe502f3c4bd766e84cf1849e1113a0148a12d5ea5966d78b2d4fb
+  math/structural_holdout       digest 7391dfc6eaf1a400660184c990e7883adb0daecb047dcf75ef4780cade6ba687
+  math/compositional_holdout    digest 50ab2bac5770f15c4c108326692daf2d0263621de72c329b447d151f059752c3
+  math/depth_holdout            digest b74136d31585e1d4b39a55734a15900e94c84cab31978b49ac4a57de32dd7a01
+  math/adversarial              digest aee94f6fca459066acafeebb8dd119990509efa4d8a3b119e1f994b95bc930a3
+  entail/train                  digest c179d777bd9ef10e336d196093b6f0c1b94885dd866f2cac3c751283afc102e2
+  entail/val                    digest 8873e7acd9559f2c6767138d5447be4f9ff26a13cb5a2030499cb0cd6f932be8
+  entail/structural_holdout     digest 8fd57ec672764e8eb55e0e93fac250a482fc2d7c3f3bd14d37f1c4f49af1dbd9
+  entail/depth_holdout          digest b26a1e99b4f599f71eb6d3abbc119dd4de434e66f51a800942907716c3e966e8
+  entail/adversarial            digest 6240f27efae6d078696412af45cde4b8aad0088acc7981ee888549d4adc2599a
+
+== leakage audit ==
+  duplicate_ids=0 semantic_cross_split=0 semantic_duplicates=0 structural_holdout_overlap=0 visible_root_leaks=0 visible_trace_leaks=0
+
+== entailment label balance ==
+  train                  entailed=150 not_entailed=150
+  val                    entailed=50 not_entailed=50
+  structural_holdout     entailed=50 not_entailed=50
+  depth_holdout          entailed=50 not_entailed=50
+  adversarial            entailed=50 not_entailed=50
+
+== math baselines (budget 24) ==
+  math/train                    reference 300/300 (100.0%)  rule-based 300/300 (100.0%)  random 81/300 (27.0%)
+  math/structural_holdout       reference 100/100 (100.0%)  rule-based 100/100 (100.0%)  random 53/100 (53.0%)
+  math/compositional_holdout    reference 100/100 (100.0%)  rule-based 100/100 (100.0%)  random 25/100 (25.0%)
+  math/depth_holdout            reference 100/100 (100.0%)  rule-based 100/100 (100.0%)  random 3/100 (3.0%)
+  math/adversarial              reference 100/100 (100.0%)  rule-based 100/100 (100.0%)  random 20/100 (20.0%)
+
+== learned typed-action baseline (spec 7 item 4) ==
+  trained on math/train: 300 examples, 2316 states, 11510 candidate evaluations, 30 epochs at lr 0.05, loss 1.5466 -> 0.1226
+  model: linear softmax over 22 id-free candidate features, 22 parameters (176 bytes), train 0.372 s
+  math/train                    learned 300/300 (100.0%)
+  math/structural_holdout       learned 100/100 (100.0%)
+  math/compositional_holdout    learned 100/100 (100.0%)
+  math/depth_holdout            learned 100/100 (100.0%)
+  math/adversarial              learned 100/100 (100.0%)
+  eval 0.026 s
+
+== entailment baselines ==
+  entail/train                  truth-table 300/300 (100.0%)  random 155/300 (51.7%)  majority-class 150/300 (50.0%)
+  entail/val                    truth-table 100/100 (100.0%)  random 50/100 (50.0%)  majority-class 50/100 (50.0%)
+  entail/structural_holdout     truth-table 100/100 (100.0%)  random 48/100 (48.0%)  majority-class 50/100 (50.0%)
+  entail/depth_holdout          truth-table 100/100 (100.0%)  random 54/100 (54.0%)  majority-class 50/100 (50.0%)
+  entail/adversarial            truth-table 100/100 (100.0%)  random 50/100 (50.0%)  majority-class 50/100 (50.0%)
+
+== proof baselines (budget 8) ==
+  proof reference 100/100 (100.0%)  rule-based 100/100 (100.0%)  random 0/100 (0.0%)
+
+results written to r2_00_results.json
