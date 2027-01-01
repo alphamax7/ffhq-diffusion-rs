@@ -186,7 +186,8 @@ impl Model {
         self.parameters() * std::mem::size_of::<f64>()
     }
 
-    fn zero_grads(&self) -> Grads {
+    /// A zeroed gradient buffer with the model's shapes.
+    pub fn zero_grads(&self) -> Grads {
         Grads {
             wc: vec![0.0; self.wc.len()],
             bc: vec![0.0; self.bc.len()],
@@ -204,7 +205,8 @@ impl Model {
         }
     }
 
-    fn sgd(&mut self, g: &Grads, lr: f64) {
+    /// One SGD step.
+    pub fn sgd(&mut self, g: &Grads, lr: f64) {
         let step = |p: &mut [f64], q: &[f64]| {
             for i in 0..p.len() {
                 p[i] -= lr * q[i];
@@ -423,48 +425,29 @@ pub fn best_action(model: &Model, state: &State) -> Option<Action> {
     best.map(|(_, id)| Action::ReduceNode { id })
 }
 
-/// One softmax step over the legal candidates of `state`; returns the loss and fills the
-/// gradients. `target` is the node index of the reference action.
-fn backward_step(
+/// The score of one candidate node index (public view of the scoring head).
+pub fn node_score(model: &Model, enc: &Encoded, i: usize) -> f64 {
+    head(model, enc, i).0
+}
+
+/// The hidden activation of the scoring head for node index `i`.
+pub fn head_activation(model: &Model, enc: &Encoded, i: usize) -> Vec<f64> {
+    head(model, enc, i).1
+}
+
+/// Backpropagate a gradient `dscore[j]` on the score of candidate node `cands[j]` (whose
+/// head activation is `acts[j]`). Shared by R2-01's softmax loss and by the R2-01B
+/// set-valued loss.
+pub fn backward_dscores(
     model: &Model,
     state: &State,
     enc: &Encoded,
-    target: usize,
+    cands: &[usize],
+    acts: &[Vec<f64>],
+    dscore: &[f64],
     g: &mut Grads,
-) -> Result<f64> {
+) {
     let d = model.d;
-    let cands = legal_candidate_indices(state);
-    if cands.is_empty() {
-        return Ok(0.0);
-    }
-    let mut sc = Vec::with_capacity(cands.len());
-    let mut acts = Vec::with_capacity(cands.len());
-    for &i in cands.iter() {
-        let (s, a) = head(model, enc, i);
-        sc.push(s);
-        acts.push(a);
-    }
-    let mut mx = f64::NEG_INFINITY;
-    for s in sc.iter() {
-        if *s > mx {
-            mx = *s;
-        }
-    }
-    let mut p: Vec<f64> = sc.iter().map(|s| (s - mx).exp()).collect();
-    let z: f64 = p.iter().sum();
-    for v in p.iter_mut() {
-        *v /= z;
-    }
-    let ti = match cands.iter().position(|i| *i == target) {
-        Some(t) => t,
-        None => return Err(Error::State("r2 learn: the target node is not a legal candidate".into())),
-    };
-    let loss = -p[ti].max(1e-12).ln();
-
-    // dL/dscore
-    let mut dscore = p.clone();
-    dscore[ti] -= 1.0;
-
     let n = state.nodes.len();
     let mut dh: Vec<Vec<f64>> = vec![vec![0.0; d]; n];
     let mut dctx: Vec<Vec<f64>> = vec![vec![0.0; d]; n];
@@ -586,6 +569,47 @@ fn backward_step(
             }
         }
     }
+}
+
+/// One softmax step over the legal candidates of `state`; returns the loss and fills the
+/// gradients. `target` is the node index of the reference action.
+fn backward_step(
+    model: &Model,
+    state: &State,
+    enc: &Encoded,
+    target: usize,
+    g: &mut Grads,
+) -> Result<f64> {
+    let cands = legal_candidate_indices(state);
+    if cands.is_empty() {
+        return Ok(0.0);
+    }
+    let mut sc = Vec::with_capacity(cands.len());
+    let mut acts = Vec::with_capacity(cands.len());
+    for &i in cands.iter() {
+        let (s, a) = head(model, enc, i);
+        sc.push(s);
+        acts.push(a);
+    }
+    let mut mx = f64::NEG_INFINITY;
+    for s in sc.iter() {
+        if *s > mx {
+            mx = *s;
+        }
+    }
+    let mut p: Vec<f64> = sc.iter().map(|s| (s - mx).exp()).collect();
+    let z: f64 = p.iter().sum();
+    for v in p.iter_mut() {
+        *v /= z;
+    }
+    let ti = match cands.iter().position(|i| *i == target) {
+        Some(t) => t,
+        None => return Err(Error::State("r2 learn: the target node is not a legal candidate".into())),
+    };
+    let loss = -p[ti].max(1e-12).ln();
+    let mut dscore = p.clone();
+    dscore[ti] -= 1.0;
+    backward_dscores(model, state, enc, &cands, &acts, &dscore, g);
     Ok(loss)
 }
 

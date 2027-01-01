@@ -15,13 +15,19 @@
 //! | `expr.rs` | R2-01: exact rational expression AST, public state, local reductions, reference and heuristic policies, independent checker |
 //! | `expr_gen.rs` | R2-01: deterministic expression splits, fingerprints, digests, leakage audit |
 //! | `expr_learn.rs` | R2-01: tree-encoder candidate scorer, backpropagation, training, metrics |
+//! | `expr_b.rs` | R2-01B: swap action, progress measure, target set, extended checker |
+//! | `expr_gen_b.rs` | R2-01B: versioned manifest with swap filter and per-example budgets |
+//! | `expr_learn_b.rs` | R2-01B: set-valued objective, model over the extended action schema |
 //!
 //! The driver is the binary `r2_00`; the tests are `tests/r2_00.rs`. The module is
 //! isolated: it does not touch the diffusion, LLM, K2 or R01 code.
 
 pub mod baseline;
 pub mod expr;
+pub mod expr_b;
+pub mod expr_learn_b;
 pub mod expr_gen;
+pub mod expr_gen_b;
 pub mod expr_learn;
 pub mod generator;
 pub mod learned;

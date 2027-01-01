@@ -1,0 +1,67 @@
+Command: cargo test --test r2_01b -- --nocapture
+Host: Linux x86_64 sandbox, rustc 1.75.0, cargo 1.65.0, debug (unoptimized) profile
+
+running 11 tests
+test checker_b_accepts_both_orders_and_valid_swaps ... ok
+test checker_b_is_independent_of_executor_policies_and_targets ... ok
+test checker_b_rejects_corrupted_traces ... ok
+test discriminability_gate_random_is_worse_and_learned_beats_it ... ok
+test gradients_b_match_finite_differences ... ok
+test manifest_b_is_deterministic_leak_free_and_budgeted ... ok
+test model_inputs_exclude_answer_and_trace ... ok
+test opaque_ids_and_candidate_order_do_not_encode_the_target ... ok
+test setvalued_loss_is_nonzero_with_a_gradient_on_a_mixed_state ... ok
+test swap_semantics_preserve_value_and_operator_count ... ok
+test target_set_is_all_progress_actions_and_never_a_swap ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.55s
+
+
+Command: cargo run --release --bin r2_01b -- r2_01b_results.json
+
+ffhq-diffusion-rs 0.2.0 (built 2027-01-01 15:24:32 UTC)
+
+== manifest (generator version 2, slack 1) ==
+  dropped (no swap opportunity): 2259
+  expr-b/train                  n=8277   mean_budget=6.82 digest 7e585356f71e1a171e837b8f5ac6bcf8524d1c33517b19f70a5ce25ffa3c3d8b
+  expr-b/val                    n=882    mean_budget=7.15 digest 0d43fb7fc226773a4c08d121eb1c6daaac189ee2902fe7f3a803c7a8b14e6f76
+  expr-b/structural_holdout     n=862    mean_budget=4.66 digest 24fe3eab46adc718d1d9f2495600f43ddfb83bbc3288fd31606c17567d27c4c2
+  expr-b/compositional_holdout  n=769    mean_budget=7.94 digest b0f2206953cbc7c62fbef803573f1b16ef8a778c0534be26c24299febd46a3f6
+  expr-b/depth_holdout          n=993    mean_budget=23.65 digest 9e38448953d4a6f9e565e136b9f37c045f991e36c1118eb81376f0e3a3c06244
+  expr-b/adversarial            n=958    mean_budget=11.34 digest 491595b83b31e8675a43d460e3fc9cbd8da0935b932aaffd5838c030974c6ee2
+
+== leakage audit ==
+  duplicate_ids=0 canonical_cross_split=0 canonical_duplicates=0 structural_holdout_overlap=0 compositional_overlap=0 depth_overlap=0 visible_answer_leaks=0 visible_trace_leaks=0
+
+== baselines (per-example budget = operators + 1 + 1) ==
+  expr-b/train                  reference 8277/8277  heuristic 8277/8277  random-legal 2476/8277 (29.9%)  non-progress 46.3%  budget-out 5801/8277
+  expr-b/val                    reference 882/882  heuristic 882/882  random-legal 233/882 (26.4%)  non-progress 47.0%  budget-out 649/882
+  expr-b/structural_holdout     reference 862/862  heuristic 862/862  random-legal 377/862 (43.7%)  non-progress 50.8%  budget-out 485/862
+  expr-b/compositional_holdout  reference 769/769  heuristic 769/769  random-legal 287/769 (37.3%)  non-progress 35.5%  budget-out 482/769
+  expr-b/depth_holdout          reference 993/993  heuristic 993/993  random-legal 23/993 (2.3%)  non-progress 49.0%  budget-out 970/993
+  expr-b/adversarial            reference 958/958  heuristic 958/958  random-legal 125/958 (13.0%)  non-progress 46.3%  budget-out 833/958
+
+== learned tree-encoder policy (set-valued objective) ==
+  seed 1 expr-b/train                  learned 8277/8277 (100.0%)  target-acc 1.000  non-progress 0.00%  invalid 0 rejected 0 budget-out 0
+  seed 1 expr-b/val                    learned 882/882 (100.0%)  target-acc 1.000  non-progress 0.00%  invalid 0 rejected 0 budget-out 0
+  seed 1 expr-b/structural_holdout     learned 862/862 (100.0%)  target-acc 1.000  non-progress 0.00%  invalid 0 rejected 0 budget-out 0
+  seed 1 expr-b/compositional_holdout  learned 769/769 (100.0%)  target-acc 1.000  non-progress 0.00%  invalid 0 rejected 0 budget-out 0
+  seed 1 expr-b/depth_holdout          learned 993/993 (100.0%)  target-acc 1.000  non-progress 0.00%  invalid 0 rejected 0 budget-out 0
+  seed 1 expr-b/adversarial            learned 958/958 (100.0%)  target-acc 1.000  non-progress 0.00%  invalid 0 rejected 0 budget-out 0
+  seed 1: 3110 parameters (24880 bytes), 39900 states, set-valued loss 0.6167 -> 0.0000, val loss 0.0000 target mass 1.0000 over 4544 states, train 4.05 s, eval 1.24 s
+  seed 2 expr-b/train                  learned 8277/8277 (100.0%)  target-acc 1.000  non-progress 0.00%  invalid 0 rejected 0 budget-out 0
+  seed 2 expr-b/val                    learned 882/882 (100.0%)  target-acc 1.000  non-progress 0.00%  invalid 0 rejected 0 budget-out 0
+  seed 2 expr-b/structural_holdout     learned 862/862 (100.0%)  target-acc 1.000  non-progress 0.00%  invalid 0 rejected 0 budget-out 0
+  seed 2 expr-b/compositional_holdout  learned 769/769 (100.0%)  target-acc 1.000  non-progress 0.00%  invalid 0 rejected 0 budget-out 0
+  seed 2 expr-b/depth_holdout          learned 993/993 (100.0%)  target-acc 1.000  non-progress 0.00%  invalid 0 rejected 0 budget-out 0
+  seed 2 expr-b/adversarial            learned 958/958 (100.0%)  target-acc 1.000  non-progress 0.00%  invalid 0 rejected 0 budget-out 0
+  seed 2: 3110 parameters (24880 bytes), 39900 states, set-valued loss 0.6227 -> 0.0000, val loss 0.0000 target mass 1.0000 over 4544 states, train 3.88 s, eval 1.26 s
+  seed 3 expr-b/train                  learned 8277/8277 (100.0%)  target-acc 1.000  non-progress 0.00%  invalid 0 rejected 0 budget-out 0
+  seed 3 expr-b/val                    learned 882/882 (100.0%)  target-acc 1.000  non-progress 0.00%  invalid 0 rejected 0 budget-out 0
+  seed 3 expr-b/structural_holdout     learned 862/862 (100.0%)  target-acc 1.000  non-progress 0.00%  invalid 0 rejected 0 budget-out 0
+  seed 3 expr-b/compositional_holdout  learned 769/769 (100.0%)  target-acc 1.000  non-progress 0.00%  invalid 0 rejected 0 budget-out 0
+  seed 3 expr-b/depth_holdout          learned 993/993 (100.0%)  target-acc 1.000  non-progress 0.00%  invalid 0 rejected 0 budget-out 0
+  seed 3 expr-b/adversarial            learned 958/958 (100.0%)  target-acc 1.000  non-progress 0.00%  invalid 0 rejected 0 budget-out 0
+  seed 3: 3110 parameters (24880 bytes), 39900 states, set-valued loss 0.6168 -> 0.0000, val loss 0.0000 target mass 1.0000 over 4544 states, train 3.94 s, eval 1.25 s
+
+results written to r2_01b_results.json

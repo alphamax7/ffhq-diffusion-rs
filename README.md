@@ -107,6 +107,21 @@ cargo run  --release --bin r2_01 -- r2_01_results.json
 See `R2_01_REPORT.md` and `R2_01_IMPLEMENTATION_PLAN.md`; note §8 of the report (the
 action schema has no wrong-but-legal action, so every legal policy scores 100 %).
 
+### R2-01B (non-saturated action selection)
+
+`src/r2/expr_b.rs` adds `SwapCommutativeChildren` (legal, value-preserving, non-progressing)
+to the R2-01 action set, with a progress measure, a finite per-example budget and the
+set-valued target; `src/r2/expr_gen_b.rs` is the versioned manifest; `src/r2/expr_learn_b.rs`
+is the scorer trained on the set-valued objective. Run:
+
+```bash
+cargo test --release --test r2_01b -- --nocapture    # Gates A-E + discriminability
+cargo run  --release --bin r2_01b -- r2_01b_results.json
+```
+
+Random legal solves 26.4 % of validation and the learned policy 100 % (three seeds); see
+`R2_01B_REPORT.md`.
+
 Baselines: the deterministic reference solver (oracle control), an independently written
 rule-based policy, a random legal-action policy, and the small learned typed-action
 scorer in `src/r2/learned.rs` (a linear softmax over 22 id-free candidate features,
