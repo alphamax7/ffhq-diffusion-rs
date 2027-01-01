@@ -13,7 +13,7 @@
 | --- | --- |
 | starting commit | `5ef7c3a` (G1 recheck) |
 | implementation commit | `8a45255` (R01 minimal pilot) |
-| report commit | this file, on top of `8a45255` |
+| report commit | `d47f842` (this file); amended by the commit that adds the test output |
 
 ## 2. Implementation summary
 
@@ -68,8 +68,26 @@ Stop, a zero coefficient, an action after Stop, a trace without Stop, a wrong ro
 generator determinism and split disjointness, the reference traces (all 6,000 verified
 within budget), the encodings and one training step.
 
-**Its run output was not included in the evidence pasted for this report**; it is
-recorded as *not confirmed here* rather than claimed.
+Command: `cargo test --release --test r01_pilot -- --nocapture` (Windows, release).
+
+**Result: 14 passed; 0 failed; 0 ignored** (finished in 0.14 s).
+
+| test | what it proves |
+| --- | --- |
+| `hand_cases_of_the_four_actions` | combine (sum, zero-sum removal), move (negated coefficient), scale (reciprocal, rational right side), stop only at the goal (`x = c` and `x = 0`) |
+| `corrupted_transitions_are_rejected` | unknown id, wrong-side id, mismatched kinds, illegal scaling, premature Stop, combine of one id with itself, a zero coefficient |
+| `the_reference_trace_verifies_and_a_corrupted_trace_does_not` | trace without Stop, action after Stop, wrong-kind combine, early Stop, over-budget trace all rejected |
+| `the_verifier_is_independent_of_the_executor` | a hand-built trace verifies by replay (root 2 from `2x + 3 = 7`) |
+| `substitution_rejects_a_wrong_root` | root 2 accepted, 3 and −2 rejected |
+| `the_generator_is_deterministic_and_the_splits_are_disjoint` | digests reproduce, 5,000 / 500 / 500, attempts = accepted + rejections, aggregates unique across splits, test shape 3+3 per side, train shape 1–2 per side |
+| `a_second_generator_call_agrees_and_a_split_is_stable` | a split regenerates to the same digest |
+| `every_reference_trace_verifies_within_the_budget` | all 6,000 reference traces verify and fit the 24-action budget |
+| `the_handwritten_policy_solves_the_test_equations` | the handwritten baseline solves 500/500 |
+| `the_reference_solver_as_a_policy_solves_every_test_equation` | the reference solver as a policy solves 500/500 |
+| `opaque_ids_and_term_order_do_not_change_the_set_encoding` | the set view is invariant to term order and ids; the ordered view is not |
+| `the_encoding_excludes_the_root_and_the_aggregates` | candidate rows are bounded, cover the four types, include illegal candidates on purpose |
+| `a_training_step_reduces_the_loss_on_one_pair` | 400 AdamW steps fit one teacher pair for both encoders |
+| `teacher_pairs_cover_the_reference_traces` | every teacher state has an acceptable target |
 
 ## 5. Dataset
 
@@ -154,7 +172,7 @@ the classical greedy rule is already perfect.
 
 * The learned policies' failure is a **pilot result**, not a bug: it reproduces a
   known weakness (teacher-forced training without exposure to the policy's own states).
-* `cargo test --release --test r01_pilot` output was not part of the pasted evidence.
+* `cargo test --release --test r01_pilot`: 14 passed, 0 failed (see §4).
 * A Python prototype of the same pipeline was used before the Rust port; it agrees
   with the run on the baselines (handwritten 500/500, random 2.35% of presentations) and
   on the learned failure. A prototype DAgger retrain (2 rounds) did not fix it either.
