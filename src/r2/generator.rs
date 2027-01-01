@@ -543,7 +543,9 @@ pub fn leakage_audit(m: &Manifest) -> Leakage {
             .or_default()
             .insert(e.split.clone());
         *fp_count.entry(e.semantic_fp.clone()).or_insert(0) += 1;
-        if e.visible_text().contains(&e.root.to_text()) && e.root.to_text().len() > 1 {
+        // token-based check: a bare digit substring of an id or a coefficient is not
+        // evidence of a leak, an `=root` token would be
+        if e.visible_text().contains(&format!("={}", e.root.to_text())) {
             l.visible_root_leaks += 1;
         }
     }

@@ -427,6 +427,9 @@ pub fn proof_candidates(state: &ProofState) -> Vec<ProofAction> {
 
 /// The reference proof constructor: forward chaining over the rules until the goal is
 /// available or no rule adds a new formula.
+///
+/// A rule application whose conclusion is already available adds nothing and is skipped;
+/// an application whose conclusion is the goal is preferred over any other new formula.
 pub fn reference_proof(state: &ProofState, budget: usize) -> Option<Vec<ProofAction>> {
     let mut cur = state.clone();
     let mut trace = Vec::new();
@@ -437,53 +440,31 @@ pub fn reference_proof(state: &ProofState, budget: usize) -> Option<Vec<ProofAct
         }
         let avail = cur.available();
         let n = avail.len();
-        let mut found: Option<ProofAction> = None;
-        for a in 0..n {
-            for b in 0..n {
-                if rule_conclusion(Rule::AndIntro, &avail, a, b).is_some() {
-                    found = Some(ProofAction::Derive { rule: Rule::AndIntro, a, b });
-                    break;
-                }
-            }
-            if found.is_some() {
-                break;
-            }
-        }
-        if found.is_none() {
-            for a in 0..n {
-                if rule_conclusion(Rule::AndElimLeft, &avail, a, a).is_some() {
-                    found = Some(ProofAction::Derive { rule: Rule::AndElimLeft, a, b: a });
-                    break;
-                }
-            }
-        }
-        if found.is_none() {
-            for a in 0..n {
-                if rule_conclusion(Rule::AndElimRight, &avail, a, a).is_some() {
-                    found = Some(ProofAction::Derive { rule: Rule::AndElimRight, a, b: a });
-                    break;
-                }
-            }
-        }
-        if found.is_none() {
-            'outer: for a in 0..n {
-                for b in 0..n {
-                    if rule_conclusion(Rule::ImpElim, &avail, a, b).is_some() {
-                        found = Some(ProofAction::Derive { rule: Rule::ImpElim, a, b });
-                        break 'outer;
+        let mut first_new: Option<(ProofAction, Formula)> = None;
+        let mut goal_action: Option<(ProofAction, Formula)> = None;
+        for (rule, two) in [
+            (Rule::AndIntro, true),
+            (Rule::AndElimLeft, false),
+            (Rule::AndElimRight, false),
+            (Rule::ImpElim, true),
+        ] {
+            let m = if two { n * n } else { n };
+            for k in 0..m {
+                let (a, b) = if two { (k / n, k % n) } else { (k, k) };
+                if let Some(c) = rule_conclusion(rule, &avail, a, b) {
+                    if avail.iter().any(|f| *f == c) {
+                        continue;
+                    }
+                    let act = ProofAction::Derive { rule, a, b };
+                    if c == cur.goal {
+                        goal_action = Some((act, c));
+                    } else if first_new.is_none() {
+                        first_new = Some((act, c));
                     }
                 }
             }
         }
-        let action = found?;
-        let conclusion = match action {
-            ProofAction::Derive { rule, a, b } => rule_conclusion(rule, &avail, a, b)?,
-            ProofAction::Finish => return Some(trace),
-        };
-        // skip formulas that are already available (they add nothing)
-        if cur.available().iter().any(|f| *f == conclusion) {
-            return None;
-        }
+        let (action, conclusion) = goal_action.or(first_new)?;
         trace.push(action);
         cur.derived.push(conclusion);
     }
@@ -491,34 +472,44 @@ pub fn reference_proof(state: &ProofState, budget: usize) -> Option<Vec<ProofAct
 }
 
 /// The independently written rule-based proof policy: it prefers implication elimination,
-/// then conjunction elimination, then conjunction introduction.
+/// then conjunction elimination, then conjunction introduction. A rule application whose
+/// conclusion is already available adds nothing and is skipped.
 pub fn rule_based_proof_next(state: &ProofState) -> Option<ProofAction> {
     if state.is_proved() {
         return Some(ProofAction::Finish);
     }
     let avail = state.available();
     let n = avail.len();
+    let fresh = |c: &Formula| !avail.iter().any(|f| f == c);
     for a in 0..n {
         for b in 0..n {
-            if rule_conclusion(Rule::ImpElim, &avail, a, b).is_some() {
-                return Some(ProofAction::Derive { rule: Rule::ImpElim, a, b });
+            if let Some(c) = rule_conclusion(Rule::ImpElim, &avail, a, b) {
+                if fresh(&c) {
+                    return Some(ProofAction::Derive { rule: Rule::ImpElim, a, b });
+                }
             }
         }
     }
     for a in 0..n {
-        if rule_conclusion(Rule::AndElimLeft, &avail, a, a).is_some() {
-            return Some(ProofAction::Derive { rule: Rule::AndElimLeft, a, b: a });
+        if let Some(c) = rule_conclusion(Rule::AndElimLeft, &avail, a, a) {
+            if fresh(&c) {
+                return Some(ProofAction::Derive { rule: Rule::AndElimLeft, a, b: a });
+            }
         }
     }
     for a in 0..n {
-        if rule_conclusion(Rule::AndElimRight, &avail, a, a).is_some() {
-            return Some(ProofAction::Derive { rule: Rule::AndElimRight, a, b: a });
+        if let Some(c) = rule_conclusion(Rule::AndElimRight, &avail, a, a) {
+            if fresh(&c) {
+                return Some(ProofAction::Derive { rule: Rule::AndElimRight, a, b: a });
+            }
         }
     }
     for a in 0..n {
         for b in 0..n {
-            if rule_conclusion(Rule::AndIntro, &avail, a, b).is_some() {
-                return Some(ProofAction::Derive { rule: Rule::AndIntro, a, b });
+            if let Some(c) = rule_conclusion(Rule::AndIntro, &avail, a, b) {
+                if fresh(&c) {
+                    return Some(ProofAction::Derive { rule: Rule::AndIntro, a, b });
+                }
             }
         }
     }

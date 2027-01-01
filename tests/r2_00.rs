@@ -130,7 +130,7 @@ fn formula_semantics_and_serialization_roundtrip() {
     // atoms and depth
     assert_eq!(f.atoms().len(), 2);
     assert_eq!(Formula::Atom(3).depth(), 0);
-    assert_eq!(f.depth(), 3);
+    assert_eq!(f.depth(), 2, "implies(and(a,b), not b) has depth 2");
 
     // atom renaming preserves semantics and the renaming fingerprint
     let mut map = BTreeMap::new();
