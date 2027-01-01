@@ -5,6 +5,7 @@
 //! - [`kernels`]: hand-written PTX kernels and their launch helpers
 //! - [`diffusion`]: noise schedule and sampler maths (CPU, pure f64)
 //! - [`cli`]: shared argument scanning for the binaries
+//! - [`checkpoint`]: versioned checkpoint envelope, state dicts, device map, legacy adapter (F10)
 //! - [`ckpt`]: checkpoint file format (`last.bin`)
 //! - [`llm`]: LLM building blocks (RMSNorm, RoPE, SwiGLU, softmax, cross-entropy)
 //! - [`llm_model`]: tiny decoder-only LLM (RMSNorm/RoPE/causal attention/SwiGLU)
@@ -16,6 +17,7 @@
 
 pub mod autograd;
 pub mod bpe;
+pub mod checkpoint;
 pub mod cli;
 pub mod ckpt;
 pub mod core;
