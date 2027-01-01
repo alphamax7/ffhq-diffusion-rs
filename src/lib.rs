@@ -163,6 +163,7 @@ pub mod nn;
 pub mod optim;
 pub mod prof;
 pub mod progress;
+pub mod r01;
 pub mod reasoning;
 pub mod reasoning_arch;
 pub mod scaling;
