@@ -616,7 +616,7 @@ fn permutation_and_id_reassignment_leave_the_semantic_behaviour_unchanged() {
 
     // 3. a greedy rollout gives the same *semantic* action sequence in every presentation
     let mut traces: Vec<Vec<String>> = Vec::new();
-    let mut succs: Vec<Vec<(u8, u8, i64, i64)>> = Vec::new();
+    let mut succs: Vec<Vec<Vec<(u8, u8, i64, i64)>>> = Vec::new();
     for p in &presentations {
         let mut cur = p.clone();
         let mut seq = Vec::new();
