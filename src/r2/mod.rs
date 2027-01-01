@@ -21,6 +21,9 @@
 //! | `expr_c.rs` | R2-01C: priced reductions, budget, exact planner, independent checker |
 //! | `expr_gen_c.rs` | R2-01C: versioned manifest with budgets |
 //! | `expr_learn_c.rs` | R2-01C: set-valued training over the constrained task |
+//! | `plan.rs` | R2-02: blocks-world state, actions, transitions, BFS oracle |
+//! | `plan_gen.rs` | R2-02: instance generator and splits |
+//! | `plan_learn.rs` | R2-02: features, MLP policy, training, rollouts, baselines |
 //!
 //! The driver is the binary `r2_00`; the tests are `tests/r2_00.rs`. The module is
 //! isolated: it does not touch the diffusion, LLM, K2 or R01 code.
@@ -39,4 +42,7 @@ pub mod expr_learn;
 pub mod generator;
 pub mod learned;
 pub mod logic;
+pub mod plan;
+pub mod plan_gen;
+pub mod plan_learn;
 pub mod math;

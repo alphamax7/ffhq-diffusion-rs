@@ -136,6 +136,19 @@ cargo run  --release --bin r2_01c -- r2_01c_results.json
 The encoder reaches 96–100 % on every split while a bias-only policy reaches 32–79 % and a
 constant reduce preference 32–79 %; see `R2_01C_REPORT.md` and `R2_01C_DESIGN.md`.
 
+### R2-02 (multi-step planning, blocks world)
+
+`src/r2/plan.rs` (states, actions, BFS oracle), `src/r2/plan_gen.rs` (splits: train, val,
+compositional, depth, object-count, state-pair) and `src/r2/plan_learn.rs` (permutation-
+invariant features, a 321-parameter MLP, set-valued training, baselines). Run:
+
+```bash
+cargo test --release --test r2_02 -- --nocapture
+cargo run  --release --bin r2_02 -- r2_02_results.json
+```
+
+See `R2_02_REPORT.md`.
+
 Baselines: the deterministic reference solver (oracle control), an independently written
 rule-based policy, a random legal-action policy, and the small learned typed-action
 scorer in `src/r2/learned.rs` (a linear softmax over 22 id-free candidate features,
