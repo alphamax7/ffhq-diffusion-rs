@@ -17,6 +17,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-03 | done + oracle repair | compiled; 2/9 tests pass, manifest test exceeds the 300 s ceiling | **pending** (needs ≈10–20 min on one core) | PARTIAL | `6857b62` |
 | R2-04 | done | passed (8 tests, rustc 1.101.0, release) | executed (27 s) | COMPLETE_EXECUTED | `445da0b` |
 | R2-05 | done | passed (11 tests, rustc 1.101.0, release) | executed (2 min 08 s) | COMPLETE_EXECUTED | `750a192` |
+| R2-06 | done | passed (12 tests, rustc 1.101.0, release) | executed (5.3 s, 3300 traces) | COMPLETE_EXECUTED | `PENDING_HASH` |
 
 ## Per-task records
 
@@ -30,6 +31,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-03 | `research/R2_03/R2_03_REPORT.md` | `research/R2_03/logs/EXECUTION_LOG.md`; no results JSON yet |
 | R2-04 | `research/R2_04/R2_04_REPORT.md` | `research/R2_04/results.json`, `research/R2_04/logs/` |
 | R2-05 | `research/R2_05/R2_05_REPORT.md` | `research/R2_05/results.json`, `research/R2_05/logs/` |
+| R2-06 | `research/R2_06/R2_06_REPORT.md` | `research/R2_06/results.json`, `research/R2_06/logs/` |
 
 ## Findings so far
 
@@ -59,6 +61,21 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
   17–18 % for majority / last-observation — a small gain, not recall. Negative finding:
   neither learned model reaches the simple rules; the window ablation (W = 1 → 8:
   39.8 → 54.1 %) shows the learned window model does use the events it can see.
+* R2-06: error detection, diagnosis and repair on integer linear derivation traces
+  (seven rule kinds, an `assume`/`closeraa` block pair, seven diagnosis categories).
+  3300 traces in nine splits; the independent checker re-implements every rule from the
+  serialised text and agrees with the reference on all 3300; the exact repair reference
+  (integer elimination) repairs every repairable trace (1.000 on every split). The learned
+  system (1384-parameter per-step MLP + 697-parameter repair policy) reaches precision
+  0.90-0.99, recall 0.57-0.71, localisation 0.49-0.60 and category 0.45-0.55 on
+  `val`/`test`, and a full (checker-accepted, goal-reaching) repair on 0.35-0.48, against
+  0.18-0.21 for no repair and 1.000 for the exact reference. Negative findings: it detects
+  the structural categories (`dropped_premise` 100 %, `illegal_inference` ~93 %) but only
+  13-18 % of `invalid_operation` and 33-50 % of `arithmetic_error`; the false-alarm rate
+  on valid traces is 0.04-0.31 (seed-dependent) and 0.54-0.58 on the hard-negative split;
+  the structure holdout (assumption blocks, never seen in training) fails completely
+  (false alarm 1.000, full repair 0.000); unrecoverable (false-goal) traces are detected
+  in only 9-19 %.
 * R2-04: constructive propositional proof traces. A 985-parameter MLP proof-step policy
   completes 85–100 % of the provable splits; every completed trace passes the
   independent checker (100 % accepted, 0 invalid steps); it beats random legal, the
@@ -78,7 +95,8 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
    300 s command ceiling of the sandbox. On a host: `cargo test --release --test r2_03
    -- --nocapture` and `cargo run --release --bin r2_03 -- r2_03_results.json`; commit
    the results and fill Section 9 of `research/R2_03/R2_03_REPORT.md`.
-3. R2-06 and later: not started. They follow the authorized sequence.
+3. R2-06: **complete and executed** — no user action needed.
+4. R2-07 and later: not started. They follow the authorized sequence.
 
 ## Known limitations
 
@@ -93,3 +111,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 * R2-05: the learned systems are weak (below the hand-coded window rule). Reported as a
   negative finding; the sandbox has no GPU and a 1.6 GB memory limit, so only small models
   were trained.
+* R2-06: the derivation language is small (three integer variables, seven rule kinds) and
+  the learned models are tiny (1384 + 697 parameters); the learned diagnosis cannot do
+  arithmetic, and the structure holdout fails completely. Both are reported as negative
+  findings in `research/R2_06/R2_06_REPORT.md`.

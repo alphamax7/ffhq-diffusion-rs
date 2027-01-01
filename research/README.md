@@ -28,6 +28,7 @@ R2-12 → R2-13 → R2-14.** Specifications live in `unknown-xenon-star/ai_resea
 | R2-03 | `research/R2_03/R2_03_REPORT.md` | `research/R2_03/logs/EXECUTION_LOG.md` |
 | R2-04 | `research/R2_04/R2_04_REPORT.md` | `research/R2_04/results.json`, `research/R2_04/logs/` |
 | R2-05 | `research/R2_05/R2_05_REPORT.md` | `research/R2_05/results.json`, `research/R2_05/logs/` |
+| R2-06 | `research/R2_06/R2_06_REPORT.md` | `research/R2_06/results.json`, `research/R2_06/logs/` |
 
 The per-task status table is in [`progress.md`](progress.md).
 
@@ -45,6 +46,8 @@ The per-task status table is in [`progress.md`](progress.md).
   are committed.
 * R2-05: **complete and executed** — 11 tests pass, the experiment ran (2 min 08 s,
   7000 streams, 21 trained models), results and logs are committed.
+* R2-06: **complete and executed** — 12 tests pass, the experiment ran (5.3 s, 3300
+  traces, nine splits), results and logs are committed.
 
 ## Important findings
 
@@ -61,6 +64,16 @@ The per-task status table is in [`progress.md`](progress.md).
   a random-legal policy, a local goal-matching heuristic and a fixed rule preference on
   seven of eight splits, by 2.5–8.8 points. A fixed rule preference already reaches
   82–95 %, so the benchmark is only mildly discriminative.
+
+* R2-06: error detection, diagnosis and repair on derivation traces. The independent
+  checker re-implements the rules from the serialised trace and agrees with the reference
+  on all 3300 instances; the exact repair reference repairs every repairable trace. The
+  learned system localises the earliest fault in 0.49-0.60 of `val`/`test` traces (chance
+  0.10, syntax-only 0.27-0.34, exact checker 1.000) and produces a checker-accepted full
+  repair on 0.35-0.48 (no repair 0.18-0.21, exact reference 1.000). Negative findings: it
+  detects structural faults but almost no `invalid_operation` faults, its false-alarm rate
+  is high and seed-dependent, the unseen assumption-block structure fails completely, and
+  unrecoverable (false-goal) traces are detected in only 9-19 %.
 
 ## Outstanding experiments
 

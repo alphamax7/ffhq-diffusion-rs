@@ -1,0 +1,102 @@
+warning: unused variable: `premises`
+   --> src/r2/rep.rs:454:5
+    |
+454 |     premises: &[LinEq],
+    |     ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_premises`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `premises`
+  --> src/r2/rep_check.rs:96:5
+   |
+96 |     premises: &[LinEq],
+   |     ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_premises`
+
+warning: unused variable: `split`
+   --> src/r2/rep_gen.rs:618:5
+    |
+618 |     split: &str,
+    |     ^^^^^ help: if this is intentional, prefix it with an underscore: `_split`
+
+warning: variable does not need to be mutable
+   --> src/r2/rep_learn.rs:394:17
+    |
+394 |         let mut push = |c: Cand, have: &mut HashSet<Claim>, out: &mut Vec<Cand>| {
+    |             ----^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `ent_a` is never read
+  --> src/r2/wm_learn.rs:39:36
+   |
+39 |     let mut ent_a: Option<usize> = None;
+   |                                    ^^^^ this value is reassigned later and never used
+...
+52 |             ent_a = Some(ent);
+   |             ----------------- `ent_a` is overwritten here before the previous value is read
+   |
+   = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `fsub` is never used
+    --> src/r2/expr_d.rs:1516:8
+     |
+1516 |     fn fsub(a: Fr, b: Fr) -> Result<Fr, String> {
+     |        ^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `ffhq-diffusion-rs` (lib) generated 6 warnings (run `cargo fix --lib -p ffhq-diffusion-rs` to apply 4 suggestions)
+warning: variable `EPOCHS` should have a snake case name
+  --> src/bin/r2_05.rs:94:9
+   |
+94 |     let EPOCHS: usize = args
+   |         ^^^^^^ help: convert the identifier to snake case: `epochs`
+   |
+   = note: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
+
+warning: variable `LR` should have a snake case name
+  --> src/bin/r2_05.rs:98:9
+   |
+98 |     let LR: f64 = args
+   |         ^^ help: convert the identifier to snake case: `lr`
+
+warning: variable `RNN_H` should have a snake case name
+   --> src/bin/r2_05.rs:102:9
+    |
+102 |     let RNN_H: usize = args
+    |         ^^^^^ help: convert the identifier to snake case: `rnn_h`
+
+warning: variable `WIN_W` should have a snake case name
+   --> src/bin/r2_05.rs:106:9
+    |
+106 |     let WIN_W: usize = args
+    |         ^^^^^ help: convert the identifier to snake case: `win_w`
+
+warning: variable `WIN_H` should have a snake case name
+   --> src/bin/r2_05.rs:110:9
+    |
+110 |     let WIN_H: usize = args
+    |         ^^^^^ help: convert the identifier to snake case: `win_h`
+
+warning: `ffhq-diffusion-rs` (bin "r2_05") generated 5 warnings
+    Finished `release` profile [optimized] target(s) in 0.01s
+     Running tests/r2_06.rs (/scratch/work/target/release/build/ffhq-diffusion-rs/9c013e48759bcd4d/out/r2_06-9c013e48759bcd4d)
+
+running 12 tests
+test baselines_use_comparable_conditions ... ok
+test checker_agrees_with_the_reference_on_every_instance ... ok
+test every_fault_class_occurs_with_its_category ... ok
+test fault_classes_are_split_as_intended ... ok
+test gradients_match_finite_differences ... ok
+test learned_smoke_run ... ok
+test no_hidden_labels_in_the_input ... ok
+test reference_replay_and_checker_hand_cases ... ok
+test repair_counts_only_when_the_checker_accepts ... ok
+test repair_reference_is_sound_and_independent ... ok
+test rule_semantics_hand_checked ... ok
+test split_separation ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+
