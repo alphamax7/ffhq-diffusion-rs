@@ -1,0 +1,20 @@
+# R2-04 focused tests
+# command: cargo test --release --test r2_04
+# rustc rustc 1.101.0 (4fe83d837 2026-12-22)
+
+   Compiling ffhq-diffusion-rs v0.2.0 (/scratch/work/ffhq-diffusion-rs)
+    Finished `release` profile [optimized] target(s) in 1m 21s
+     Running tests/r2_04.rs (/scratch/work/target/release/build/ffhq-diffusion-rs/b4f8ee2f7326d79c/out/r2_04-b4f8ee2f7326d79c)
+
+running 8 tests
+test bounded_search_and_invalid_sequents ... ok
+test checker_accepts_oracle_proofs_and_rejects_tampering ... ok
+test formula_semantics_and_rule_soundness ... ok
+test learned_and_baselines_smoke ... ok
+test permutation_invariance_and_leakage ... ok
+test replay_and_optimality ... ok
+test scope_and_discharge ... ok
+test splits_are_separated_and_the_axes_hold ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 30.69s
+

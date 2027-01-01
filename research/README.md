@@ -1,3 +1,77 @@
+# R2 reasoning programme — implementation README
+
+This file is maintained by the implementation agent for the R2 programme in
+`alphamax7/ffhq-diffusion-rs`. (The MicroMind snapshot that used to be the whole
+of this file follows below and is left untouched.)
+
+## Objective
+
+Test, with small and exactly checkable symbolic tasks, whether a compact learned model
+can do the reasoning step itself — choose a legal action, a sound rewrite or a sound
+inference — without search, and measure it against simple baselines and an exact oracle.
+
+## Authorized sequence
+
+**R2-02 → R2-03 → R2-04 → R2-05 → R2-06 → R2-07 → R2-08 → R2-09 → R2-10 → R2-11 →
+R2-12 → R2-13 → R2-14.** Specifications live in `unknown-xenon-star/ai_research`
+(`reasoning/R2_XX_TASK.md`); that repository is read-only for this agent.
+
+## Task reports
+
+| task | report | evidence |
+| --- | --- | --- |
+| R2-00 | `R2_00_REPORT.md` (repo root) | `R2_00_TEST_OUTPUT.txt`, `r2_00_results.json` |
+| R2-01 | `R2_01_REPORT.md` | `R2_01_TEST_OUTPUT.txt`, `r2_01_results.json` |
+| R2-01B | `R2_01B_REPORT.md` | `R2_01B_TEST_OUTPUT.txt`, `r2_01b_results.json`, `R2_01B_AUDIT_REPORT.md` |
+| R2-01C | `R2_01C_REPORT.md` | `R2_01C_TEST_OUTPUT.txt`, `r2_01c_results.json`, `R2_01C_DESIGN.md` |
+| R2-02 | `R2_02_REPORT.md` | none — experiment pending (see below) |
+| R2-03 | `research/R2_03/R2_03_REPORT.md` | `research/R2_03/logs/EXECUTION_LOG.md` |
+| R2-04 | `research/R2_04/R2_04_REPORT.md` | `research/R2_04/results.json`, `research/R2_04/logs/` |
+
+The per-task status table is in [`progress.md`](progress.md).
+
+## Current progress
+
+* R2-00 … R2-01C: executed, see their reports.
+* R2-02: implementation only. On 2027-01-02 it was compiled for the first time and the
+  experiment binary stops in the generator (the `train` split cannot be filled: the
+  finite 3–4 block instance space holds far fewer than the 1500 requested instances).
+  The experiment is still pending.
+* R2-03: implementation plus an oracle repair on 2027-01-02 (the optimal-action set was
+  empty at the root state). Two of its nine tests pass; the manifest test and the
+  experiment need more than the 300 s command ceiling of the sandbox.
+* R2-04: **complete and executed** — 8 tests pass, the experiment ran, results and logs
+  are committed.
+
+## Important findings
+
+* R2-01 was saturated by a fixed action preference; R2-01B and R2-01C made the choice
+  state-dependent.
+* R2-04: a small MLP proof-step policy (985 parameters) completes 85–100 % of the
+  provable splits of a classical propositional sequent calculus, and every completed
+  trace is accepted by an independent checker (100 % accepted, 0 invalid steps). It beats
+  a random-legal policy, a local goal-matching heuristic and a fixed rule preference on
+  seven of eight splits, by 2.5–8.8 points. A fixed rule preference already reaches
+  82–95 %, so the benchmark is only mildly discriminative.
+
+## Outstanding experiments
+
+1. **R2-02** — the generator cannot fill its `train` split; the split sizes must be
+   brought inside the finite instance space before the experiment can run.
+2. **R2-03** — run on a host that can afford the manifest (≈10–20 min, one core):
+   `cargo test --release --test r2_03 -- --nocapture` and
+   `cargo run --release --bin r2_03 -- r2_03_results.json`.
+
+## Known limitations
+
+* The sandbox that writes the code has a Rust toolchain only since 2027-01-02 (rustc
+  1.101.0 from conda-forge via `micromamba`), a 1.6 GB memory limit and a 300 s ceiling
+  per command.
+* Every benchmark in this programme is small, synthetic and bounded; none of the results
+  is evidence of general reasoning.
+
+---
+
 # MicroMind
 
 Research prototype for testing whether recurrent latent-state computation improves

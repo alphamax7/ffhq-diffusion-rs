@@ -72,3 +72,29 @@ learned results, parameter counts, timings). Nothing is quoted here yet.
 * The features are hand-designed; the model does not learn its own state encoding.
 * `state_pair` instances share a state within the split by construction.
 * All evidence so far is one machine (Linux, rustc 1.75.0); the run above is the host run.
+
+---
+
+## Addendum 2027-01-02 — first compiled run
+
+A Rust toolchain became available in the implementation sandbox on 2027-01-02
+(rustc 1.101.0 from conda-forge via `micromamba`, conda gcc as linker). R2-02 was
+compiled for the first time and the experiment binary was run:
+
+```text
+$ cargo run --release --bin r2_02 -- /tmp/r2_02_results.json
+Error: State("r2 plan generator: train filled 318/1500 within 6020000 attempts")
+```
+
+The `train` split asks for 1500 distinct instances with 3–4 blocks, a single tower goal
+and a shortest plan of at most 6 steps. The whole space of 3–4 block configurations with
+a tower goal is of the order of 1 900 pairs, so the split cannot be filled; the generator
+returns an error instead of a short split (the report above says a short split would be
+reported, which the code does not do). The experiment therefore still has no results.
+`cargo test --release --test r2_02` shows `bfs_is_optimal_on_hand_checkable_cases` and
+the transition/legality tests passing, and `every_manifest_plan_replays_and_is_optimal`
+does not finish inside the 280 s command ceiling because it builds the manifest.
+
+No code was changed for this in the R2-04 run. Fixing it means bringing the split sizes
+inside the finite instance space (or enlarging the instance space) and letting the
+generator return a short split; that is a task for the R2-02 owner.

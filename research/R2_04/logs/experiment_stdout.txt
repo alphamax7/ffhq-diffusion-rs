@@ -1,0 +1,53 @@
+ffhq-diffusion-rs 0.2.0 (built 2027-01-01 19:03:24 UTC)
+
+== manifest (constructive propositional proofs, generator version 1) ==
+  train                          n=300  mean_optimal=2.24 branching=53 discharge=51 no_proof=0 digest bf01ff8d51fb7ece212bbd0107c28d6ede98d251408c83befee912a4134891c6
+  val                            n=120  mean_optimal=2.21 branching=11 discharge=33 no_proof=0 digest e5ef1d39ce525da5da31d42e1f4956d655c009042c6172efdce515fba0009627
+  formula_composition_holdout    n=100  mean_optimal=2.25 branching=10 discharge=17 no_proof=0 digest ca68e786f3c290a469d26c958b6f085802a61aabd527b3f34abcd5048792fe70
+  proof_depth_holdout            n=40   mean_optimal=6.10 branching=38 discharge=9 no_proof=0 digest 18879710dbd8c91a1dfc7424e265106d971f4ca016049a0b5da6b3a0d81e6872
+  premise_count_holdout          n=80   mean_optimal=2.80 branching=22 discharge=13 no_proof=0 digest c3e6d03851e9aada000729d9fa500a8a9b93729d9275bbc30f366015514a69cf
+  connective_combination_holdout n=80   mean_optimal=2.48 branching=11 discharge=8 no_proof=0 digest 562a88b07bfcede2a2c09b5d5a8e8f9325c428c2a9265254ec2c57494d7c2e15
+  paired                         n=80   mean_optimal=2.14 branching=11 discharge=17 no_proof=0 digest a656d82e6b3e72a3e27f1d6969b47bb3b44b14b3f4307a5e07516432d011150e
+  invalid                        n=60   mean_optimal=0.00 branching=0 discharge=0 no_proof=60 digest c828e4243c596274e8bc31d08b3bbbb3bee94e0934d5384504e9e08137bf47c2
+  manifest built in 24.5 s
+
+== baselines ==
+  train                          random 27.7%  fixed-pref 85.7%  goal-match 67.3%  oracle 100.0%   (checker ok: 100.0/100.0/100.0/100.0%)
+  val                            random 26.7%  fixed-pref 88.3%  goal-match 65.0%  oracle 100.0%   (checker ok: 100.0/100.0/100.0/100.0%)
+  formula_composition_holdout    random 13.0%  fixed-pref 88.0%  goal-match 66.0%  oracle 100.0%   (checker ok: 100.0/100.0/100.0/100.0%)
+  proof_depth_holdout            random 2.5%  fixed-pref 90.0%  goal-match 5.0%  oracle 100.0%   (checker ok: 100.0/100.0/100.0/100.0%)
+  premise_count_holdout          random 11.2%  fixed-pref 90.0%  goal-match 62.5%  oracle 100.0%   (checker ok: 100.0/100.0/100.0/100.0%)
+  connective_combination_holdout random 16.2%  fixed-pref 82.5%  goal-match 60.0%  oracle 100.0%   (checker ok: 100.0/100.0/100.0/100.0%)
+  paired                         random 28.8%  fixed-pref 95.0%  goal-match 80.0%  oracle 100.0%   (checker ok: 100.0/100.0/100.0/100.0%)
+  invalid                        random 0.0%  fixed-pref 0.0%  goal-match 0.0%  oracle 0.0%   (checker ok: 0.0/0.0/0.0/0.0%)
+
+== learned policy (set-valued optimal-rule target) ==
+  seed 1 train                          completed 91.0%  checker 100.0%  mean len 2.26 (optimal 2.24, gap 0.01)  shortest 99.3%  stuck 26 bound-out 1
+  seed 1 val                            completed 91.7%  checker 100.0%  mean len 2.24 (optimal 2.21, gap 0.03)  shortest 98.2%  stuck 10 bound-out 0
+  seed 1 formula_composition_holdout    completed 93.0%  checker 100.0%  mean len 2.26 (optimal 2.25, gap 0.01)  shortest 98.9%  stuck 7 bound-out 0
+  seed 1 proof_depth_holdout            completed 92.5%  checker 100.0%  mean len 6.11 (optimal 6.10, gap 0.00)  shortest 100.0%  stuck 1 bound-out 2
+  seed 1 premise_count_holdout          completed 98.8%  checker 100.0%  mean len 2.90 (optimal 2.80, gap 0.11)  shortest 91.1%  stuck 0 bound-out 1
+  seed 1 connective_combination_holdout completed 85.0%  checker 100.0%  mean len 2.43 (optimal 2.48, gap 0.00)  shortest 100.0%  stuck 11 bound-out 1
+  seed 1 paired                         completed 100.0%  checker 100.0%  mean len 2.14 (optimal 2.14, gap 0.00)  shortest 100.0%  stuck 0 bound-out 0
+  seed 1 invalid                        completed 0.0%  checker 0.0%  mean len 0.00 (optimal 0.00, gap 0.00)  shortest 0.0%  stuck 33 bound-out 27
+  seed 1: 985 parameters (7880 bytes), 672 training sequents, loss 1.1532 -> 0.0744, train 0.14 s, eval 0.07 s
+  seed 2 train                          completed 91.0%  checker 100.0%  mean len 2.26 (optimal 2.24, gap 0.01)  shortest 99.3%  stuck 26 bound-out 1
+  seed 2 val                            completed 91.7%  checker 100.0%  mean len 2.24 (optimal 2.21, gap 0.03)  shortest 98.2%  stuck 10 bound-out 0
+  seed 2 formula_composition_holdout    completed 93.0%  checker 100.0%  mean len 2.26 (optimal 2.25, gap 0.01)  shortest 98.9%  stuck 7 bound-out 0
+  seed 2 proof_depth_holdout            completed 92.5%  checker 100.0%  mean len 6.11 (optimal 6.10, gap 0.00)  shortest 100.0%  stuck 1 bound-out 2
+  seed 2 premise_count_holdout          completed 98.8%  checker 100.0%  mean len 2.90 (optimal 2.80, gap 0.11)  shortest 91.1%  stuck 0 bound-out 1
+  seed 2 connective_combination_holdout completed 85.0%  checker 100.0%  mean len 2.43 (optimal 2.48, gap 0.00)  shortest 100.0%  stuck 11 bound-out 1
+  seed 2 paired                         completed 100.0%  checker 100.0%  mean len 2.14 (optimal 2.14, gap 0.00)  shortest 100.0%  stuck 0 bound-out 0
+  seed 2 invalid                        completed 0.0%  checker 0.0%  mean len 0.00 (optimal 0.00, gap 0.00)  shortest 0.0%  stuck 33 bound-out 27
+  seed 2: 985 parameters (7880 bytes), 672 training sequents, loss 1.2626 -> 0.0731, train 0.15 s, eval 0.08 s
+  seed 3 train                          completed 91.7%  checker 100.0%  mean len 2.27 (optimal 2.24, gap 0.02)  shortest 98.2%  stuck 24 bound-out 1
+  seed 3 val                            completed 87.5%  checker 100.0%  mean len 2.25 (optimal 2.21, gap 0.04)  shortest 97.1%  stuck 15 bound-out 0
+  seed 3 formula_composition_holdout    completed 95.0%  checker 100.0%  mean len 2.27 (optimal 2.25, gap 0.02)  shortest 97.9%  stuck 5 bound-out 0
+  seed 3 proof_depth_holdout            completed 90.0%  checker 100.0%  mean len 6.14 (optimal 6.10, gap 0.03)  shortest 97.2%  stuck 3 bound-out 1
+  seed 3 premise_count_holdout          completed 97.5%  checker 100.0%  mean len 2.86 (optimal 2.80, gap 0.08)  shortest 93.6%  stuck 0 bound-out 2
+  seed 3 connective_combination_holdout completed 86.2%  checker 100.0%  mean len 2.43 (optimal 2.48, gap 0.01)  shortest 98.6%  stuck 10 bound-out 1
+  seed 3 paired                         completed 100.0%  checker 100.0%  mean len 2.14 (optimal 2.14, gap 0.00)  shortest 100.0%  stuck 0 bound-out 0
+  seed 3 invalid                        completed 0.0%  checker 0.0%  mean len 0.00 (optimal 0.00, gap 0.00)  shortest 0.0%  stuck 33 bound-out 27
+  seed 3: 985 parameters (7880 bytes), 672 training sequents, loss 1.3152 -> 0.0758, train 0.14 s, eval 0.07 s
+
+results written to research/R2_04/results.json

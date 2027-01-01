@@ -27,6 +27,10 @@
 //! | `expr_d.rs` | R2-03: equation states with variables, sound rewrites, BFS oracle, independent checker |
 //! | `expr_d_gen.rs` | R2-03: deterministic instance splits and fingerprints |
 //! | `expr_d_learn.rs` | R2-03: features, MLP policy, training, rollouts, baselines |
+//! | `proof.rs` | R2-04: propositional sequent calculus, rules, bounded proof search oracle, frontier executor |
+//! | `proof_check.rs` | R2-04: independent proof checker (its own parser and rule validation) |
+//! | `proof_gen.rs` | R2-04: backward instance generator, splits, fingerprints |
+//! | `proof_learn.rs` | R2-04: features, MLP proof-step policy, training, rollouts, baselines |
 //!
 //! The driver is the binary `r2_00`; the tests are `tests/r2_00.rs`. The module is
 //! isolated: it does not touch the diffusion, LLM, K2 or R01 code.
@@ -51,4 +55,8 @@ pub mod expr_d_learn;
 pub mod plan;
 pub mod plan_gen;
 pub mod plan_learn;
+pub mod proof;
+pub mod proof_check;
+pub mod proof_gen;
+pub mod proof_learn;
 pub mod math;
