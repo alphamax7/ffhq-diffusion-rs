@@ -25,7 +25,11 @@ fn cycle010_manifest_digests_match() {
             .split_once("  ")
             .unwrap_or_else(|| panic!("malformed sha256 line: {line:?}"));
         let bytes = fs::read(path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
-        let got = sha256::sha256_hex(&bytes);
+        // The recorded digests are of the LF text, so normalise the line endings: a Windows
+        // checkout (core.autocrlf) writes CRLF and would otherwise hash differently. The
+        // same rule as tests/k2_final.rs.
+        let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
+        let got = sha256::sha256_hex(text.as_bytes());
         assert_eq!(got, hex, "frozen artifact {path} changed (digest mismatch)");
         seen_paths.push(path.to_string());
         checked += 1;
