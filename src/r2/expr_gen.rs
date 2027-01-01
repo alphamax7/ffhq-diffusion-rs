@@ -354,6 +354,47 @@ pub fn generate_split(
     Ok(out)
 }
 
+/// Generate a fresh split for the R2-01B audit: random expressions of depth
+/// `min_depth..=max_depth` that satisfy `pred`, drawn from the caller's RNG seed and
+/// deduplicated by canonical fingerprint against `used`. Same sampler and draw order as
+/// the frozen manifest; a different seed gives an independently generated dataset.
+pub fn generate_fresh(
+    split: &str,
+    count: usize,
+    min_depth: usize,
+    max_depth: usize,
+    used: &mut BTreeSet<String>,
+    rng: &mut SplitMix64,
+    pred: &dyn Fn(&Expr) -> bool,
+) -> Result<Vec<ExprExample>> {
+    let mut out: Vec<ExprExample> = Vec::with_capacity(count);
+    let cap = count * 4000 + 20_000;
+    let mut attempts = 0usize;
+    while out.len() < count {
+        attempts += 1;
+        if attempts > cap {
+            return Err(Error::State(format!(
+                "r2 expr generator: fresh {split} filled {}/{count} within {cap} attempts",
+                out.len()
+            )));
+        }
+        let depth = min_depth + rng.below(max_depth - min_depth + 1);
+        let ops = OPS.to_vec();
+        let e = rand_expr(rng, depth, &ops);
+        if !pred(&e) {
+            continue;
+        }
+        if let Some(ex) = make_example(split, out.len(), &e, rng)? {
+            if used.contains(&ex.canonical_fp) {
+                continue;
+            }
+            used.insert(ex.canonical_fp.clone());
+            out.push(ex);
+        }
+    }
+    Ok(out)
+}
+
 /// Generate the whole frozen manifest. The structural holdout is generated first so its
 /// shapes can be excluded from train and val.
 pub fn generate_manifest() -> Result<Manifest> {

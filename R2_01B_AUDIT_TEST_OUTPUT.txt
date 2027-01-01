@@ -1,0 +1,104 @@
+Command: cargo test --test r2_01b_audit -- --nocapture
+Host: Linux x86_64 sandbox, rustc 1.75.0, cargo 1.65.0, debug (unoptimized) profile
+
+running 6 tests
+test bias_only_and_frozen_encoder_match_the_full_model ... ok
+test fresh_sets_are_unseen_and_deeper ... ok
+test no_state_requires_a_swap ... ok
+test overlap_audit_finds_no_leakage_on_the_holdout_axes ... ok
+test prefer_reduce_solves_the_frozen_splits ... ok
+test target_position_and_ids_do_not_encode_the_target ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 29.13s
+
+
+Command: cargo run --release --bin r2_01b_audit -- r2_01b_audit.json
+
+ffhq-diffusion-rs 0.2.0 (built 2027-01-01 15:24:32 UTC)
+
+== overlap audit (train vs each split) ==
+  val                    shared ids=0 canonical=0 state_text=0 structural=531 answer=840 | subtree seen 996/2698 (36.9%) | shapes 531/589
+  structural_holdout     shared ids=0 canonical=0 state_text=0 structural=0 answer=850 | subtree seen 568/1759 (32.3%) | shapes 0/175
+  compositional_holdout  shared ids=0 canonical=0 state_text=0 structural=0 answer=666 | subtree seen 941/2769 (34.0%) | shapes 0/585
+  depth_holdout          shared ids=0 canonical=0 state_text=0 structural=0 answer=464 | subtree seen 1749/11993 (14.6%) | shapes 0/993
+  adversarial            shared ids=0 canonical=0 state_text=0 structural=119 answer=770 | subtree seen 1238/5114 (24.2%) | shapes 119/932
+
+== unseen-axis checks ==
+  train examples containing a sub/div adjacency (the compositional holdout pair): 0
+  max train depth 3, min depth-holdout depth 5
+  structural-holdout shapes also present in train: 0
+
+== target position / opaque id statistics ==
+  train(2000)  states=8703 targets=15056 at_first=4184 (expected 4927.2 under a uniform order) at_last=5708 distinct_positions=11 mean_norm_pos=0.506
+               mean id target 5.17 vs non-target 5.41; target holds the smallest id in 6659/8703 states
+  val          states=4544 targets=8135 at_first=2287 (expected 2609.0 under a uniform order) at_last=3051 distinct_positions=11 mean_norm_pos=0.499
+               mean id target 5.43 vs non-target 5.75; target holds the smallest id in 3474/4544 states
+
+== checker independence ==
+  forbidden production calls found in check_b: []
+  check_b has its own Frac type: true, own gcd: true
+
+== seeds share one frozen manifest ==
+  all three seeds train on the same train split and are evaluated on the same cases: yes (the manifest digests below are constants)
+    "train": "7e585356f71e1a171e837b8f5ac6bcf8524d1c33517b19f70a5ce25ffa3c3d8b"
+    "val": "0d43fb7fc226773a4c08d121eb1c6daaac189ee2902fe7f3a803c7a8b14e6f76"
+    "structural_holdout": "24fe3eab46adc718d1d9f2495600f43ddfb83bbc3288fd31606c17567d27c4c2"
+    "compositional_holdout": "b0f2206953cbc7c62fbef803573f1b16ef8a778c0534be26c24299febd46a3f6"
+    "depth_holdout": "9e38448953d4a6f9e565e136b9f37c045f991e36c1118eb81376f0e3a3c06244"
+    "adversarial": "491595b83b31e8675a43d460e3fc9cbd8da0935b932aaffd5838c030974c6ee2"
+  leakage audit: Leakage { duplicate_ids: 0, canonical_cross_split: 0, canonical_duplicates: 0, structural_holdout_overlap: 0, compositional_overlap: 0, depth_overlap: 0, visible_answer_leaks: 0, visible_trace_leaks: 0 }
+
+== fresh evaluation sets (fresh seed 0x7a7a28484a4b4a4b) ==
+  fresh_val        n=1000  depth 1..3 mean_ops=3.5 | overlap with train: canonical=167 structural=343 | subtree seen 44.7%
+  fresh_depth78    n=500   depth 7..8 mean_ops=23.8 | overlap with train: canonical=0 structural=0 | subtree seen 17.9%
+  fresh_combo      n=500   depth 3..4 mean_ops=11.4 | overlap with train: canonical=0 structural=0 | subtree seen 29.7%
+  fresh_shapes     n=500   depth 3..4 mean_ops=8.6 | overlap with train: canonical=0 structural=74 | subtree seen 33.5%
+
+== preference analysis (why a constant action-kind preference solves the task) ==
+  train                  states=39900  with swap=34142  (85.6%) no-target=0 only-swap-legal=0 multi-target=18309 | swaps=66198 change-progress=0 change-value=0 open-new-targets=0 swap-necessary=0
+  val                    states=4544   with swap=3862   (85.0%) no-target=0 only-swap-legal=0 multi-target=2146 | swaps=7578 change-progress=0 change-value=0 open-new-targets=0 swap-necessary=0
+  structural_holdout     states=2296   with swap=1839   (80.1%) no-target=0 only-swap-legal=0 multi-target=158 | swaps=2623 change-progress=0 change-value=0 open-new-targets=0 swap-necessary=0
+  depth_holdout          states=21497  with swap=19782  (92.0%) no-target=0 only-swap-legal=0 multi-target=16318 | swaps=105672 change-progress=0 change-value=0 open-new-targets=0 swap-necessary=0
+  adversarial            states=8949   with swap=7708   (86.1%) no-target=0 only-swap-legal=0 multi-target=5542 | swaps=22551 change-progress=0 change-value=0 open-new-targets=0 swap-necessary=0
+  fresh_val              states=3498   with swap=2516   (71.9%) no-target=0 only-swap-legal=0 multi-target=1391 | swaps=4539 change-progress=0 change-value=0 open-new-targets=0 swap-necessary=0
+  fresh_depth78          states=11880  with swap=10087  (84.9%) no-target=0 only-swap-legal=0 multi-target=8311 | swaps=52580 change-progress=0 change-value=0 open-new-targets=0 swap-necessary=0
+  fresh_combo            states=5685   with swap=5503   (96.8%) no-target=0 only-swap-legal=0 multi-target=3823 | swaps=16477 change-progress=0 change-value=0 open-new-targets=0 swap-necessary=0
+  fresh_shapes           states=4315   with swap=3657   (84.8%) no-target=0 only-swap-legal=0 multi-target=2585 | swaps=9871 change-progress=0 change-value=0 open-new-targets=0 swap-necessary=0
+
+== prefer-reduce policy (first legal target action, else Stop) ==
+  expr-b/train                  prefer-reduce 8277/8277
+  expr-b/val                    prefer-reduce 882/882
+  expr-b/structural_holdout     prefer-reduce 862/862
+  expr-b/compositional_holdout  prefer-reduce 769/769
+  expr-b/depth_holdout          prefer-reduce 993/993
+  expr-b/adversarial            prefer-reduce 958/958
+  fresh_val              prefer-reduce 1000/1000
+  fresh_depth78          prefer-reduce 500/500
+  fresh_combo            prefer-reduce 500/500
+  fresh_shapes           prefer-reduce 500/500
+
+== learned policy audit ==
+  seed 1: full 882/882  bias-only 882/882  agree 3259/4544  encoder changes the choice 1285/4544 (both still a target: 1285)  frozen-encoder+bias-only-train 882/882  bias_reduce=4.979 bias_swap=-4.979
+    fresh_val        reference 1000/1000  heuristic 1000/1000  random-legal 558/1000 (55.8%)  random-target 1000/1000  learned 1000/1000 (100.0%)  bias-only 1000/1000  | learned invalid 0 nonprogress 0 budget-out 0
+    fresh_depth78    reference 500/500  heuristic 500/500  random-legal 8/500 (1.6%)  random-target 500/500  learned 500/500 (100.0%)  bias-only 500/500  | learned invalid 0 nonprogress 0 budget-out 0
+    fresh_combo      reference 500/500  heuristic 500/500  random-legal 13/500 (2.6%)  random-target 500/500  learned 500/500 (100.0%)  bias-only 500/500  | learned invalid 0 nonprogress 0 budget-out 0
+    fresh_shapes     reference 500/500  heuristic 500/500  random-legal 83/500 (16.6%)  random-target 500/500  learned 500/500 (100.0%)  bias-only 500/500  | learned invalid 0 nonprogress 0 budget-out 0
+    randomized ids: 882/882   randomized candidate order: 882/882
+    eval 5.24 s, train 3.95 s, parameters 3110
+  seed 2: full 882/882  bias-only 882/882  agree 3211/4544  encoder changes the choice 1333/4544 (both still a target: 1333)  frozen-encoder+bias-only-train 882/882  bias_reduce=4.969 bias_swap=-4.969
+    fresh_val        reference 1000/1000  heuristic 1000/1000  random-legal 549/1000 (54.9%)  random-target 1000/1000  learned 1000/1000 (100.0%)  bias-only 1000/1000  | learned invalid 0 nonprogress 0 budget-out 0
+    fresh_depth78    reference 500/500  heuristic 500/500  random-legal 11/500 (2.2%)  random-target 500/500  learned 500/500 (100.0%)  bias-only 500/500  | learned invalid 0 nonprogress 0 budget-out 0
+    fresh_combo      reference 500/500  heuristic 500/500  random-legal 12/500 (2.4%)  random-target 500/500  learned 500/500 (100.0%)  bias-only 500/500  | learned invalid 0 nonprogress 0 budget-out 0
+    fresh_shapes     reference 500/500  heuristic 500/500  random-legal 85/500 (17.0%)  random-target 500/500  learned 500/500 (100.0%)  bias-only 500/500  | learned invalid 0 nonprogress 0 budget-out 0
+    randomized ids: 882/882   randomized candidate order: 882/882
+    eval 5.40 s, train 4.03 s, parameters 3110
+  seed 3: full 882/882  bias-only 882/882  agree 3246/4544  encoder changes the choice 1298/4544 (both still a target: 1298)  frozen-encoder+bias-only-train 882/882  bias_reduce=4.972 bias_swap=-4.972
+    fresh_val        reference 1000/1000  heuristic 1000/1000  random-legal 560/1000 (56.0%)  random-target 1000/1000  learned 1000/1000 (100.0%)  bias-only 1000/1000  | learned invalid 0 nonprogress 0 budget-out 0
+    fresh_depth78    reference 500/500  heuristic 500/500  random-legal 11/500 (2.2%)  random-target 500/500  learned 500/500 (100.0%)  bias-only 500/500  | learned invalid 0 nonprogress 0 budget-out 0
+    fresh_combo      reference 500/500  heuristic 500/500  random-legal 12/500 (2.4%)  random-target 500/500  learned 500/500 (100.0%)  bias-only 500/500  | learned invalid 0 nonprogress 0 budget-out 0
+    fresh_shapes     reference 500/500  heuristic 500/500  random-legal 87/500 (17.4%)  random-target 500/500  learned 500/500 (100.0%)  bias-only 500/500  | learned invalid 0 nonprogress 0 budget-out 0
+    randomized ids: 882/882   randomized candidate order: 882/882
+    eval 5.21 s, train 3.97 s, parameters 3110
+
+results written to r2_01b_audit.json
+exit 0

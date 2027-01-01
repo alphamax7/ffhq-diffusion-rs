@@ -25,6 +25,7 @@
 pub mod baseline;
 pub mod expr;
 pub mod expr_b;
+pub mod expr_b_audit;
 pub mod expr_learn_b;
 pub mod expr_gen;
 pub mod expr_gen_b;
