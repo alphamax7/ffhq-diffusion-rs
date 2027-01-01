@@ -7,7 +7,7 @@
 use ffhq_diffusion_rs::r01::equation::{
     apply, candidates, is_legal, Action, Kind, Side, State, Term, BUDGET,
 };
-use ffhq_diffusion_rs::r01::features::{candidate_features, state_set, state_slots};
+use ffhq_diffusion_rs::r01::features::{candidate_features, group_masks, state_set, state_slots};
 use ffhq_diffusion_rs::r01::generator::{generate_dataset, generate_split, SplitData, GENERATOR_SEED};
 use ffhq_diffusion_rs::r01::policy::{EncoderKind, Policy};
 use ffhq_diffusion_rs::r01::run::{acceptable_mask, eval_split, teacher_pairs, train_policy};
@@ -42,7 +42,8 @@ fn hand_cases_of_the_four_actions() {
     assert!(is_legal(&s, &a));
     let out = apply(&s, &a).unwrap();
     assert_eq!(out.left.len(), 1);
-    assert_eq!(out.left[0].id, 0);
+    // the combined term takes a fresh opaque id: one more than the largest id (2)
+    assert_eq!(out.left[0].id, 3);
     assert_eq!(out.left[0].coeff, Rational::from_int(10));
 
     // a pair that sums to zero is removed
@@ -257,7 +258,7 @@ fn every_reference_trace_verifies_within_the_budget() {
 #[test]
 fn the_handwritten_policy_solves_the_test_equations() {
     let ds = generate_dataset().expect("dataset");
-    let ev = eval_split(&ds.test.equations, |s| handwritten_policy(s));
+    let ev = eval_split(&ds.test.equations, |s, r| handwritten_policy(s, r));
     assert_eq!(ev.solved_equations, ds.test.equations.len());
     assert_eq!(ev.invalid_presentations, 0);
 }
@@ -326,15 +327,18 @@ fn a_training_step_reduces_the_loss_on_one_pair() {
     let ds = generate_dataset().expect("dataset");
     let eq = &ds.train.equations[0];
     let trace = reference_trace(eq).expect("trace");
-    let mask = acceptable_mask(eq).expect("mask");
+    let mask = acceptable_mask(eq, &trace[0]).expect("mask");
     assert!(mask.iter().any(|m| *m > 0.0), "the first state has an acceptable action");
-    let pair = vec![ffhq_diffusion_rs::r01::run::TrainPair { state: eq.clone(), acceptable: mask.clone() }];
+    let pair = vec![ffhq_diffusion_rs::r01::run::TrainPair {
+        state: eq.clone(),
+        remaining: 24,
+        acceptable: mask.clone(),
+    }];
     let acts = candidates(eq);
-    let _ = trace;
     for kind in [EncoderKind::Ordered, EncoderKind::Set] {
         let (policy, loss) = train_policy(kind, 1, &pair, 400, 0.01).expect("train");
         assert!(loss.is_finite(), "{:?} loss must be finite", kind);
-        let a = policy.greedy(eq).expect("greedy");
+        let a = policy.greedy(eq, 24).expect("greedy");
         let i = acts.iter().position(|c| *c == a).expect("the greedy action is a candidate");
         assert!(mask[i] > 0.0, "{:?} should pick an acceptable action after fitting one pair", kind);
     }
@@ -354,13 +358,50 @@ fn teacher_pairs_cover_the_reference_traces() {
 #[test]
 fn the_reference_solver_as_a_policy_solves_every_test_equation() {
     let ds = generate_dataset().expect("dataset");
-    let ev = eval_split(&ds.test.equations, |s| reference_next(s));
+    let ev = eval_split(&ds.test.equations, |s, r| reference_next(s));
     assert_eq!(ev.solved_equations, ds.test.equations.len());
     assert_eq!(ev.invalid_presentations, 0);
     // the rollout helper agrees with the trace
     for e in ds.test.equations.iter().take(20) {
-        let r = solver_rollout(&mut |s| reference_next(s), e);
+        let r = solver_rollout(&mut |s, _r| reference_next(s), e);
         assert!(r.success);
         assert!(r.steps <= BUDGET);
+    }
+}
+
+#[test]
+fn the_teacher_target_is_the_canonical_action_and_its_equivalent_pointers() {
+    let ds = generate_dataset().expect("dataset");
+    let eq = &ds.test.equations[0];
+    let trace = reference_trace(eq).expect("trace");
+    let mask = acceptable_mask(eq, &trace[0]).expect("mask");
+    let acts = candidates(eq);
+    let legal = acts.iter().filter(|a| is_legal(eq, a)).count();
+    let targets = mask.iter().filter(|m| **m > 0.0).count();
+    assert!(targets >= 1, "the reference action is a target");
+    assert!(targets <= legal);
+    let i = acts.iter().position(|a| *a == trace[0]).expect("the reference action is a candidate");
+    assert!(mask[i] > 0.0, "the canonical action is always a target");
+    // the amended specification: not every locally legal action is a successful target
+    assert!(targets < legal, "targets {targets} vs legal {legal}");
+    // every target is legal
+    for (k, m) in mask.iter().enumerate() {
+        if *m > 0.0 {
+            assert!(is_legal(eq, &acts[k]), "a target must be a legal action");
+        }
+    }
+}
+
+#[test]
+fn the_group_masks_partition_the_terms() {
+    let s = small_state(); // left: x:2, 3 ; right: 7
+    let (masks, counts) = group_masks(&s);
+    assert_eq!(counts, [1, 1, 0, 1], "left-var, left-const, right-var, right-const");
+    for at in 0..3usize {
+        let ones: usize = (0..4).map(|k| masks[k][at] as usize).sum();
+        assert_eq!(ones, 1, "every term belongs to exactly one group");
+    }
+    for row in masks.iter() {
+        assert_eq!(row.len(), 3);
     }
 }

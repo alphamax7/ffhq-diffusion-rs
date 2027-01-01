@@ -124,3 +124,32 @@ pub fn candidate_features(state: &State) -> (Vec<Action>, Vec<f32>) {
     }
     (acts, rows)
 }
+
+/// The four side/kind groups of a state, in the order (left-var, left-const,
+/// right-var, right-const): for each group a mask row of `n` floats (1.0 where the term
+/// belongs to the group, 0.0 otherwise) and the number of terms in it.
+///
+/// The row order matches [`state_set`] (left terms first, then right terms), so the
+/// mask row multiplies the same term rows.
+pub fn group_masks(state: &State) -> ([Vec<f32>; 4], [usize; 4]) {
+    let n = state.len();
+    let mut masks = [vec![0f32; n], vec![0f32; n], vec![0f32; n], vec![0f32; n]];
+    let mut counts = [0usize; 4];
+    let mut at = 0usize;
+    for (side, list) in [(Side::Left, &state.left), (Side::Right, &state.right)] {
+        for t in list {
+            let g = match (side, t.kind) {
+                (Side::Left, Kind::Var) => 0,
+                (Side::Left, Kind::Const) => 1,
+                (Side::Right, Kind::Var) => 2,
+                (Side::Right, Kind::Const) => 3,
+            };
+            if at < n {
+                masks[g][at] = 1.0;
+            }
+            counts[g] += 1;
+            at += 1;
+        }
+    }
+    (masks, counts)
+}

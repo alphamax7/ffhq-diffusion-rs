@@ -1,20 +1,35 @@
 //! R01 minimal pilot — the two small learned policies.
 //!
-//! Both policies share one scorer: `score(candidate) = MLP([state embedding; candidate
-//! features])`, computed as `silu(C·Wc + b_c + 1·(s·Ws + b_s)) · w_o + b_o`, and a softmax
-//! over the candidate actions of the state. They differ only in the **state encoder**:
+//! Both policies score the **same typed candidate-action interface**: for every state
+//! the candidate actions are enumerated mechanically from the current ids and the public
+//! action schema (`features::candidate_features`), each gets a feature row (action type
+//! plus the features of its one or two referenced terms), and a small scorer gives one
+//! logit per candidate:
+//!
+//! `logit(c) = silu(C·Wc + b_c + p) · w_o + b_o`, where
+//! `p = state_projection + ctx·W_x + b_s`.
+//!
+//! They differ only in the **state encoder**:
 //!
 //! * [`EncoderKind::Ordered`] — a small order-sensitive MLP over the 12 ordered slots
 //!   (48 features), so a permutation of the terms is a different input;
-//! * [`EncoderKind::Set`] — a permutation-aware set encoder: the same small MLP is
-//!   applied to every term row and the rows are mean-pooled, so any permutation of the
-//!   terms gives exactly the same embedding.
+//! * [`EncoderKind::Set`] — a permutation-aware set encoder: the same per-term MLP is
+//!   applied to every term row, the rows are pooled **separately by side and kind**
+//!   (left-var, left-const, right-var, right-const, mean over the group), and each pool
+//!   is projected by its own matrix. Any permutation of the terms gives exactly the
+//!   same four pools, so the score is equivariant to term permutation and id
+//!   reassignment.
+//!
+//! What the policy sees (amended specification §6): the term state (side, kind,
+//! coefficient), the goal type (a constant: the canonical isolated equation) and the
+//! remaining action budget. It never sees ids, roots, aggregate sums, oracle values,
+//! trace position or future actions.
 //!
 //! The tape is the framework's explicit `autograd::Graph`; the parameters are
 //! `nn::Parameter`s updated by `optim::AdamW`. The loss is `1 - p(acceptable)` where
-//! `acceptable` is the teacher-forced target set (a candidate is acceptable when the
-//! reference solver still finishes within the budget after it). The tape has no `log`
-//! op, so the negative log-likelihood is replaced by its monotone surrogate `1 - p`.
+//! `acceptable` is the teacher-forced target set (the canonical reference action and
+//! its isomorphic pointer equivalents). The tape has no `log` op, so the negative
+//! log-likelihood is replaced by its monotone surrogate `1 - p`.
 
 use crate::autograd::{Graph, Var};
 use crate::core::error::{Error, Result};
@@ -24,9 +39,9 @@ use crate::nn::Parameter;
 use crate::optim::{AdamW, AdamWConfig, Gradients};
 use crate::tensor::Tensor;
 
-use super::equation::{Action, State};
+use super::equation::{Action, State, BUDGET};
 use super::features::{
-    candidate_features, state_set, state_slots, D_C, D_T, SET_D, SLOTS,
+    candidate_features, group_masks, state_set, state_slots, D_C, D_T, SET_D, SLOTS,
 };
 
 /// Hidden width of the encoder.
@@ -35,13 +50,15 @@ pub const H_ENC: usize = 32;
 pub const S_DIM: usize = 16;
 /// Hidden width of the scorer.
 pub const H_SC: usize = 32;
+/// Number of context features (remaining budget, goal-type flag).
+pub const CTX_D: usize = 2;
 
 /// Which state encoder a policy uses.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum EncoderKind {
     /// Order-sensitive MLP over the 12 ordered slots.
     Ordered,
-    /// Permutation-aware set encoder (shared per-term MLP + mean pool).
+    /// Permutation-aware set encoder (shared per-term MLP + per-group mean pools).
     Set,
 }
 
@@ -62,7 +79,8 @@ pub struct Policy {
     b_e1: Parameter,
     w_e2: Parameter,
     b_e2: Parameter,
-    w_s: Parameter,
+    w_s: Vec<Parameter>,
+    w_x: Parameter,
     b_s: Parameter,
     w_c: Parameter,
     b_c: Parameter,
@@ -85,8 +103,14 @@ fn zeros_tensor(shape: Vec<usize>) -> Result<Tensor<'static>> {
     Tensor::from_vec(Shape::new(shape), vec![0f32; n])
 }
 
+/// The context features of a state: the remaining action budget (scaled to `[0, 1]`)
+/// and the goal type flag (always 1.0: the canonical isolated equation).
+pub fn context_features(remaining: usize) -> [f32; CTX_D] {
+    [remaining as f32 / BUDGET as f32, 1.0]
+}
+
 impl Policy {
-    /// Build a policy with deterministic uniform initialisation in `[-scale, scale]`.
+    /// Build a policy with deterministic uniform initialisation in `[-0.1, 0.1]`.
     pub fn new(kind: EncoderKind, seed: u64) -> Result<Policy> {
         let mut rng = SplitMix64::new(seed);
         let d_in = match kind {
@@ -98,13 +122,21 @@ impl Policy {
         let b_e1 = Parameter::new(zeros_tensor(vec![H_ENC])?)?;
         let w_e2 = Parameter::new(init_tensor(vec![H_ENC, S_DIM], &mut rng, scale)?)?;
         let b_e2 = Parameter::new(zeros_tensor(vec![S_DIM])?)?;
-        let w_s = Parameter::new(init_tensor(vec![S_DIM, H_SC], &mut rng, scale)?)?;
+        let n_s = match kind {
+            EncoderKind::Ordered => 1,
+            EncoderKind::Set => 4,
+        };
+        let mut w_s = Vec::with_capacity(n_s);
+        for _ in 0..n_s {
+            w_s.push(Parameter::new(init_tensor(vec![S_DIM, H_SC], &mut rng, scale)?)?);
+        }
+        let w_x = Parameter::new(init_tensor(vec![CTX_D, H_SC], &mut rng, scale)?)?;
         let b_s = Parameter::new(zeros_tensor(vec![H_SC])?)?;
         let w_c = Parameter::new(init_tensor(vec![D_C, H_SC], &mut rng, scale)?)?;
         let b_c = Parameter::new(zeros_tensor(vec![H_SC])?)?;
         let w_o = Parameter::new(init_tensor(vec![H_SC, 1], &mut rng, scale)?)?;
         let b_o = Parameter::new(zeros_tensor(vec![1])?)?;
-        Ok(Policy { kind, w_e1, b_e1, w_e2, b_e2, w_s, b_s, w_c, b_c, w_o, b_o })
+        Ok(Policy { kind, w_e1, b_e1, w_e2, b_e2, w_s, w_x, b_s, w_c, b_c, w_o, b_o })
     }
 
     /// Which encoder this policy uses.
@@ -114,18 +146,22 @@ impl Policy {
 
     /// The trainable parameters in a fixed order.
     pub fn params(&self) -> Vec<(String, Parameter)> {
-        vec![
+        let mut out = vec![
             ("e1.w".to_string(), self.w_e1.clone()),
             ("e1.b".to_string(), self.b_e1.clone()),
             ("e2.w".to_string(), self.w_e2.clone()),
             ("e2.b".to_string(), self.b_e2.clone()),
-            ("s.w".to_string(), self.w_s.clone()),
-            ("s.b".to_string(), self.b_s.clone()),
-            ("c.w".to_string(), self.w_c.clone()),
-            ("c.b".to_string(), self.b_c.clone()),
-            ("o.w".to_string(), self.w_o.clone()),
-            ("o.b".to_string(), self.b_o.clone()),
-        ]
+        ];
+        for (k, p) in self.w_s.iter().enumerate() {
+            out.push((format!("s{k}.w"), p.clone()));
+        }
+        out.push(("x.w".to_string(), self.w_x.clone()));
+        out.push(("s.b".to_string(), self.b_s.clone()));
+        out.push(("c.w".to_string(), self.w_c.clone()));
+        out.push(("c.b".to_string(), self.b_c.clone()));
+        out.push(("o.w".to_string(), self.w_o.clone()));
+        out.push(("o.b".to_string(), self.b_o.clone()));
+        out
     }
 
     /// The number of trainable scalars.
@@ -137,8 +173,9 @@ impl Policy {
         Ok(n)
     }
 
-    /// The state embedding: `[1, S_DIM]`.
-    fn encode(&self, g: &mut Graph, state: &State) -> Result<Var> {
+    /// The state pools: one `[1, S_DIM]` vector for the ordered encoder, four (one per
+    /// side/kind group) for the set encoder.
+    fn state_pools(&self, g: &mut Graph, state: &State) -> Result<Vec<Var>> {
         let w1 = self.w_e1.as_graph_leaf(g)?;
         let b1 = self.b_e1.as_graph_leaf(g)?;
         let w2 = self.w_e2.as_graph_leaf(g)?;
@@ -151,7 +188,8 @@ impl Policy {
                 let h = g.add_bias(&h, &b1)?;
                 let h = g.silu(&h)?;
                 let s = g.matmul(&h, &w2)?;
-                g.add_bias(&s, &b2)
+                let s = g.add_bias(&s, &b2)?;
+                Ok(vec![s])
             }
             EncoderKind::Set => {
                 let (feats, rows) = state_set(state);
@@ -164,20 +202,52 @@ impl Policy {
                 let h = g.add_bias(&h, &b1)?;
                 let h = g.silu(&h)?;
                 let e = g.matmul(&h, &w2)?;
-                let e = g.add_bias(&e, &b2)?;
-                // mean over the rows: a [1, rows] ones row times the [rows, S_DIM] matrix
-                let ones = Tensor::from_vec(Shape::new(vec![1, rows]), vec![1f32; rows])?;
-                let ov = g.leaf(ones, false);
-                let s = g.matmul(&ov, &e)?;
-                g.mul_scalar(&s, 1.0 / rows as f32)
+                let e = g.add_bias(&e, &b2)?; // [rows, S_DIM]
+                let (masks, counts) = group_masks(state);
+                let mut pools: Vec<Var> = Vec::with_capacity(4);
+                for k in 0..4 {
+                    let m = Tensor::from_vec(Shape::new(vec![1, rows]), masks[k].clone())?;
+                    let mv = g.leaf(m, false);
+                    let sum = g.matmul(&mv, &e)?; // [1, S_DIM], zero when the group is empty
+                    let pooled = if counts[k] == 0 {
+                        sum
+                    } else {
+                        g.mul_scalar(&sum, 1.0 / counts[k] as f32)?
+                    };
+                    pools.push(pooled);
+                }
+                Ok(pools)
             }
         }
     }
 
+    /// The pooled state contribution to the scorer: `[1, H_SC]`.
+    fn state_proj(&self, g: &mut Graph, state: &State) -> Result<Var> {
+        let pools = self.state_pools(g, state)?;
+        let mut acc: Option<Var> = None;
+        for (k, pool) in pools.iter().enumerate() {
+            let w = match self.w_s.get(k) {
+                Some(w) => w.as_graph_leaf(g)?,
+                None => return Err(Error::State("r01 policy: missing state projection".into())),
+            };
+            let p = g.matmul(pool, &w)?;
+            acc = Some(match acc.take() {
+                None => p,
+                Some(a) => g.add(&a, &p)?,
+            });
+        }
+        acc.ok_or_else(|| Error::State("r01 policy: empty state projection".into()))
+    }
+
     /// One score per candidate action of `state`: the logits `[n, 1]` and the candidate
     /// list they belong to.
-    pub fn logits(&self, g: &mut Graph, state: &State) -> Result<(Var, Vec<Action>)> {
-        let s = self.encode(g, state)?;
+    pub fn logits(
+        &self,
+        g: &mut Graph,
+        state: &State,
+        remaining: usize,
+    ) -> Result<(Var, Vec<Action>)> {
+        let s = self.state_proj(g, state)?; // [1, H_SC]
         let (acts, rows) = candidate_features(state);
         let n = acts.len();
         if n == 0 {
@@ -185,14 +255,17 @@ impl Policy {
         }
         let c = Tensor::from_vec(Shape::new(vec![n, D_C]), rows)?;
         let cv = g.leaf(c, false);
-        let ws = self.w_s.as_graph_leaf(g)?;
+        let cx = Tensor::from_vec(Shape::new(vec![1, CTX_D]), context_features(remaining).to_vec())?;
+        let cxv = g.leaf(cx, false);
+        let wx = self.w_x.as_graph_leaf(g)?;
         let bs = self.b_s.as_graph_leaf(g)?;
         let wc = self.w_c.as_graph_leaf(g)?;
         let bc = self.b_c.as_graph_leaf(g)?;
         let wo = self.w_o.as_graph_leaf(g)?;
         let bo = self.b_o.as_graph_leaf(g)?;
 
-        let p = g.matmul(&s, &ws)?;
+        let px = g.matmul(&cxv, &wx)?; // [1, H_SC]
+        let p = g.add(&s, &px)?;
         let p = g.add_bias(&p, &bs)?; // [1, H_SC]
         let u = g.matmul(&cv, &wc)?;
         let u = g.add_bias(&u, &bc)?; // [n, H_SC]
@@ -206,7 +279,7 @@ impl Policy {
         Ok((lg, acts))
     }
 
-    /// One teacher-forced training step on `(state, acceptable mask)`.
+    /// One teacher-forced training step on `(state, remaining, acceptable mask)`.
     ///
     /// Returns the loss value `1 - p(acceptable)`.
     pub fn train_step(
@@ -214,10 +287,11 @@ impl Policy {
         opt: &mut AdamW,
         params: &[(String, Parameter)],
         state: &State,
+        remaining: usize,
         acceptable: &[f32],
     ) -> Result<f32> {
         let mut g = Graph::new();
-        let (lg, acts) = self.logits(&mut g, state)?;
+        let (lg, acts) = self.logits(&mut g, state, remaining)?;
         let n = acts.len();
         if acceptable.len() != n {
             return Err(Error::Shape(format!(
@@ -240,9 +314,9 @@ impl Policy {
 
     /// Greedy action: the argmax over **all** candidates (illegal ones included, so an
     /// invalid choice stays visible in the rollout metrics).
-    pub fn greedy(&self, state: &State) -> Result<Action> {
+    pub fn greedy(&self, state: &State, remaining: usize) -> Result<Action> {
         let mut g = Graph::new();
-        let (lg, acts) = self.logits(&mut g, state)?;
+        let (lg, acts) = self.logits(&mut g, state, remaining)?;
         let vals = lg.host_data()?.to_vec();
         let mut best = 0usize;
         let mut best_v = f32::NEG_INFINITY;

@@ -4,21 +4,29 @@
 //! [`crate::r01::generator`], the supervision from the reference solver, the policies
 //! from [`crate::r01::policy`]. No test tuning: the frozen test set is used once per
 //! seed and never to choose anything.
+//!
+//! Teacher forcing (amended specification §6): the target of a state on the **canonical
+//! reference trace** is the reference action plus every legal candidate whose successor
+//! is *isomorphic* to the reference successor (same multiset of side/kind/coefficient,
+//! ignoring opaque ids) — the "equivalent pointer choices for interchangeable terms".
+//! Locally legal actions that lead somewhere else are **not** targets.
 
 use crate::core::error::{Error, Result};
 use crate::data::sampler::SplitMix64;
 
-use super::equation::{apply, candidates, is_legal, Action, State, BUDGET};
+use super::equation::{apply, candidates, is_legal, signature, Action, State, BUDGET};
 use super::generator::{Dataset, PRESENTATIONS};
 use super::policy::{make_optimizer, EncoderKind, Policy};
 use super::solver::{reference_trace, rollout, Rollout};
 
-/// One teacher-forced example: a state and its acceptable-action mask.
+/// One teacher-forced example: a state, the remaining budget and its target mask.
 pub struct TrainPair {
     /// The state.
     pub state: State,
-    /// 1.0 for every candidate action that keeps the reference solver inside the
-    /// budget (and `Stop` at the goal), else 0.0.
+    /// Actions still available before the state (`24 - step` along the reference trace).
+    pub remaining: usize,
+    /// 1.0 for the reference action and for every legal candidate whose successor is
+    /// isomorphic to the reference successor, else 0.0.
     pub acceptable: Vec<f32>,
 }
 
@@ -28,41 +36,29 @@ pub fn solver_len(state: &State) -> Option<usize> {
     reference_trace(state).map(|t| t.len())
 }
 
-/// The teacher-forced target set of `state`: every **legal** candidate whose successor
-/// the reference solver still solves inside the budget (`solver_len(next) + 1 <=
-/// solver_len(state)`), plus `Stop` at the goal.
-///
-/// The target is a set, not one action: two legal actions with the same effect are
-/// equally right, and an arbitrary tie-break by id would be label noise (ids are
-/// opaque). This is "teacher-forced valid-action supervision".
-pub fn acceptable_mask(state: &State) -> Result<Vec<f32>> {
+/// The teacher-forced target set of `state` for the canonical action `reference`:
+/// the reference action and every legal candidate whose successor state is isomorphic
+/// to `apply(state, reference)` (same side/kind/coefficient multiset, ids ignored).
+pub fn acceptable_mask(state: &State, reference: &Action) -> Result<Vec<f32>> {
     let acts = candidates(state);
-    let base = match solver_len(state) {
-        Some(l) => l,
-        None => return Ok(vec![0f32; acts.len()]),
-    };
     let mut mask = vec![0f32; acts.len()];
+    if !is_legal(state, reference) {
+        return Ok(mask);
+    }
+    let target = signature(&apply(state, reference)?);
     for (i, a) in acts.iter().enumerate() {
         if !is_legal(state, a) {
             continue;
         }
-        if *a == Action::Stop {
-            if state.is_goal() {
-                mask[i] = 1.0;
-            }
-            continue;
-        }
         let next = apply(state, a)?;
-        if let Some(l) = solver_len(&next) {
-            if l + 1 <= base {
-                mask[i] = 1.0;
-            }
+        if signature(&next) == target {
+            mask[i] = 1.0;
         }
     }
     Ok(mask)
 }
 
-/// All teacher-forced pairs of the reference traces of `equations`.
+/// All teacher-forced pairs of the canonical reference traces of `equations`.
 pub fn teacher_pairs(equations: &[State]) -> Result<Vec<TrainPair>> {
     let mut out = Vec::new();
     for eq in equations {
@@ -71,12 +67,16 @@ pub fn teacher_pairs(equations: &[State]) -> Result<Vec<TrainPair>> {
             None => continue,
         };
         let mut cur = eq.clone();
-        for action in &trace {
+        for (step, action) in trace.iter().enumerate() {
+            let acceptable = acceptable_mask(&cur, action)?;
+            out.push(TrainPair {
+                state: cur.clone(),
+                remaining: BUDGET.saturating_sub(step),
+                acceptable,
+            });
             if *action == Action::Stop {
                 break;
             }
-            let acceptable = acceptable_mask(&cur)?;
-            out.push(TrainPair { state: cur.clone(), acceptable });
             cur = apply(&cur, action)?;
         }
     }
@@ -104,6 +104,8 @@ pub struct Eval {
     pub actions_emitted: usize,
     /// Actions that were illegal.
     pub invalid_actions: usize,
+    /// Illegal actions by category: 0 none, 1 combine, 2 move, 3 scale, 4 stop.
+    pub invalid_by_kind: [usize; 5],
     /// Steps summed over all rollouts.
     pub steps_total: usize,
     /// Equations whose four presentations produced the same action-type sequence.
@@ -168,11 +170,14 @@ fn action_type(a: &Action) -> u8 {
 }
 
 /// The action-type sequence of a rollout under a policy closure.
-fn type_trace<F: FnMut(&State) -> Option<Action>>(policy: &mut F, state: &State) -> Vec<u8> {
+fn type_trace<F: FnMut(&State, usize) -> Option<Action>>(
+    policy: &mut F,
+    state: &State,
+) -> Vec<u8> {
     let mut cur = state.clone();
     let mut out = Vec::new();
-    for _ in 0..BUDGET {
-        let a = match policy(&cur) {
+    for step in 0..BUDGET {
+        let a = match policy(&cur, BUDGET - step) {
             Some(a) => a,
             None => break,
         };
@@ -198,6 +203,10 @@ fn record(ev: &mut Eval, r: &Rollout) {
     if r.invalid > 0 {
         ev.invalid_presentations += 1;
         ev.invalid_actions += 1;
+        let k = r.invalid_kind as usize;
+        if k < 5 {
+            ev.invalid_by_kind[k] += 1;
+        }
     }
     if r.premature_stop > 0 {
         ev.premature_stops += 1;
@@ -208,7 +217,10 @@ fn record(ev: &mut Eval, r: &Rollout) {
 }
 
 /// Evaluate a policy closure on the four presentations of every test equation.
-pub fn eval_test<F: FnMut(&State) -> Option<Action>>(dataset: &Dataset, mut policy: F) -> Result<Eval> {
+pub fn eval_test<F: FnMut(&State, usize) -> Option<Action>>(
+    dataset: &Dataset,
+    mut policy: F,
+) -> Result<Eval> {
     let mut ev = Eval { equations: dataset.test.equations.len(), ..Eval::default() };
     for i in 0..dataset.test.equations.len() {
         let presentations = dataset.test_presentations(i)?;
@@ -231,7 +243,10 @@ pub fn eval_test<F: FnMut(&State) -> Option<Action>>(dataset: &Dataset, mut poli
 }
 
 /// Evaluate a policy closure on one presentation of every equation of a split.
-pub fn eval_split<F: FnMut(&State) -> Option<Action>>(equations: &[State], mut policy: F) -> Eval {
+pub fn eval_split<F: FnMut(&State, usize) -> Option<Action>>(
+    equations: &[State],
+    mut policy: F,
+) -> Eval {
     let mut ev = Eval { equations: equations.len(), ..Eval::default() };
     for e in equations {
         let r = rollout(&mut policy, e);
@@ -244,7 +259,7 @@ pub fn eval_split<F: FnMut(&State) -> Option<Action>>(equations: &[State], mut p
 }
 
 /// Teacher-forced accuracy of a policy on a set of pairs: the fraction of states whose
-/// argmax action is acceptable.
+/// argmax action is an acceptable target.
 pub fn tf_accuracy(policy: &Policy, pairs: &[TrainPair]) -> Result<f64> {
     if pairs.is_empty() {
         return Ok(0.0);
@@ -252,7 +267,7 @@ pub fn tf_accuracy(policy: &Policy, pairs: &[TrainPair]) -> Result<f64> {
     let mut hit = 0usize;
     for p in pairs {
         let acts = candidates(&p.state);
-        let a = policy.greedy(&p.state)?;
+        let a = policy.greedy(&p.state, p.remaining)?;
         if let Some(i) = acts.iter().position(|c| *c == a) {
             if p.acceptable.get(i).copied().unwrap_or(0.0) > 0.0 {
                 hit += 1;
@@ -283,7 +298,7 @@ pub fn train_policy(
     for step in 0..steps {
         let i = rng.below(pairs.len());
         let p = &pairs[i];
-        let loss = policy.train_step(&mut opt, &params, &p.state, &p.acceptable)?;
+        let loss = policy.train_step(&mut opt, &params, &p.state, p.remaining, &p.acceptable)?;
         if step + 1000 >= steps {
             tail += loss as f64;
             tail_n += 1;
@@ -293,12 +308,12 @@ pub fn train_policy(
 }
 
 /// The reference-solver baseline: the deterministic solver as a policy.
-pub fn reference_policy(state: &State) -> Option<Action> {
+pub fn reference_policy(state: &State, _remaining: usize) -> Option<Action> {
     super::solver::reference_next(state)
 }
 
 /// The handwritten balancing policy.
-pub fn handwritten_policy(state: &State) -> Option<Action> {
+pub fn handwritten_policy(state: &State, _remaining: usize) -> Option<Action> {
     super::solver::handwritten_policy(state)
 }
 
@@ -314,7 +329,7 @@ impl RandomLegal {
     }
 
     /// The next action: uniformly drawn from the legal actions.
-    pub fn next(&mut self, state: &State) -> Option<Action> {
+    pub fn next(&mut self, state: &State, _remaining: usize) -> Option<Action> {
         let legal: Vec<Action> = candidates(state)
             .into_iter()
             .filter(|a| is_legal(state, a))

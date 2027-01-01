@@ -178,6 +178,40 @@ impl State {
     }
 }
 
+/// A fresh opaque id for `state`: one more than the largest id it holds.
+pub fn next_id(state: &State) -> u32 {
+    let mut m = 0u32;
+    let mut any = false;
+    for t in state.left.iter().chain(state.right.iter()) {
+        if !any || t.id > m {
+            m = t.id;
+            any = true;
+        }
+    }
+    if any {
+        m + 1
+    } else {
+        0
+    }
+}
+
+/// The id-free multiset of a state: sorted `(side, kind, num, den)`.
+///
+/// Two states with the same signature are isomorphic (they differ only in opaque ids),
+/// which is what makes two pointer choices "semantically equivalent" for teacher
+/// forcing.
+pub fn signature(state: &State) -> Vec<(u8, u8, i64, i64)> {
+    let mut out: Vec<(u8, u8, i64, i64)> = Vec::with_capacity(state.len());
+    for (side, list) in [(0u8, &state.left), (1u8, &state.right)] {
+        for t in list {
+            let k = if t.kind == Kind::Var { 0u8 } else { 1u8 };
+            out.push((side, k, t.coeff.num(), t.coeff.den()));
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
 /// Every candidate action of `state`, in a fixed order.
 ///
 /// The list includes actions that are **not legal** (a combine of two different kinds,
@@ -270,7 +304,10 @@ pub fn apply(state: &State, action: &Action) -> Result<State> {
             let sum = ta.coeff.add(tb.coeff)?;
             list.retain(|t| t.id != lo && t.id != hi);
             if sum != Rational::from_int(0) {
-                list.push(Term { id: lo, kind: ta.kind, coeff: sum });
+                // the combined term gets a fresh opaque id (the amended specification:
+                // "replace them with one term with a fresh opaque ID")
+                let fresh = next_id(state);
+                list.push(Term { id: fresh, kind: ta.kind, coeff: sum });
             }
             list.sort_unstable_by_key(|t| t.id);
             Ok(State { left, right })

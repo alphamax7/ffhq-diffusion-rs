@@ -19,7 +19,7 @@
 //! the opaque ids are reassigned, so the four are variants of one equation, not four
 //! independent equations.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::core::error::{Error, Result};
 use crate::data::sampler::SplitMix64;
@@ -42,7 +42,7 @@ pub const PRESENTATIONS: usize = 4;
 /// The aggregate identity of a generated equation.
 pub type Aggregate = (i64, i64, i64, i64);
 
-/// One generated split.
+/// One generated split, with the raw and post-rejection distribution audit.
 #[derive(Clone, Debug)]
 pub struct SplitData {
     /// The equations in generation order.
@@ -55,6 +55,18 @@ pub struct SplitData {
     pub rejected_aggregate: usize,
     /// SHA-256 of the canonical text of the split.
     pub digest: String,
+    /// Coefficient histogram of every proposal, in the order `-5,-4,-3,-2,-1,1,2,3,4,5`.
+    pub coeff_raw: [u64; 10],
+    /// Coefficient histogram of the accepted equations, same order.
+    pub coeff_kept: [u64; 10],
+    /// Net variable coefficient `A = sum(left var) - sum(right var)` of every proposal.
+    pub net_raw: BTreeMap<i64, u64>,
+    /// Net variable coefficient of the accepted equations.
+    pub net_kept: BTreeMap<i64, u64>,
+    /// Distinct aggregate tuples among the proposals.
+    pub aggregates_raw: usize,
+    /// Distinct aggregate tuples among the accepted equations.
+    pub aggregates_kept: usize,
 }
 
 impl SplitData {
@@ -113,6 +125,12 @@ pub fn generate_split(
     let mut rejected_net_zero = 0usize;
     let mut rejected_aggregate = 0usize;
     let mut guard = 0usize;
+    let mut coeff_raw = [0u64; 10];
+    let mut coeff_kept = [0u64; 10];
+    let mut net_raw: BTreeMap<i64, u64> = BTreeMap::new();
+    let mut net_kept: BTreeMap<i64, u64> = BTreeMap::new();
+    let mut agg_raw: BTreeSet<Aggregate> = BTreeSet::new();
+    let mut agg_kept: BTreeSet<Aggregate> = BTreeSet::new();
     while equations.len() < count {
         guard += 1;
         if guard > count * 200 + 1000 {
@@ -149,8 +167,16 @@ pub fn generate_split(
         let lcs: i64 = lc.iter().sum();
         let rcs: i64 = rc.iter().sum();
         let aggregate: Aggregate = (lvs, rvs, lcs, rcs);
+        let net = lvs - rvs;
 
-        if lvs - rvs == 0 {
+        // raw distribution (every proposal, before any rejection)
+        for c in lv.iter().chain(lc.iter()).chain(rv.iter()).chain(rc.iter()) {
+            coeff_raw[coeff_index(*c)] += 1;
+        }
+        *net_raw.entry(net).or_insert(0) += 1;
+        agg_raw.insert(aggregate);
+
+        if net == 0 {
             rejected_net_zero += 1;
             continue;
         }
@@ -159,6 +185,13 @@ pub fn generate_split(
             continue;
         }
         used.insert(aggregate);
+
+        // post-rejection distribution (the accepted equation)
+        for c in lv.iter().chain(lc.iter()).chain(rv.iter()).chain(rc.iter()) {
+            coeff_kept[coeff_index(*c)] += 1;
+        }
+        *net_kept.entry(net).or_insert(0) += 1;
+        agg_kept.insert(aggregate);
 
         let n = lv.len() + lc.len() + rv.len() + rc.len();
         let mut ids: Vec<u32> = (0..n as u32).collect();
@@ -185,7 +218,28 @@ pub fn generate_split(
         equations.push(State { left, right });
     }
     let digest = split_digest(&equations);
-    Ok(SplitData { equations, attempts, rejected_net_zero, rejected_aggregate, digest })
+    Ok(SplitData {
+        equations,
+        attempts,
+        rejected_net_zero,
+        rejected_aggregate,
+        digest,
+        coeff_raw,
+        coeff_kept,
+        net_raw,
+        net_kept,
+        aggregates_raw: agg_raw.len(),
+        aggregates_kept: agg_kept.len(),
+    })
+}
+
+/// The histogram slot of a coefficient in `-5..-1, 1..5`.
+fn coeff_index(c: i64) -> usize {
+    if c < 0 {
+        (c + 5) as usize
+    } else {
+        (c + 4) as usize
+    }
 }
 
 /// The canonical text of one state: terms sorted by id, `{id}{v|c}{coeff}`, sides

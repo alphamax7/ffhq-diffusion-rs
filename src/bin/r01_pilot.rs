@@ -92,7 +92,8 @@ fn eval_json(ev: &Eval) -> String {
     format!(
         "{{\"equations\":{},\"presentations\":{},\"solved_equations\":{},\"solved_presentations\":{},\
 \"invalid_presentations\":{},\"premature_stops\":{},\"budget_outs\":{},\"actions_emitted\":{},\
-\"invalid_actions\":{},\"mean_steps\":{:.4},\"solved_pct\":{:.2},\"invalid_action_rate\":{:.4},\
+\"invalid_actions\":{},\"invalid_by_kind\":[\"combine\":{},\"move\":{},\"scale\":{},\"stop\":{}],\
+\"mean_steps\":{:.4},\"solved_pct\":{:.2},\"invalid_action_rate\":{:.4},\
 \"premature_stop_rate\":{:.4},\"permutation_consistency\":{:.4}}}",
         ev.equations,
         ev.presentations,
@@ -103,6 +104,10 @@ fn eval_json(ev: &Eval) -> String {
         ev.budget_outs,
         ev.actions_emitted,
         ev.invalid_actions,
+        ev.invalid_by_kind[1],
+        ev.invalid_by_kind[2],
+        ev.invalid_by_kind[3],
+        ev.invalid_by_kind[4],
         ev.mean_steps(),
         ev.solved_pct(),
         ev.invalid_action_rate(),
@@ -130,6 +135,14 @@ fn main() -> Result<()> {
         );
     }
     println!("  test presentations per equation: {PRESENTATIONS}");
+    for (name, s) in [("train", &ds.train), ("val", &ds.val), ("test", &ds.test)] {
+        println!("  {name:<5} coeff raw  {:?}", s.coeff_raw);
+        println!("  {name:<5} coeff kept {:?}", s.coeff_kept);
+        println!(
+            "  {name:<5} net-A raw {:?} kept {:?} | distinct aggregates raw {} kept {}",
+            s.net_raw, s.net_kept, s.aggregates_raw, s.aggregates_kept
+        );
+    }
 
     // ---- 2. reference traces through the independent verifier ------------------------
     println!("\n== reference traces (independent verifier) ==");
@@ -139,12 +152,12 @@ fn main() -> Result<()> {
 
     // ---- 3. baselines on the frozen test set -----------------------------------------
     println!("\n== baselines on the frozen test set (4 presentations per equation) ==");
-    let ref_eval = eval_test(&ds, |s| reference_policy(s))?;
+    let ref_eval = eval_test(&ds, |s, r| reference_policy(s, r))?;
     eval_line("reference solver", &ref_eval);
-    let hw_eval = eval_test(&ds, |s| handwritten_policy(s))?;
+    let hw_eval = eval_test(&ds, |s, r| handwritten_policy(s, r))?;
     eval_line("handwritten", &hw_eval);
     let mut rnd = RandomLegal::new(0x5241_4E44_0001);
-    let rnd_eval = eval_test(&ds, |s| rnd.next(s))?;
+    let rnd_eval = eval_test(&ds, |s, r| rnd.next(s, r))?;
     eval_line("random legal", &rnd_eval);
 
     // ---- 4. learned policies ---------------------------------------------------------
@@ -171,6 +184,14 @@ fn main() -> Result<()> {
         ds.test.equations.len(), ds.test.attempts, ds.test.rejected_net_zero, ds.test.rejected_aggregate, ds.test.digest
     ));
     json.push_str(&format!(
+        "\"histograms\": {{\"train\": {{\"coeff_raw\": {:?}, \"coeff_kept\": {:?}, \"aggregates_raw\": {}, \"aggregates_kept\": {}}}, \
+\"val\": {{\"coeff_raw\": {:?}, \"coeff_kept\": {:?}, \"aggregates_raw\": {}, \"aggregates_kept\": {}}}, \
+\"test\": {{\"coeff_raw\": {:?}, \"coeff_kept\": {:?}, \"aggregates_raw\": {}, \"aggregates_kept\": {}}}}},\n",
+        ds.train.coeff_raw, ds.train.coeff_kept, ds.train.aggregates_raw, ds.train.aggregates_kept,
+        ds.val.coeff_raw, ds.val.coeff_kept, ds.val.aggregates_raw, ds.val.aggregates_kept,
+        ds.test.coeff_raw, ds.test.coeff_kept, ds.test.aggregates_raw, ds.test.aggregates_kept
+    ));
+    json.push_str(&format!(
         "\"reference\": {{\"train_verified\": {}, \"train_failed\": {}, \"train_max_len\": {}, \
 \"val_verified\": {}, \"val_failed\": {}, \"val_max_len\": {}, \
 \"test_verified\": {}, \"test_failed\": {}, \"test_max_len\": {}}},\n",
@@ -188,9 +209,9 @@ fn main() -> Result<()> {
             let sample = train_pairs.len().min(2000);
             let train_tf = tf_accuracy(&policy, &train_pairs[..sample])?;
             let val_tf = tf_accuracy(&policy, &val_pairs)?;
-            let train_eval = eval_split(&ds.train.equations[..500], |s| policy.greedy(s).ok());
-            let val_eval = eval_split(&ds.val.equations, |s| policy.greedy(s).ok());
-            let test_eval = eval_test(&ds, |s| policy.greedy(s).ok())?;
+            let train_eval = eval_split(&ds.train.equations[..500], |s, r| policy.greedy(s, r).ok());
+            let val_eval = eval_split(&ds.val.equations, |s, r| policy.greedy(s, r).ok());
+            let test_eval = eval_test(&ds, |s, r| policy.greedy(s, r).ok())?;
 
             println!(
                 "  {:<11} seed {seed}: params {n_params}, last loss {loss:.4}, tf-acc train {:.3} / val {:.3}",

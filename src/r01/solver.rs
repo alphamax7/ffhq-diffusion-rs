@@ -16,21 +16,54 @@ use crate::reasoning::rational::Rational;
 
 use super::equation::{Action, Kind, Side, State, Term, BUDGET};
 
-/// The two smallest ids of a same-kind pair on `list`, or `None` when no such pair exists.
+/// Exact comparison of two rationals by value.
+fn rat_lt(a: Rational, b: Rational) -> bool {
+    (a.num() as i128) * (b.den() as i128) < (b.num() as i128) * (a.den() as i128)
+}
+
+/// The same-kind pair on `list` the reference solver picks: the pair with the smallest
+/// coefficients (by value), ties broken by id.
+///
+/// The tie-break is by the *visible* coefficient values, never by the opaque id alone:
+/// an id-based choice would be unlearnable (the policy never sees ids), and equal
+/// coefficients make the two choices semantically equivalent anyway.
 fn first_same_kind_pair(list: &[Term]) -> Option<(u32, u32)> {
-    let mut best: Option<(u32, u32)> = None;
+    let mut best: Option<(Rational, Rational, u32, u32)> = None;
     for i in 0..list.len() {
         for j in (i + 1)..list.len() {
             if list[i].kind != list[j].kind {
                 continue;
             }
-            let (a, b) = (list[i].id.min(list[j].id), list[i].id.max(list[j].id));
-            if best.map(|(x, y)| (a, b) < (x, y)).unwrap_or(true) {
-                best = Some((a, b));
+            let (mut ca, mut cb) = (list[i].coeff, list[j].coeff);
+            if rat_lt(cb, ca) {
+                std::mem::swap(&mut ca, &mut cb);
+            }
+            let (mut a, mut b) = (list[i].id, list[j].id);
+            if a > b {
+                std::mem::swap(&mut a, &mut b);
+            }
+            let better = match best {
+                None => true,
+                Some((ba, bb, bia, bib)) => {
+                    if rat_lt(ca, ba) {
+                        true
+                    } else if rat_lt(ba, ca) {
+                        false
+                    } else if rat_lt(cb, bb) {
+                        true
+                    } else if rat_lt(bb, cb) {
+                        false
+                    } else {
+                        (a, b) < (bia, bib)
+                    }
+                }
+            };
+            if better {
+                best = Some((ca, cb, a, b));
             }
         }
     }
-    best
+    best.map(|(_, _, a, b)| (a, b))
 }
 
 /// The next action of the deterministic reference solver, or `None` when stuck.
@@ -47,15 +80,8 @@ pub fn reference_next(state: &State) -> Option<Action> {
             return Some(Action::Combine { side, a, b });
         }
     }
-    let left_const = state
-        .left
-        .iter()
-        .filter(|t| t.kind == Kind::Const)
-        .map(|t| t.id)
-        .min();
-    if let Some(id) = left_const {
-        return Some(Action::Move { id });
-    }
+    // the amended reference strategy: move the right variable aggregate to the left
+    // first, then the left constant aggregate to the right
     let right_var = state
         .right
         .iter()
@@ -63,6 +89,15 @@ pub fn reference_next(state: &State) -> Option<Action> {
         .map(|t| t.id)
         .min();
     if let Some(id) = right_var {
+        return Some(Action::Move { id });
+    }
+    let left_const = state
+        .left
+        .iter()
+        .filter(|t| t.kind == Kind::Const)
+        .map(|t| t.id)
+        .min();
+    if let Some(id) = left_const {
         return Some(Action::Move { id });
     }
     if state.left.len() > 1 {
@@ -121,35 +156,79 @@ pub struct Rollout {
     pub premature_stop: usize,
     /// 1 when the budget ran out, else 0.
     pub budget_out: usize,
+    /// Category of the illegal action when `invalid == 1`: 0 none, 1 combine, 2 move,
+    /// 3 scale, 4 stop.
+    pub invalid_kind: u8,
+}
+
+/// The category tag of an action: 1 combine, 2 move, 3 scale, 4 stop.
+pub fn action_tag(a: &Action) -> u8 {
+    match a {
+        Action::Combine { .. } => 1,
+        Action::Move { .. } => 2,
+        Action::Scale { .. } => 3,
+        Action::Stop => 4,
+    }
 }
 
 /// Roll a policy out from `state` under the action budget.
-pub fn rollout<F: FnMut(&State) -> Option<Action>>(policy: &mut F, state: &State) -> Rollout {
+pub fn rollout<F: FnMut(&State, usize) -> Option<Action>>(
+    policy: &mut F,
+    state: &State,
+) -> Rollout {
     let mut cur = state.clone();
     let mut steps = 0usize;
     for _ in 0..BUDGET {
-        let action = match policy(&cur) {
+        let action = match policy(&cur, BUDGET - steps) {
             Some(a) => a,
             None => {
-                return Rollout { success: false, steps, invalid: 1, premature_stop: 0, budget_out: 0 }
+                return Rollout {
+                    success: false,
+                    steps,
+                    invalid: 1,
+                    premature_stop: 0,
+                    budget_out: 0,
+                    invalid_kind: 0,
+                }
             }
         };
         steps += 1;
         if !super::equation::is_legal(&cur, &action) {
             let premature = if action == Action::Stop { 1 } else { 0 };
-            return Rollout { success: false, steps, invalid: 1, premature_stop: premature, budget_out: 0 };
+            return Rollout {
+                success: false,
+                steps,
+                invalid: 1,
+                premature_stop: premature,
+                budget_out: 0,
+                invalid_kind: action_tag(&action),
+            };
         }
         if action == Action::Stop {
-            return Rollout { success: cur.is_goal(), steps, invalid: 0, premature_stop: 0, budget_out: 0 };
+            return Rollout {
+                success: cur.is_goal(),
+                steps,
+                invalid: 0,
+                premature_stop: 0,
+                budget_out: 0,
+                invalid_kind: 0,
+            };
         }
         match super::equation::apply(&cur, &action) {
             Ok(next) => cur = next,
             Err(_) => {
-                return Rollout { success: false, steps, invalid: 1, premature_stop: 0, budget_out: 0 }
+                return Rollout {
+                    success: false,
+                    steps,
+                    invalid: 1,
+                    premature_stop: 0,
+                    budget_out: 0,
+                    invalid_kind: action_tag(&action),
+                }
             }
         }
     }
-    Rollout { success: false, steps, invalid: 0, premature_stop: 0, budget_out: 1 }
+    Rollout { success: false, steps, invalid: 0, premature_stop: 0, budget_out: 1, invalid_kind: 0 }
 }
 
 // ---- the independent verifier --------------------------------------------------------
@@ -208,6 +287,17 @@ pub fn verify_replay(start: &State, trace: &[Action]) -> Result<(Vec<VTerm>, Vec
                 if a == b {
                     return Err(Error::State(format!("verify: combine of one id at step {i}")));
                 }
+                // the fresh id the combined term will take: one more than the largest id
+                // the state held before the action (computed before the mutable borrow)
+                let mut m = 0u32;
+                let mut any = false;
+                for t in left.iter().chain(right.iter()) {
+                    if !any || t.0 > m {
+                        m = t.0;
+                        any = true;
+                    }
+                }
+                let fresh = if any { m + 1 } else { 0 };
                 let list = if side == Side::Left { &mut left } else { &mut right };
                 let ia = match v_find(list, a) {
                     Some(k) => k,
@@ -226,7 +316,7 @@ pub fn verify_replay(start: &State, trace: &[Action]) -> Result<(Vec<VTerm>, Vec
                 let mut rest: Vec<VTerm> =
                     list.iter().copied().filter(|t| t.0 != lo && t.0 != hi).collect();
                 if sum != Rational::from_int(0) {
-                    rest.push((lo, kind, sum));
+                    rest.push((fresh, kind, sum));
                 }
                 rest.sort_unstable_by_key(|t| t.0);
                 *list = rest;
