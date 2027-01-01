@@ -1,6 +1,6 @@
 # R2-06 — Report: error detection, diagnosis and repair
 
-**Task:** `reasoning/R2_06_TASK.md` (ai_research) · **Branch:** `r2-06` (from `r2-05` at `750a192`)
+**Task:** `reasoning/R2_06_TASK.md` (ai_research) · **Branch:** `r2-06` (from `r2-05` at `750a192`) · **Implementation commit:** `b2ff595`
 **Date:** 2027-01-02
 **Status: COMPLETE_EXECUTED** — implementation, tests and the experiment were all run in the
 implementation sandbox (rustc 1.101.0 from conda-forge, release profile).

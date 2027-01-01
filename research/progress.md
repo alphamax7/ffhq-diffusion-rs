@@ -17,7 +17,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-03 | done + oracle repair | compiled; 2/9 tests pass, manifest test exceeds the 300 s ceiling | **pending** (needs ≈10–20 min on one core) | PARTIAL | `6857b62` |
 | R2-04 | done | passed (8 tests, rustc 1.101.0, release) | executed (27 s) | COMPLETE_EXECUTED | `445da0b` |
 | R2-05 | done | passed (11 tests, rustc 1.101.0, release) | executed (2 min 08 s) | COMPLETE_EXECUTED | `750a192` |
-| R2-06 | done | passed (12 tests, rustc 1.101.0, release) | executed (5.3 s, 3300 traces) | COMPLETE_EXECUTED | `PENDING_HASH` |
+| R2-06 | done | passed (12 tests, rustc 1.101.0, release) | executed (5.3 s, 3300 traces) | COMPLETE_EXECUTED | `b2ff595` |
 
 ## Per-task records
 
