@@ -1,6 +1,6 @@
 # R2-05 — Report: explicit working memory and state tracking
 
-**Task:** `reasoning/R2_05_TASK.md` (ai_research) · **Branch:** `r2-05` (from `r2-04` at `8438c75`)
+**Task:** `reasoning/R2_05_TASK.md` (ai_research) · **Branch:** `r2-05` (from `r2-04` at `8438c75`) · **Implementation commit:** `750a192`
 **Date:** 2027-01-02
 **Status: COMPLETE_EXECUTED** — implementation, tests and experiment were all run in the
 implementation sandbox (rustc 1.101.0 from conda-forge, release profile).
