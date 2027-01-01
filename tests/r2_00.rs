@@ -12,8 +12,8 @@ use ffhq_diffusion_rs::r2::generator::{
     MATH_SPLITS,
 };
 use ffhq_diffusion_rs::r2::logic::{
-    self, check as lcheck, entails, is_legal as p_legal, reference_proof, Formula, ProofAction,
-    ProofState, Rule,
+    self, check as lcheck, counterexample, entails, is_legal as p_legal, reference_proof, Formula,
+    ProofAction, ProofState, Rule,
 };
 use ffhq_diffusion_rs::r2::math::{
     self, check as mcheck, Action, Kind, Side, State, Terminal, Term,
@@ -428,4 +428,61 @@ fn the_baselines_run_on_the_smoke_manifest() {
     let o = proof_rollout(&mut |st| rule_based_proof_next(st), first, 8);
     assert!(o.success, "the rule-based proof rollout is accepted by the independent checker");
     let _ = logic::proof_candidates(&first.state);
+}
+
+#[test]
+fn entailment_splits_are_balanced_and_carry_counterexamples() {
+    let m = generate_manifest().expect("manifest");
+    for s in ENTAIL_SPLITS {
+        let ex: Vec<_> = m.entail.iter().filter(|e| e.split == s).collect();
+        assert!(!ex.is_empty(), "split {s} is empty");
+        let yes = ex.iter().filter(|e| e.label).count();
+        let no = ex.len() - yes;
+        // every split holds both labels, and the split is balanced (exactly half)
+        assert!(yes > 0 && no > 0, "split {s} has one label only ({yes}/{no})");
+        assert!(
+            (yes as f64 - no as f64).abs() <= 1.0,
+            "split {s} is unbalanced: {yes} entailed vs {no} not"
+        );
+        // the label must not be predictable from the position in the split
+        let first = &ex[..ex.len() / 2];
+        assert!(
+            first.iter().any(|e| e.label) && first.iter().any(|e| !e.label),
+            "split {s}: the first half has one label only"
+        );
+        for e in &ex {
+            assert_eq!(e.label, entails(&e.premises, &e.query), "label is the truth table");
+            match (&e.witness, e.label) {
+                (None, true) => {}
+                (Some(w), false) => {
+                    assert!(
+                        e.premises.iter().all(|p| p.eval(w)),
+                        "the witness must satisfy every premise"
+                    );
+                    assert!(!e.query.eval(w), "the witness must falsify the query");
+                    assert_eq!(counterexample(&e.premises, &e.query), Some(w.clone()));
+                }
+                (w, l) => panic!("split {s}: witness/label mismatch: witness {w:?}, label {l}"),
+            }
+        }
+    }
+    // depth: the depth holdout asks deeper questions than the train split on average
+    let mean_depth = |split: &str| -> f64 {
+        let ex: Vec<_> = m.entail.iter().filter(|e| e.split == split).collect();
+        ex.iter().map(|e| e.difficulty as f64).sum::<f64>() / ex.len() as f64
+    };
+    assert!(
+        mean_depth("depth_holdout") > mean_depth("train"),
+        "depth_holdout mean query depth {} vs train {}",
+        mean_depth("depth_holdout"),
+        mean_depth("train")
+    );
+    // the adversarial split carries more premises than the train split
+    let mean_premises = |split: &str| -> f64 {
+        let ex: Vec<_> = m.entail.iter().filter(|e| e.split == split).collect();
+        ex.iter().map(|e| e.premises.len() as f64).sum::<f64>() / ex.len() as f64
+    };
+    assert!(mean_premises("adversarial") > mean_premises("train"));
+    // a validation split exists and is balanced too
+    assert_eq!(m.entail.iter().filter(|e| e.split == "val").count(), 100);
 }

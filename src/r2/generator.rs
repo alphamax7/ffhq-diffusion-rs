@@ -44,12 +44,12 @@ pub const MATH_SPLITS: [&str; 5] = [
     "adversarial",
 ];
 /// Split names of the entailment tasks.
-pub const ENTAIL_SPLITS: [&str; 4] = ["train", "structural_holdout", "depth_holdout", "adversarial"];
+pub const ENTAIL_SPLITS: [&str; 5] = ["train", "val", "structural_holdout", "depth_holdout", "adversarial"];
 
 /// Split sizes of the smoke manifest.
 pub const MATH_SIZES: [usize; 5] = [300, 100, 100, 100, 100];
 /// Entailment split sizes.
-pub const ENTAIL_SIZES: [usize; 4] = [300, 100, 100, 100];
+pub const ENTAIL_SIZES: [usize; 5] = [300, 100, 100, 100, 100];
 /// Proof-task size (train only).
 pub const PROOF_SIZE: usize = 100;
 
@@ -94,6 +94,9 @@ pub struct EntailExample {
     pub query: Formula,
     /// The hidden label (truth-table entailment).
     pub label: bool,
+    /// For a negative example: a valuation that satisfies every premise and falsifies
+    /// the query (a counterexample witness). `None` for an entailed example.
+    pub witness: Option<BTreeMap<u32, bool>>,
     /// Semantic fingerprint.
     pub semantic_fp: String,
     /// Structural fingerprint.
@@ -331,16 +334,123 @@ fn entail_structural_fp(premises: &[Formula], query: &Formula) -> String {
     format!("p{}d{}", premises.len(), query.depth())
 }
 
+/// Build one candidate entailment task that is meant to have the label `want`.
+///
+/// The families are explicit reasoning patterns, positive and negative:
+///
+/// * positives: modus ponens, conjunction introduction/elimination, disjunction
+///   syllogism, modus tollens, implication chain, biconditional, weakening,
+///   contraposition and exportation (the last two only in `structural_holdout`);
+/// * negatives: the near misses of the same families (negated conclusion, missing
+///   premise, wrong projection, denying the antecedent, chain without its base,
+///   biconditional without its premise, the converse) — each is a counterexample task.
+///
+/// The returned pair is only a candidate: the caller recomputes the truth-table label
+/// and rejects it when it does not match `want` (this also removes vacuous cases where
+/// the premises are unsatisfiable).
+fn gen_entail_pair(rng: &mut SplitMix64, split: &str, want: bool) -> (Vec<Formula>, Formula) {
+    let atoms = 3usize;
+    let d = if split == "depth_holdout" { 2 } else { 1 };
+    let a = rand_formula(rng, d, atoms, false);
+    let b = rand_formula(rng, d, atoms, false);
+    let c = rand_formula(rng, d, atoms, false);
+    let e = if split == "depth_holdout" {
+        // the depth holdout asks about a deeper formula
+        rand_formula(rng, 3, atoms, false)
+    } else {
+        rand_formula(rng, d, atoms, false)
+    };
+    let imp = |x: &Formula, y: &Formula| Formula::Implies(Box::new(x.clone()), Box::new(y.clone()));
+    let neg = |x: &Formula| Formula::Not(Box::new(x.clone()));
+    let and = |x: &Formula, y: &Formula| Formula::And(Box::new(x.clone()), Box::new(y.clone()));
+    let or = |x: &Formula, y: &Formula| Formula::Or(Box::new(x.clone()), Box::new(y.clone()));
+    let iff = |x: &Formula, y: &Formula| Formula::Iff(Box::new(x.clone()), Box::new(y.clone()));
+
+    let pair = match split {
+        "structural_holdout" => {
+            // families whose query shape never appears in train: contraposition and
+            // exportation (and their converses)
+            match (want, rng.below(2)) {
+                (true, 0) => (vec![imp(&a, &b)], imp(&neg(&b), &neg(&a))),
+                (true, _) => (vec![imp(&and(&a, &b), &c)], imp(&a, &imp(&b, &c))),
+                (false, 0) => (vec![imp(&a, &b)], imp(&neg(&a), &neg(&b))),
+                (false, _) => (vec![imp(&a, &imp(&b, &c))], imp(&and(&a, &b), &c)),
+            }
+        }
+        "depth_holdout" => {
+            // a four-link chain: the base and three implications
+            if want {
+                (vec![imp(&a, &b), imp(&b, &c), imp(&c, &e), a.clone()], e.clone())
+            } else {
+                (vec![imp(&a, &b), imp(&b, &c), imp(&c, &e)], e.clone())
+            }
+        }
+        _ => {
+            let core = match (want, rng.below(8)) {
+                (true, 0) => (vec![imp(&a, &b), a.clone()], b.clone()),
+                (true, 1) => (vec![a.clone(), b.clone()], and(&a, &b)),
+                (true, 2) => (vec![and(&a, &b)], a.clone()),
+                (true, 3) => (vec![or(&a, &b), neg(&a)], b.clone()),
+                (true, 4) => (vec![imp(&a, &b), neg(&b)], neg(&a)),
+                (true, 5) => (vec![imp(&a, &b), imp(&b, &c), a.clone()], c.clone()),
+                (true, 6) => (vec![iff(&a, &b), a.clone()], b.clone()),
+                (true, _) => (vec![a.clone()], or(&a, &b)),
+                (false, 0) => (vec![imp(&a, &b), a.clone()], neg(&b)),
+                (false, 1) => (vec![a.clone()], and(&a, &b)),
+                (false, 2) => (vec![and(&a, &b)], c.clone()),
+                (false, 3) => (vec![or(&a, &b)], b.clone()),
+                (false, 4) => (vec![imp(&a, &b), neg(&a)], neg(&b)),
+                (false, 5) => (vec![imp(&a, &b), imp(&b, &c)], c.clone()),
+                (false, 6) => (vec![iff(&a, &b)], a.clone()),
+                (false, _) => (vec![imp(&a, &b)], imp(&b, &a)),
+            };
+            if split == "adversarial" {
+                let mut ps = core.0;
+                // one or two irrelevant premises over fresh atoms (3..5) the task never uses
+                let extra = 1 + rng.below(2);
+                for _ in 0..extra {
+                    let d1 = Formula::Atom(3 + rng.below(3) as u32);
+                    let d2 = Formula::Atom(3 + rng.below(3) as u32);
+                    let noise = match rng.below(3) {
+                        0 => d1,
+                        1 => imp(&d1, &d2),
+                        _ => or(&d1, &neg(&d2)),
+                    };
+                    ps.push(noise);
+                }
+                (ps, core.1)
+            } else {
+                core
+            }
+        }
+    };
+    pair
+}
+
+/// Deterministic Fisher-Yates shuffle.
+fn shuffle<T>(rng: &mut SplitMix64, xs: &mut [T]) {
+    for i in (1..xs.len()).rev() {
+        let j = rng.below(i + 1);
+        xs.swap(i, j);
+    }
+}
+
 /// Generate one entailment split deterministically.
+///
+/// Every split is exactly balanced: the desired label alternates, the truth table decides
+/// the actual label (a mismatch is rejected), and the finished list is shuffled so the
+/// label is not correlated with the example index. A negative example carries a
+/// counterexample witness: a valuation that satisfies every premise and falsifies the
+/// query.
 pub fn generate_entail_split(
     split: &str,
     count: usize,
     used: &mut BTreeSet<String>,
     rng: &mut SplitMix64,
 ) -> Result<Vec<EntailExample>> {
-    let mut out = Vec::with_capacity(count);
+    let mut out: Vec<EntailExample> = Vec::with_capacity(count);
     let mut attempts = 0usize;
-    let cap = count * 400 + 1000;
+    let cap = count * 2000 + 2000;
     while out.len() < count {
         attempts += 1;
         if attempts > cap {
@@ -349,66 +459,44 @@ pub fn generate_entail_split(
                 out.len()
             )));
         }
-        let atoms = 3usize;
-        let (premises, query) = match split {
-            "structural_holdout" => {
-                // queries over iff / not only
-                let a = rand_formula(rng, 1, atoms, false);
-                let b = rand_formula(rng, 1, atoms, false);
-                let q = if rng.below(2) == 0 {
-                    Formula::Iff(Box::new(a.clone()), Box::new(b.clone()))
-                } else {
-                    Formula::Not(Box::new(a.clone()))
-                };
-                (vec![a, b], q)
-            }
-            "depth_holdout" => {
-                let a = rand_formula(rng, 1, atoms, false);
-                let b = rand_formula(rng, 2, atoms, false);
-                let q = rand_formula(rng, 3, atoms, false);
-                (vec![a, Formula::Implies(Box::new(b.clone()), Box::new(q.clone())), b], q)
-            }
-            "adversarial" => {
-                // the train-style task plus one or two irrelevant premises
-                let a = rand_formula(rng, 1, atoms, false);
-                let b = rand_formula(rng, 1, atoms, false);
-                let q = Formula::Implies(Box::new(a.clone()), Box::new(b.clone()));
-                let mut ps = vec![a, q.clone()];
-                let extra = 1 + rng.below(2);
-                for _ in 0..extra {
-                    ps.push(rand_formula(rng, 1, atoms, false));
-                }
-                (ps, b)
-            }
-            _ => {
-                let a = rand_formula(rng, 1, atoms, false);
-                let b = rand_formula(rng, 1, atoms, false);
-                match rng.below(4) {
-                    0 => (vec![Formula::Implies(Box::new(a.clone()), Box::new(b.clone())), a], b),
-                    1 => (vec![Formula::And(Box::new(a.clone()), Box::new(b.clone()))], a),
-                    2 => (vec![a.clone()], Formula::Not(Box::new(a))),
-                    _ => (vec![a.clone(), b.clone()], Formula::And(Box::new(a), Box::new(b))),
-                }
-            }
-        };
+        // the desired label alternates over the *accepted* examples, so the split is
+        // exactly balanced regardless of how many attempts were rejected
+        let want = out.len() % 2 == 0;
+        let (premises, query) = gen_entail_pair(rng, split, want);
         let label = entails(&premises, &query);
+        if label != want {
+            continue;
+        }
         let fp = entail_semantic_fp(&premises, &query);
         if used.contains(&fp) {
             continue;
         }
         used.insert(fp.clone());
+        let witness = if label {
+            None
+        } else {
+            match super::logic::counterexample(&premises, &query) {
+                Some(w) => Some(w),
+                None => continue,
+            }
+        };
         let structural_fp = entail_structural_fp(&premises, &query);
         let difficulty = query.depth();
         out.push(EntailExample {
-            id: format!("entail/{split}/{:04}", out.len()),
+            id: String::new(),
             split: split.to_string(),
             premises,
             query,
             label,
+            witness,
             semantic_fp: fp,
             structural_fp,
             difficulty,
         });
+    }
+    shuffle(rng, &mut out);
+    for (i, e) in out.iter_mut().enumerate() {
+        e.id = format!("entail/{split}/{i:04}");
     }
     Ok(out)
 }

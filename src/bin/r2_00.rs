@@ -115,9 +115,15 @@ fn main() -> Result<()> {
         let ex: Vec<_> = m.entail.iter().filter(|e| e.split == s).cloned().collect();
         let r = eval_entail_reference(&ex);
         let rnd = eval_entail_random(&ex, 0x454E54_0001);
+        let yes = ex.iter().filter(|e| e.label).count();
+        let no = ex.len() - yes;
+        let maj_correct = yes.max(no);
+        let maj_acc = if ex.is_empty() { 0.0 } else { maj_correct as f64 / ex.len() as f64 };
         println!(
-            "  entail/{s:<22} truth-table {}/{} ({:.1}%)  random {}/{} ({:.1}%)",
-            r.correct, r.tasks, r.accuracy() * 100.0, rnd.correct, rnd.tasks, rnd.accuracy() * 100.0
+            "  entail/{s:<22} truth-table {}/{} ({:.1}%)  random {}/{} ({:.1}%)  majority-class {}/{} ({:.1}%)",
+            r.correct, r.tasks, r.accuracy() * 100.0,
+            rnd.correct, rnd.tasks, rnd.accuracy() * 100.0,
+            maj_correct, ex.len(), maj_acc * 100.0
         );
         for (name, mm) in [("truth_table", &r), ("random", &rnd)] {
             entail_rows.push(format!(
@@ -125,6 +131,10 @@ fn main() -> Result<()> {
                 mm.tasks, mm.correct, mm.accuracy(), mm.entailed
             ));
         }
+        entail_rows.push(format!(
+            "{{\"split\": \"{s}\", \"baseline\": \"majority_class\", \"tasks\": {}, \"correct\": {maj_correct}, \"accuracy\": {maj_acc:.4}, \"entailed\": {yes}}}",
+            ex.len()
+        ));
     }
     json.push_str(&format!("\"entail\": [{}],\n", entail_rows.join(", ")));
 

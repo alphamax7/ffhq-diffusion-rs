@@ -288,6 +288,24 @@ pub fn entails(premises: &[Formula], query: &Formula) -> bool {
     true
 }
 
+/// A counterexample to entailment: a valuation that satisfies every premise and
+/// falsifies the query. `None` when the query is entailed (over the finite atom set).
+pub fn counterexample(premises: &[Formula], query: &Formula) -> Option<BTreeMap<u32, bool>> {
+    let mut atoms: BTreeSet<u32> = query.atoms();
+    for p in premises {
+        for a in p.atoms() {
+            atoms.insert(a);
+        }
+    }
+    let list: Vec<u32> = atoms.into_iter().collect();
+    for v in valuations(&list) {
+        if premises.iter().all(|p| p.eval(&v)) && !query.eval(&v) {
+            return Some(v);
+        }
+    }
+    None
+}
+
 // ---- proof calculus ------------------------------------------------------------------
 
 /// The proof rules of the first slice.
