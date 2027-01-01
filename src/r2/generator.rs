@@ -207,7 +207,7 @@ fn math_structural_fp(state: &State) -> String {
     format!("lv{lv}lc{lc}rv{rv}rc{rc}")
 }
 
-fn math_config(split: &str) -> (usize, usize, usize, usize, usize, bool) {
+fn math_config(split: &str) -> (usize, usize, usize, usize, i64, bool) {
     // (lv_max, lc_max, rv_max, rc_max, coeff hi, rational coefficients)
     match split {
         "train" => (2, 2, 2, 2, 6, false),
