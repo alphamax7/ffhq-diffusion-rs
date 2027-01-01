@@ -2,8 +2,9 @@
 
 **Task:** `research/framework/tasks/F12_MIGRATE_EXISTING_MODELS.md`
 **Layer:** L9 — migrated model families.
-**Status:** family 1 of 5 migrated (`models::mlp::TinyMlp`); families 2–5 not started, legacy
-implementations untouched and still the ones the binaries use.
+**Status:** families 1 and 3 of 5 migrated (`models::mlp::TinyMlp`, `models::jepa::JepaPredictor` +
+`functional::cosine_loss`); families 2, 4 and 5 not started, legacy implementations
+untouched and still the ones the binaries use.
 
 ---
 
@@ -25,7 +26,7 @@ public APIs, and every binary keeps using them.
 | --- | --- | --- | --- |
 | 1. Tiny MLP example | `jepa::predictor::JepaPredictor` — reference oracle only | `models::mlp::TinyMlp` | **migrated**, evidence `tests/models_mlp.rs` |
 | 2. LLM decoder components and model | `src/llm.rs`, `src/llm_model.rs` | — | not started (blocker §7) |
-| 3. JEPA predictor/loss | `src/jepa/*` | — | not started (host, feasible next) |
+| 3. JEPA predictor/loss | `src/jepa/*` | `models::jepa::JepaPredictor`, `functional::cosine_loss` | **migrated**, evidence `tests/models_jepa.rs` |
 | 4. U-Net / diffusion | `src/unet.rs` | — | not started (blocker §7) |
 | 5. K2 models (CLN-0, looped, deep) | `src/k2/model.rs` | — | not started (host, feasible) |
 
@@ -129,6 +130,99 @@ cargo test --test models_mlp -- --nocapture
 cargo run  --example tiny_mlp
 ```
 
+## 4a. Family 3 — the JEPA predictor and cosine loss
+
+The legacy host predictor `crate::jepa::predictor::JepaPredictor` is
+`silu(x W1 + b1) W2 + b2` with `in_dim == out_dim == d` (it maps a hidden state back
+into the same embedding space). The framework version is the same two-layer MLP on the
+F06 layers:
+
+```rust
+use ffhq_diffusion_rs::models::jepa::{JepaPredictor, JepaPredictorConfig};
+use ffhq_diffusion_rs::nn::named_parameters;
+
+let cfg = JepaPredictorConfig::new(4, 8, 7);   // d, hidden, seed
+let model = JepaPredictor::new(cfg)?;          // a Module + Layer
+let params = named_parameters(&model)?;        // net.0.weight, net.0.bias, net.2.weight, net.2.bias
+```
+
+The loss half of the family is the functional cosine loss, which is the framework home
+for losses (alongside `mse_loss` and `cross_entropy`):
+
+```rust
+use ffhq_diffusion_rs::functional as F;
+
+let loss = F::cosine_loss(out.tensor(), &target)?;   // mean 1 - cos, rank-0
+let dpred = F::cosine_loss_grad(out.tensor(), &target)?;  // d loss / d pred, [rows, d]
+g.backward_with_grad(&out, &dpred)?;                 // seed the tape with the analytic grad
+```
+
+The legacy free functions (`jepa::loss::cosine_loss` / `cosine_loss_grad`, and the
+combined `jepa::jepa_term`) stay in place as the reference the parity tests compare
+against; the legacy `JepaPredictor` is unchanged.
+
+### 4a.1 API
+
+| item | meaning |
+| --- | --- |
+| `JepaPredictorConfig { d, hidden, seed }` | plain config value; never in `named_state`. `validate()` rejects a zero width with `Error::Shape` |
+| `JepaPredictor::new(cfg) -> Result<JepaPredictor>` | deterministic init: `Linear` weights uniform in `[-1/√fan_in, 1/√fan_in)`, biases zero; layer 1 from `seed`, layer 2 from `seed + 1` |
+| `JepaPredictor::forward_var(&mut ForwardCtx, &Var) -> Result<Var>` | also the `Layer` impl; input `[rows, d]` → output `[rows, d]` |
+| `JepaPredictor::parameters() / n_params() / flat_parameters() / set_flat_parameters(&[f32])` | as for `TinyMlp`; a wrong length is `Error::Shape` and writes nothing |
+| `functional::cosine_loss(pred, target) -> Result<Tensor>` | rank-0 mean `1 − cos`; `f64` accumulation, `1e-12` clamp (bit-identical to the legacy) |
+| `functional::cosine_loss_grad(pred, target) -> Result<Tensor>` | `[rows, d]` gradient wrt `pred` (target stop-grad) |
+| `Module for JepaPredictor` | `module_type() == "JepaPredictor"`, one child `net` (`Sequential`), its own `ModeCell` |
+
+### 4a.2 State names and shapes
+
+```text
+net.0.weight  [d, hidden]
+net.0.bias    [hidden]
+net.2.weight  [hidden, d]
+net.2.bias    [d]
+```
+
+`net.1` is the parameterless `Silu`. That traversal order is the flat order and is the
+legacy `JepaPredictor::to_flat` order (`w1, b1, w2, b2`).
+
+### 4a.3 Parity evidence (family 3)
+
+All in `tests/models_jepa.rs`, host (CPU), deterministic, against the **unchanged**
+legacy `jepa::predictor::JepaPredictor`, `jepa::loss::cosine_loss` / `cosine_loss_grad`
+and `jepa::jepa_term` on identical weights.
+
+| what | test | reference | tolerance |
+| --- | --- | --- | --- |
+| forward output | `forward_parity_with_the_legacy_jepa_predictor` | `JepaPredictor::forward` | 1e-5 |
+| loss | `loss_parity_with_the_legacy_cosine_loss` | `jepa::loss::cosine_loss` | bit-identical (`to_bits`) |
+| loss gradient | `loss_parity_with_the_legacy_cosine_loss` | `jepa::loss::cosine_loss_grad` | bit-identical |
+| loss-gradient correctness | `the_functional_cosine_loss_grad_matches_finite_differences` | central differences | 2% of the directional norm |
+| gradients (all four tensors) | `gradient_parity_with_the_legacy_jepa_backward` | `JepaPredictor::backward` with `dy = cosine_loss_grad` | 1e-5 |
+| full JEPA term (loss, dh, dparams) | `jepa_term_parity_with_the_legacy_term` | `jepa::jepa_term` | loss bit-identical; dh/dparams 1e-5 |
+| optimizer update | `optimizer_update_parity_against_a_manual_adamw_reference` | legacy predictor + AdamW formula, 5 steps | 2e-5 weights, 1e-5 loss |
+| checkpoint round-trip | `a_checkpoint_round_trip_reproduces_the_forward_and_the_loss_exactly` | `Checkpoint::write_to` → `read_from` → `load_state_into(strict)` | bit-identical (`==`) |
+| training | `the_predictor_trains_and_the_cosine_loss_falls` | — | cosine loss < 0.5 × initial after 200 AdamW steps |
+| state names / shapes | `the_model_names_its_parameters_like_the_traversal_specifies` | the F04 traversal | exact |
+| determinism / bad config | `two_builds_from_one_config_are_identical_and_a_zero_width_is_an_error` | — | exact |
+| errors | `a_wrong_input_rank_or_width_is_a_structured_error_not_a_panic` | — | `Err`, nothing written |
+
+**Known nondeterminism:** none (host only, no RNG at forward time, no threading). The
+1e-5 tolerances are the cost of two arithmetic orders (framework `matmul` vs the legacy
+row loop), not of nondeterminism; the loss itself is compared bit for bit.
+
+**Reproduce:**
+
+```bash
+cargo test --test models_jepa -- --nocapture
+cargo run  --example jepa_predictor
+```
+
+**Note on the tape.** The F03 tape has no differentiable row-norm (`sqrt`) op, so the
+cosine loss is not a tape node: the loss value comes from `functional::cosine_loss` and
+its analytic gradient `functional::cosine_loss_grad` seeds `Graph::backward_with_grad`.
+That is the same shape as the legacy `jepa_term` (loss + `dpred` → predictor backward)
+and it is what the parity tests exercise.
+
 ## 5. What this layer is not
 
 * **not a rewrite.** No legacy model file is modified by family 1; the legacy models stay
@@ -146,9 +240,13 @@ The model contributes its tensors with `Checkpoint::from_module(&model)`; the co
 in the checkpoint's `config` section as plain `key=value` text (`model`, `in_dim`,
 `hidden_dim`, `out_dim`), never mixed with the learned tensors (F10). A restore builds the
 same architecture from that config and then calls `load_state_into(..., &LoadOptions::strict())`,
-so a missing or unexpected key is an error rather than a silent partial load.
+so a missing or unexpected key is an error rather than a silent partial load. For
+`JepaPredictor` the config keys are `model=JepaPredictor`, `d` and `hidden`.
 
 ## 7. Blockers for the remaining families
+
+Family 3 (JEPA predictor/loss) is migrated — see §4a; the blocker that used to be recorded
+here is resolved by the `functional::cosine_loss` / `cosine_loss_grad` pair.
 
 * **Family 2 (LLM decoder) and family 4 (U-Net/diffusion)** — both are *device-resident*:
   `llm_model.rs` and `unet.rs` keep their weights in `gpu::Buffer`s and run PTX kernels
@@ -160,16 +258,6 @@ so a missing or unexpected key is an error rather than a silent partial load.
   cannot even be measured here: the scheduled environment has no GPU, so any GPU parity run
   would be SKIPPED (requires the user's RTX 3050; command for the user:
   `cargo test --release --test llm_model -- --nocapture` / `cargo test --release --test unet -- --nocapture`).
-* **Family 3 (JEPA predictor/loss)** — host maths (`src/jepa/predictor.rs` works on
-  `Vec<f32>`), so the *predictor* is migratable without a device path: it is the same
-  `silu(x W1 + b1) W2 + b2` shape as `TinyMlp` with `in_dim == out_dim == d`. The *loss* is
-  the harder half: `jepa::loss::cosine_loss` is a per-row `1 - dot/(|p||t|)` computed in
-  `f64` with a `max(1e-12)` clamp, and the F03/F06 tape has no differentiable row-norm
-  (`sqrt`) op — `Graph::rms_norm` is `x/sqrt(mean(x²)+eps)`, a different formula, so using
-  it would change the numbers and break parity. Migrating the loss faithfully therefore
-  needs a new differentiable row-norm op in the autograd layer, with the exact `f64` clamp
-  semantics of `cosine_loss` / `cosine_loss_grad`. That is the first thing the next
-  invocation has to decide before family 3 can be committed.
 * **Family 5 (K2 models)** — `src/k2/model.rs` is host maths with its own flat parameter
   vector and analytic backward; migratable, and the historical artifacts
   (`k2/*.json`, `k2/PROTOCOL.md`, the manifest SHA-256) must stay untouched by the migration.

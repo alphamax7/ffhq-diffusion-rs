@@ -167,3 +167,98 @@ pub fn mse_loss_grad(a: &Tensor<'_>, b: &Tensor<'_>) -> Result<Tensor<'static>> 
     let out: Vec<f32> = x.iter().zip(y).map(|(&p, &q)| (p - q) * k).collect();
     from_host(a.shape().clone(), out)
 }
+
+/// Shared shape validation for the two cosine-loss ops: two rank-2 tensors of the same
+/// shape `[rows, d]`, neither axis empty.
+fn cosine_shape(
+    pred: &Tensor<'_>,
+    target: &Tensor<'_>,
+    op: &str,
+) -> Result<(usize, usize)> {
+    if pred.rank() != 2 || target.rank() != 2 {
+        return Err(Error::Shape(format!(
+            "{op}: both operands must be rank 2 [rows, d], got {} and {}",
+            pred.shape(),
+            target.shape()
+        )));
+    }
+    if pred.shape() != target.shape() {
+        return Err(Error::Shape(format!(
+            "{op}: shapes must match, got {} and {}",
+            pred.shape(),
+            target.shape()
+        )));
+    }
+    let dims = pred.shape().as_slice();
+    let (rows, d) = (dims[0], dims[1]);
+    if rows == 0 || d == 0 {
+        return Err(Error::Shape(format!(
+            "{op}: empty tensor {}",
+            pred.shape()
+        )));
+    }
+    Ok((rows, d))
+}
+
+/// Mean cosine distance `1 − cos(pred, target)` over the rows of two `[rows, d]`
+/// tensors, as a rank-0 tensor.
+///
+/// Mirrors the legacy `crate::jepa::loss::cosine_loss` bit for bit: the per-row dot
+/// product and the two squared norms are accumulated in `f64`, the denominator is
+/// `(|pred| · |target|).max(1e-12)`, and the mean is `(1/rows) Σ (1 − dot/denom)`.
+/// The target is a constant (stop-gradient); [`cosine_loss_grad`] is the gradient with
+/// respect to `pred`.
+///
+/// Contract: both operands rank 2 with the same shape `[rows, d]`; a wrong rank, a
+/// shape mismatch or an empty tensor is [`Error::Shape`]; host tensors only (a device
+/// tensor is [`Error::Unsupported`], no implicit download).
+pub fn cosine_loss(pred: &Tensor<'_>, target: &Tensor<'_>) -> Result<Tensor<'static>> {
+    let (rows, d) = cosine_shape(pred, target, "cosine_loss")?;
+    let p = host_data(pred, "cosine_loss")?;
+    let t = host_data(target, "cosine_loss")?;
+    let mut acc = 0f64;
+    for r in 0..rows {
+        let (pr, tr) = (&p[r * d..(r + 1) * d], &t[r * d..(r + 1) * d]);
+        let (mut dot, mut np, mut nt) = (0f64, 0f64, 0f64);
+        for j in 0..d {
+            let (a, b) = (pr[j] as f64, tr[j] as f64);
+            dot += a * b;
+            np += a * a;
+            nt += b * b;
+        }
+        let denom = (np.sqrt() * nt.sqrt()).max(1e-12);
+        acc += 1.0 - dot / denom;
+    }
+    from_host(Shape::scalar(), vec![(acc / rows.max(1) as f64) as f32])
+}
+
+/// The gradient of [`cosine_loss`] with respect to `pred`, shape `[rows, d]`.
+///
+/// For one row: `d(1 − cos)/dp = c · p / |p|² − t / (|p| · |t|)` with `c = cos(p, t)`,
+/// divided by `rows`. Accumulated in `f64` and cast to `f32`, exactly as
+/// `crate::jepa::loss::cosine_loss_grad`. The target is treated as a constant.
+pub fn cosine_loss_grad(pred: &Tensor<'_>, target: &Tensor<'_>) -> Result<Tensor<'static>> {
+    let (rows, d) = cosine_shape(pred, target, "cosine_loss_grad")?;
+    let p = host_data(pred, "cosine_loss_grad")?;
+    let t = host_data(target, "cosine_loss_grad")?;
+    let inv_rows = 1.0 / rows.max(1) as f64;
+    let mut g = vec![0f32; rows * d];
+    for r in 0..rows {
+        let (pr, tr) = (&p[r * d..(r + 1) * d], &t[r * d..(r + 1) * d]);
+        let (mut dot, mut np, mut nt) = (0f64, 0f64, 0f64);
+        for j in 0..d {
+            let (a, b) = (pr[j] as f64, tr[j] as f64);
+            dot += a * b;
+            np += a * a;
+            nt += b * b;
+        }
+        let np = np.sqrt().max(1e-12);
+        let nt = nt.sqrt().max(1e-12);
+        let c = dot / (np * nt);
+        for j in 0..d {
+            let v = c * (pr[j] as f64) / (np * np) - (tr[j] as f64) / (np * nt);
+            g[r * d + j] = (v * inv_rows) as f32;
+        }
+    }
+    from_host(pred.shape().clone(), g)
+}

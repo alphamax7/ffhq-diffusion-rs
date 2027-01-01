@@ -9,7 +9,7 @@
 //! | --- | --- | --- | --- |
 //! | 1. tiny MLP example | `jepa::predictor::JepaPredictor` (reference oracle only) | `models::mlp::TinyMlp` | migrated, parity in `tests/models_mlp.rs` |
 //! | 2. LLM decoder components and model | `src/llm.rs`, `src/llm_model.rs` | — | not started |
-//! | 3. JEPA predictor/loss | `src/jepa/*` | — | not started |
+//! | 3. JEPA predictor/loss | `src/jepa/*` | `models::jepa::JepaPredictor` (+ `functional::cosine_loss`) | migrated, parity in `tests/models_jepa.rs` |
 //! | 4. U-Net / diffusion | `src/unet.rs` | — | not started |
 //! | 5. K2 models (CLN-0, looped, deep) | `src/k2/model.rs` | — | not started |
 //!
@@ -41,6 +41,8 @@
 //! symbol. The contract and the per-family parity evidence are
 //! `docs/MODELS_CONTRACT.md`.
 
+pub mod jepa;
 pub mod mlp;
 
+pub use jepa::{JepaPredictor, JepaPredictorConfig};
 pub use mlp::{MlpConfig, TinyMlp};

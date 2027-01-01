@@ -17,7 +17,7 @@ Design background: `FRAMEWORK_ARCHITECTURE.md` §4.4 (layer L4), §10.2, and
 | `src/functional/matmul.rs` | L4 | `matmul` (rank 2), `bmm` (rank 3) |
 | `src/functional/shape.rs` | L4 | `reshape`, `transpose`, `permute`, `contiguous`, `broadcast_to`, `squeeze`, `unsqueeze`, `cat`, `narrow` — and the shape-contract table |
 | `src/functional/softmax.rs` | L4 | `softmax`, `log_softmax`, `logsumexp`, `softmax_backward` |
-| `src/functional/loss.rs` | L4 | `cross_entropy`, `cross_entropy_grad`, `mse_loss`, `mse_loss_grad` |
+| `src/functional/loss.rs` | L4 | `cross_entropy`, `cross_entropy_grad`, `mse_loss`, `mse_loss_grad`, `cosine_loss`, `cosine_loss_grad` (F12 family 3) |
 | `src/functional/norm.rs` | L4 | `rms_norm`, `layer_norm`, `group_norm` |
 | `src/functional/embed.rs` | L4 | `embedding`, `embedding_grad`, `one_hot` |
 | `src/functional/attn.rs` | L4 | `attention_scores`, `causal_mask`, `apply_mask`, `scaled_dot_product_attention` |
@@ -137,6 +137,14 @@ rank-0 tensor, computed from the stable log-sum-exp; `cross_entropy_grad` return
 match `N`, an out-of-range class index, an empty batch or an empty class axis are
 `Error::Shape`.
 
+`cosine_loss(pred [rows, d], target [rows, d])` (added by F12 family 3) returns the mean
+cosine distance `1 − cos(pred, target)` over the rows as a rank-0 tensor, and
+`cosine_loss_grad` returns its gradient with respect to `pred` (`[rows, d]`); the target
+is a constant (stop-gradient). Both accumulate in `f64` and clamp the denominator at
+`1e-12`, so they reproduce the legacy `crate::jepa::loss::cosine_loss` /
+`cosine_loss_grad` bit for bit. A wrong rank, a shape mismatch or an empty tensor is
+`Error::Shape`.
+
 ### 4.6 Normalisation
 
 * `rms_norm(x, weight, eps)`: over the last dim `D`, `x · rsqrt(mean(x²) + eps)`, then
@@ -211,6 +219,7 @@ is the derivative of each op:
 | `logsumexp` | softmax of the axis |
 | `cross_entropy` | `cross_entropy_grad`: `(softmax − onehot)/N` |
 | `mse_loss` | `mse_loss_grad`: `2(a − b)/numel` |
+| `cosine_loss` | `cosine_loss_grad`: `c·p/|p|² − t/(|p||t|)` per row, `÷ rows` (`c = cos(p, t)`) |
 | `rms_norm` | `dx = (w·g − x·mean(w·g·x)/D)·rsqrt(mean(x²)+eps)`, `dw = Σ g·x·rsqrt(...)` |
 | `layer_norm` | `dx = rsqrt(σ²+eps)(ĝ − mean(ĝ) − x̂·mean(ĝ·x̂))`, `dw = Σ g·x̂`, `db = Σ g` |
 | `group_norm` | layer norm per group with the per-channel affine |
