@@ -1,7 +1,9 @@
 # R01 Minimal Pilot — Report
 
 **Task:** `reasoning/R01_MINIMAL_PILOT_TASK.md` (research repo `unknown-xenon-star/ai_research`)
-**Specification:** `reasoning/R01_MINIMAL_PILOT.md`
+**Specification:** `reasoning/R01_MINIMAL_PILOT.md` **as amended** after
+`reasoning/R01_PILOT_RESEARCH_REVIEW.md` (ai_research `2a705fb`, commits `bf67aec` /
+`38dfa49`)
 **Implementation repository:** `alphamax7/ffhq-diffusion-rs`
 **Date:** 2027-01-01
 
@@ -12,176 +14,172 @@
 | | commit |
 | --- | --- |
 | starting commit | `5ef7c3a` (G1 recheck) |
-| implementation commit | `8a45255` (R01 minimal pilot) |
-| report commit | `d47f842` (this file); amended by the commit that adds the test output |
+| implementation (first run, pre-amendment spec) | `8a45255` |
+| report of the first run | `d47f842`, amended `d9c4d62` |
+| amended-spec implementation | `0ea4391`, test/JSON fix `0d25de5` |
+| this report | the commit that adds it, on top of `0d25de5` |
 
-## 2. Implementation summary
+The first run (pre-amendment specification) is superseded: the amended protocol changed
+the `CombinePair` id rule, the teacher target, the set encoder and the reported audits,
+so every number below comes from the amended build (`0d25de5`).
 
-New module `src/r01/` (CPU only, no GPU path, no change to the historical MicroMind/K2
-code):
+## 2. Implementation summary and reused modules
+
+New module `src/r01/` (CPU only; no GPU path, no change to the historical
+MicroMind/K2 code):
 
 | file | what it holds |
 | --- | --- |
-| `equation.rs` | `Term`, `State`, the four actions (`Combine`, `Move`, `Scale`, `Stop`), legality, the production executor `apply`; exact `Rational` coefficients |
-| `solver.rs` | deterministic reference solver; handwritten balancing policy; the **independent verifier** (its own transition code, never calls `apply`) and the root-substitution check |
-| `generator.rs` | frozen 5,000 / 500 / 500 splits, aggregate disjointness, SHA-256 digests, the four test presentations |
-| `features.rs` | the model-visible encoding (ordered 12-slot view, set rows, candidate rows) |
-| `policy.rs` | the two small learned policies on the F03 autograd tape + F07 AdamW |
-| `run.rs` | teacher-forced pairs, training, rollout metrics |
-| `src/bin/r01_pilot.rs` | the first run: dataset, traces, baselines, 2 models × 3 seeds, JSON output |
-| `tests/r01_pilot.rs` | hand cases, corruption tests, determinism, verifier, encodings, one training step |
+| `equation.rs` | `Term`, `State`, the four actions, legality, the production executor `apply` (combine gives the merged term a **fresh opaque id**), id-free `signature()` |
+| `solver.rs` | canonical reference solver (coefficient-based tie-break, the specified phase order), handwritten policy, the **independent verifier** (own transition code, never calls `apply`) + root substitution |
+| `generator.rs` | frozen 5,000 / 500 / 500 splits, aggregate disjointness, SHA-256 digests, raw and post-rejection histograms, four test presentations |
+| `features.rs` | model-visible encoding: ordered 12-slot view, set rows, candidate rows, side/kind group masks |
+| `policy.rs` | ordered MLP and permutation-aware set encoder on the F03 autograd tape + F07 AdamW; shared candidate scorer; context = remaining budget + goal type |
+| `run.rs` | teacher-forced pairs (canonical target + isomorphic pointer equivalents), training, rollout metrics, invalid-action categories |
+| `src/bin/r01_pilot.rs` | the run: dataset, traces, baselines, 2 models × 3 seeds, JSON |
+| `tests/r01_pilot.rs` | 16 tests: hand cases, corruption, determinism, verifier, encodings, target strictness, one training step |
 
-**Interpretations chosen** (the spec left them open):
+Reused, not duplicated: `reasoning::rational::Rational` (exact rationals),
+`data::sampler::SplitMix64` (the RNG), `k2::sha256::sha256_hex` (digests),
+`autograd::Graph` + `optim::AdamW` (training), `core::error`.
 
-* **coefficients are exact rationals.** The spec says "integer coefficient", but
-  `ScaleBothSidesByReciprocal` divides, so the state holds `Rational` values; the
-  generator only ever emits integers and the aggregates are checked on integers.
-* **teacher-forced target is a set, not one action.** A candidate is acceptable when it
-  is legal and the reference solver still finishes inside the budget after it (plus
-  `Stop` at the goal). Ids are opaque, so forcing one arbitrary tie-break would be
-  label noise.
-* **loss is `1 − p(acceptable)`.** The tape has no `log` op; this is the monotone
-  surrogate of the negative log-likelihood.
-* **invalid actions are not masked.** The policy scores all candidates (legal and
-  illegal) and the greedy rollout takes the argmax, so an illegal choice is a visible
-  failure in the metrics.
-* **permutation consistency** = fraction of test equations whose four presentations
-  produce the same sequence of action *types*.
+**Interpretations of the amended spec**
 
-## 3. Commands run (user machine, Windows, release)
+* coefficients are exact `Rational`s (the state holds them; the generator emits only
+  integers; overflow is an error, never rounding);
+* `CombinePair` gives the merged term the fresh id `max(id) + 1` of the pre-state;
+* the reference tie-break among same-kind pairs is by the **visible coefficient values**
+  (smallest first), never by the opaque id, so the canonical action is learnable;
+* teacher target = the canonical action plus every legal candidate whose successor has
+  the same id-free `signature` (isomorphic pointer choices); other legal actions are not
+  targets;
+* loss `1 − p(target)` (the tape has no `log` op); invalid actions are never masked;
+* the policy sees the term state, the goal-type flag (constant) and the remaining
+  budget; never ids, roots, aggregates or future actions.
+
+## 3. Commands run (Windows, release)
 
 ```
 git pull
+cargo test --release --test r01_pilot -- --nocapture
 cargo run --release --bin r01_pilot -- r01_results.json
 ```
 
-The JSON this produced is `r01_results.json`; every number below is read from it.
-
-`cargo test --release --test r01_pilot` was added in `8a45255` but its output was **not
-part of the pasted evidence** for this report — see Limitations.
-
 ## 4. Test results
 
-The integration test file `tests/r01_pilot.rs` covers the required valid and corrupted
-transitions (unknown id, wrong-side id, mismatched kinds, illegal scaling, premature
-Stop, a zero coefficient, an action after Stop, a trace without Stop, a wrong root),
-generator determinism and split disjointness, the reference traces (all 6,000 verified
-within budget), the encodings and one training step.
+`cargo test --release --test r01_pilot`: **16 passed; 0 failed; 0 ignored** (0.19 s).
 
-Command: `cargo test --release --test r01_pilot -- --nocapture` (Windows, release).
+Covered: the four actions on hand cases (combine sum, zero-sum removal, fresh id, move
+negation, scale, Stop only at the goal, `x = 0`); corruption (unknown id, wrong-side id,
+mismatched kinds, illegal scaling, premature Stop, zero coefficient, action after Stop,
+trace without Stop, over-budget trace, wrong root); the independent verifier on a
+hand-built trace; generator determinism, split disjointness, shape rules; all 6,000
+reference traces within budget; handwritten and reference policies 500/500; the set
+encoding invariant to order and ids while the ordered view is not; the teacher target is
+the canonical action and its equivalents and strictly smaller than the legal set; the
+group masks partition the terms; one training step fits a pair.
 
-**Result: 14 passed; 0 failed; 0 ignored** (finished in 0.14 s).
+## 5. Dataset, rejection audit and digests
 
-| test | what it proves |
-| --- | --- |
-| `hand_cases_of_the_four_actions` | combine (sum, zero-sum removal), move (negated coefficient), scale (reciprocal, rational right side), stop only at the goal (`x = c` and `x = 0`) |
-| `corrupted_transitions_are_rejected` | unknown id, wrong-side id, mismatched kinds, illegal scaling, premature Stop, combine of one id with itself, a zero coefficient |
-| `the_reference_trace_verifies_and_a_corrupted_trace_does_not` | trace without Stop, action after Stop, wrong-kind combine, early Stop, over-budget trace all rejected |
-| `the_verifier_is_independent_of_the_executor` | a hand-built trace verifies by replay (root 2 from `2x + 3 = 7`) |
-| `substitution_rejects_a_wrong_root` | root 2 accepted, 3 and −2 rejected |
-| `the_generator_is_deterministic_and_the_splits_are_disjoint` | digests reproduce, 5,000 / 500 / 500, attempts = accepted + rejections, aggregates unique across splits, test shape 3+3 per side, train shape 1–2 per side |
-| `a_second_generator_call_agrees_and_a_split_is_stable` | a split regenerates to the same digest |
-| `every_reference_trace_verifies_within_the_budget` | all 6,000 reference traces verify and fit the 24-action budget |
-| `the_handwritten_policy_solves_the_test_equations` | the handwritten baseline solves 500/500 |
-| `the_reference_solver_as_a_policy_solves_every_test_equation` | the reference solver as a policy solves 500/500 |
-| `opaque_ids_and_term_order_do_not_change_the_set_encoding` | the set view is invariant to term order and ids; the ordered view is not |
-| `the_encoding_excludes_the_root_and_the_aggregates` | candidate rows are bounded, cover the four types, include illegal candidates on purpose |
-| `a_training_step_reduces_the_loss_on_one_pair` | 400 AdamW steps fit one teacher pair for both encoders |
-| `teacher_pairs_cover_the_reference_traces` | every teacher state has an acceptable target |
+Generator seed `20270101`, SplitMix64, draw order fixed (counts, then coefficients, then
+ids), four presentations per test equation.
 
-## 5. Dataset
-
-Generator seed `20270101`; four presentations per test equation.
-
-| split | n | attempts | rejected net-zero | rejected aggregate | rejection rate | digest (SHA-256) |
+| split | n | attempts | rejected net-zero | rejected aggregate | acceptance rate | digest (SHA-256) |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| train | 5,000 | 5,742 | 405 | 337 | 1.1484 | `cb1a158c0985de3c6a6ccbf57b7169f96209f54a7227e0cbab5344c36ee22781` |
-| val | 500 | 609 | 48 | 61 | 1.2180 | `6c3df1b11cdb88b6b267d3a341b59db4ba2ffac42cf71226e62dc254e6dbe946` |
-| test | 500 | 539 | 21 | 18 | 1.0780 | `e186f6b564315c7ff3a4eac2b48eef57b5667145d811012257c4d75cee47f159` |
+| train | 5,000 | 5,742 | 405 | 337 | 0.8708 | `cb1a158c0985de3c6a6ccbf57b7169f96209f54a7227e0cbab5344c36ee22781` |
+| val | 500 | 609 | 48 | 61 | 0.8210 | `6c3df1b11cdb88b6b267d3a341b59db4ba2ffac42cf71226e62dc254e6dbe946` |
+| test | 500 | 539 | 21 | 18 | 0.9276 | `e186f6b564315c7ff3a4eac2b48eef57b5667145d811012257c4d75cee47f159` |
 
-Reference traces (independent verifier: replay + substitution): train 5,000 verified /
-0 failed, longest 10 actions; val 500 / 0, longest 10; test 500 / 0, longest **14**
-(budget 24). No sample was rejected for the budget.
+**Coefficient histogram** (order −5,−4,−3,−2,−1,1,2,3,4,5), raw proposals → accepted:
 
-## 6. Baselines and learned policies (frozen test set)
+| split | raw | kept |
+| --- | --- | --- |
+| train | 3505, 3444, 3461, 3425, 3449, 3402, 3514, 3399, 3416, 3498 | 3101, 3034, 3021, 3005, 2966, 2920, 3041, 2986, 2998, 3125 |
+| val | 368, 360, 341, 363, 349, 362, 367, 374, 376, 380 | 314, 289, 281, 303, 283, 282, 294, 313, 316, 332 |
+| test | 653, 657, 628, 632, 656, 641, 628, 691, 642, 640 | 601, 611, 588, 587, 605, 599, 584, 627, 597, 601 |
 
-Primary metric: percentage of the 500 test equations solved with a fully valid trace
-within 24 actions, requiring **all four presentations** to succeed.
+**Aggregate audit.** The rejected net-zero proposals are the `A = 0` bucket of the raw
+net-variable-coefficient histogram (train 405, val 48, test 21); the kept histograms have
+no `A = 0` entry. Distinct aggregate tuples: train 5,367 raw → 5,000 kept; val 604 → 500;
+test 539 → 500. The conditioning removes the `A = 0` centre and slightly thins the
+aggregates already used by an earlier split; the coefficient histograms are otherwise
+flat (each of the ten values within ±5 % of uniform), so no strong bias was introduced.
 
-### Baselines (2,000 presentations = 500 equations × 4)
+Reference traces (independent verifier: replay + substitution): train 5,000 / 0 failed,
+longest 10 actions, mean 7.66; val 500 / 0, longest 10, mean 7.66; test 500 / 0,
+longest **14**, mean 13.30 (budget 24, the spec's bound V + C + 2 = 14).
 
-| policy | equations solved | presentations solved | invalid actions | budget-out | mean steps | perm. consistency |
+## 6. Baselines (frozen test set, 2,000 presentations)
+
+| policy | equations solved | presentations solved | invalid | budget-out | mean steps | perm. consistency |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| reference solver | 500/500 (100%) | 2000/2000 | 0 | 0 | 13.23 | 0.402 |
-| handwritten balancing | 500/500 (100%) | 2000/2000 | 0 | 0 | 13.23 | 0.402 |
-| random legal | 0/500 (0%) | 47/2000 (2.35%) | 0 | 1953 | 23.94 | 0.000 |
+| reference solver | 500/500 (100%) | 2000/2000 | 0 | 0 | 13.30 | 1.000 |
+| handwritten balancing | 500/500 (100%) | 2000/2000 | 0 | 0 | 13.30 | 1.000 |
+| random legal | 0/500 (0%) | 51/2000 (2.55%) | 0 | 1949 | 23.94 | 0.000 |
 
-### Learned policies (40,000 AdamW steps, lr 0.003, per seed)
+With the coefficient-based tie-break the reference and handwritten policies are now
+permutation-consistent on every equation (1.000).
 
-| model | seed | params | train tf-acc | val tf-acc | test equations | test presentations | invalid rollouts | budget-out | invalid action rate | mean steps | perm. cons. |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| ordered_mlp | 1 | 3,089 | 0.987 | 0.983 | 0/500 | 0/2000 | 1593 | 407 | 8.31% | 9.58 | 0.136 |
-| ordered_mlp | 2 | 3,089 | 0.986 | 0.983 | 0/500 | 0/2000 | 0 | 2000 | 0.00% | 24.00 | 0.920 |
-| ordered_mlp | 3 | 3,089 | 0.992 | 0.989 | 0/500 | 0/2000 | 1961 | 39 | 14.10% | 6.96 | 0.634 |
-| set_encoder | 1 | 1,649 | 0.843 | 0.842 | 0/500 | 0/2000 | 1995 | 5 | 14.83% | 6.72 | 0.906 |
-| set_encoder | 2 | 1,649 | 0.843 | 0.842 | 0/500 | 0/2000 | 240 | 1760 | 0.55% | 21.90 | 0.484 |
-| set_encoder | 3 | 1,649 | 0.495 | 0.507 | 0/500 | 0/2000 | 2000 | 0 | 20.57% | 4.86 | 0.884 |
+## 7. Learned policies (40,000 AdamW steps, lr 0.003 per seed)
 
-**Training fit and rollout success disagree completely.** Teacher-forced accuracy is
-0.98–0.99 (ordered) and 0.84 (set, seed 3 collapsed to chance) on states drawn from the
-reference trace — but the free-running rollout solved **0 of 500 train equations, 0 of
-500 validation equations and 0 of 500 test equations** in every one of the six runs.
-Not a single test presentation was solved (0/2000 in every row).
+Teacher-forced pairs: train 38,321 (5,000 equations), val 3,832.
 
-Premature `Stop` never occurred (0 in all 12 learned rollouts sets).
+| model | seed | params | tf-acc train | tf-acc val | test eq | test pres | invalid rollouts | invalid kind | budget-out | mean steps | perm. cons. |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| ordered_mlp | 1 | 3,153 | 0.629 | 0.619 | 0/500 | 0/2000 | 2000 | combine | 0 | 4.82 | 0.662 |
+| ordered_mlp | 2 | 3,153 | 0.629 | 0.619 | 0/500 | 0/2000 | 2000 | combine | 0 | 4.80 | 0.656 |
+| ordered_mlp | 3 | 3,153 | 0.629 | 0.619 | 0/500 | 0/2000 | 2000 | combine | 0 | 4.82 | 0.624 |
+| set_encoder | 1 | 3,249 | 0.629 | 0.619 | 0/500 | 0/2000 | 2000 | combine | 0 | 4.86 | 0.880 |
+| set_encoder | 2 | 3,249 | 0.630 | 0.621 | 0/500 | 0/2000 | 2000 | combine | 0 | 4.89 | 0.696 |
+| set_encoder | 3 | 3,249 | 0.629 | 0.619 | 0/500 | 0/2000 | 2000 | combine | 0 | 4.83 | 0.728 |
 
-## 7. Error breakdown
+Train rollout: 0/500 solved in every seed (invalid 48.1–48.6 %, mean 2.06 steps).
+Validation rollout: 0/500 (invalid 49.4–50.0 %, mean 2.00). Test: 0/500 equations,
+0/2000 presentations.
 
-Every failed rollout ends in exactly one of two ways:
+**All six seeds collapse to the same constant policy** (identical teacher-forced
+accuracy 0.629 and loss ≈ 0.389): it emits `combine` on the first step and dies on an
+illegal combine. Under the stricter canonical target the policy does not even fit the
+training signal, where the previous (looser, budget-safe) target let it reach 0.98
+teacher-forced accuracy while still solving nothing in rollout.
 
-* **illegal action** — the argmax candidate was not legal (mismatched-kind combine,
-  a scale that is not allowed, a move of an absent id). Dominant for ordered seed 1
-  (79.7% of test rollouts), ordered seed 3 (98.1%), set seed 1 (99.8%) and set seed 3
-  (100%).
-* **budget exhausted** — the policy keeps emitting legal actions and never stops.
-  Dominant for ordered seed 2 (2000/2000, mean 24.0 steps) and set seed 2
-  (1760/2000, mean 21.9 steps).
+## 8. Error breakdown
 
-The pattern is **compounding error, not a single bad action type**: the policy agrees
-with the teacher on 98–99% of states *on the reference trajectory*, but one non-reference
-choice moves the state off that trajectory and the next decision is then either illegal
-or loops. The same failure happens on the training equations, so it is not only the
-12-term structural shift.
+* **Action selection — 100 %.** Every one of the 2,000 test rollouts per seed (12,000 in
+  all) ends on an illegal `combine`: a mismatched-kind pair or a pair with no same-kind
+  partner. Invalid-action categories: combine 2,000, move 0, scale 0, stop 0 in every
+  seed.
+* **Stopping — none.** Premature `Stop` 0; budget-out 0 (the rollout always dies before
+  the budget).
+* **State encoding — suspected cause.** The candidate row carries the two referenced
+  terms' features but not their position among the state's terms, and the pooled context
+  is a mean per side/kind; the canonical action (the same-kind pair with the smallest
+  coefficients) therefore cannot be identified from the features the scorer receives.
+* **Numerical handling — none.** Exact rationals throughout; no NaN, no overflow.
+* **Permutation sensitivity —** the set encoder is more consistent than the ordered MLP
+  (0.70–0.88 vs 0.62–0.66), consistent with its invariant pooling.
 
-By category (the spec's list): **action selection** — yes, the illegal-action failures;
-**stopping** — the model never stops early (premature Stop = 0), the failures are loops;
-**state encoding** — the set encoder's mean pool loses the counts needed for "is there
-a same-kind pair", visible in its lower 0.84 teacher-forced accuracy; **numerical
-handling** — no failure observed (exact rationals, no NaN); **permutation sensitivity** —
-the ordered MLP's permutation consistency swings 0.136–0.920 across seeds.
+## 9. Does the handwritten baseline saturate the task?
 
-## 8. Does the handwritten baseline saturate the task?
+**Yes.** 500/500 equations, 2000/2000 presentations, 13.30 mean actions, 0 invalid —
+identical to the reference solver whose priority order it shares. Per the review's
+interpretation rules: the benchmark is a useful infrastructure/competence check but too
+easy to discriminate learned reasoning.
 
-**Yes.** The handwritten balancing policy solves 500/500 test equations (2000/2000
-presentations, 13.23 actions mean, 0 invalid) — identical to the reference solver,
-whose priority order it shares. The task is therefore a useful infrastructure and
-competence check, but it is **too easy to discriminate** a learned reasoning policy:
-the classical greedy rule is already perfect.
+## 10. Limitations and next single recommendation
 
-## 9. Limitations and next single recommendation
+* One structural extrapolation point (three terms per side and kind), as specified — no
+  scaling law can be read from it.
+* The learned-policy result is a **failure to learn the canonical target**, not a
+  statement about neural reasoning in general.
+* The teacher-forced accuracy reported is on states drawn from the reference trace; the
+  off-trajectory diagnostic (teacher accuracy on states the policy itself visits) is not
+  part of this run.
+* `r01_results.json` is the machine-readable record of every number above.
 
-* The learned policies' failure is a **pilot result**, not a bug: it reproduces a
-  known weakness (teacher-forced training without exposure to the policy's own states).
-* `cargo test --release --test r01_pilot`: 14 passed, 0 failed (see §4).
-* A Python prototype of the same pipeline was used before the Rust port; it agrees
-  with the run on the baselines (handwritten 500/500, random 2.35% of presentations) and
-  on the learned failure. A prototype DAgger retrain (2 rounds) did not fix it either.
-* No GPU work, no second domain, no search, no architecture search was done — as the
-  spec requires.
-
-**Next single recommendation:** before touching the benchmark or the architecture, run
-one diagnostic — score the trained policy (teacher-forced) on the states its own
-rollouts visit, and compare that number with the 0.98 reference-trajectory accuracy.
-If it drops, the gap is state-distribution shift and the fix is on-policy training
-data; if it stays high, the gap is in the scorer/features and the fix is the encoding.
-Do not expand the benchmark until this number is known.
+**Next single recommendation:** run the cheap identifiability check before any
+architecture or benchmark change — take a small subset of teacher states (e.g. 100),
+train one policy to convergence on it and report teacher-forced accuracy. If it cannot
+reach ≈ 1.0, the candidate feature row does not identify the canonical action (the
+smallest-coefficient tie-break is not visible to the scorer) and that interface, not the
+model, is what must change.
