@@ -19,6 +19,28 @@ A 10 000-step run at batch 8 takes about 52 minutes on an RTX 3050 Laptop (311 m
 Full usage guide (every flag, the data format, the library API, examples):
 [`USAGE.md`](USAGE.md). Measured facts and the parity anchors: [`FINDINGS.md`](FINDINGS.md).
 
+## Using the framework (F16)
+
+The crate is also a reusable, PyTorch-like neural-network framework: `Tensor`/`Device`,
+an explicit autograd tape, functional ops, `Module`/`Parameter` layers, `AdamW` and
+schedules, datasets and a `DataLoader`, a `Trainer`, versioned checkpoints, the migrated
+model families and the reasoning stack. It runs on **host (CPU) tensors**; the CUDA path
+is the legacy U-Net/LLM code above.
+
+```bash
+cargo run --example getting_started     # device, tensor, op, model, loss, backward, optimizer step
+cargo run --example dataset_trainer     # dataset -> dataloader -> task -> trainer
+cargo run --example checkpoint_resume   # save, restore, resume bit-identically
+cargo run --example math_task           # verified arithmetic data, oracle, trained model
+cargo run --example graph_reasoning     # graph reachability, BFS oracle, Cln0
+cargo doc --no-deps --open              # the rustdoc for every public item
+```
+
+Start at [`docs/README.md`](docs/README.md): the API guide, the capability table, the
+migration guide, the performance guide and the reproducibility notes, plus one contract
+per layer. Nothing in the framework needs a GPU; the GPU checks are the legacy binaries
+and the `#[ignore]` benchmarks in `tests/bench.rs`.
+
 ## Files
 
 | file | role |
