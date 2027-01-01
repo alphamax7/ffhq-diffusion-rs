@@ -12,7 +12,7 @@
 //! | `matmul.rs` | `matmul` (rank 2) and `bmm` (rank 3) |
 //! | `shape.rs` | `reshape`, `transpose`, `permute`, `contiguous`, `broadcast_to`, `squeeze`, `unsqueeze`, `cat`, `narrow` — plus the shape-contract table |
 //! | `softmax.rs` | `softmax`, `log_softmax`, `logsumexp`, `softmax_backward` |
-//! | `loss.rs` | `cross_entropy`, `cross_entropy_grad`, `mse_loss`, `mse_loss_grad`, `cosine_loss`, `cosine_loss_grad` |
+//! | `loss.rs` | `cross_entropy`, `cross_entropy_grad`, `mse_loss`, `mse_loss_grad`, `cosine_loss`, `cosine_loss_grad`, `bce_with_logits`, `bce_with_logits_grad` |
 //! | `norm.rs` | `rms_norm`, `layer_norm`, `group_norm` |
 //! | `embed.rs` | `embedding`, `embedding_grad`, `one_hot` |
 //! | `attn.rs` | `attention_scores`, `causal_mask`, `apply_mask`, `scaled_dot_product_attention` |
@@ -70,7 +70,8 @@ pub use elementwise::{
 };
 pub use embed::{embedding, embedding_grad, one_hot};
 pub use loss::{
-    cosine_loss, cosine_loss_grad, cross_entropy, cross_entropy_grad, mse_loss, mse_loss_grad,
+    bce_with_logits, bce_with_logits_grad, cosine_loss, cosine_loss_grad, cross_entropy,
+    cross_entropy_grad, mse_loss, mse_loss_grad,
 };
 pub use matmul::{bmm, matmul};
 pub use norm::{group_norm, layer_norm, rms_norm};

@@ -168,6 +168,58 @@ pub fn mse_loss_grad(a: &Tensor<'_>, b: &Tensor<'_>) -> Result<Tensor<'static>> 
     from_host(a.shape().clone(), out)
 }
 
+/// Mean binary cross-entropy with logits over all elements, as a rank-0 tensor.
+///
+/// For one element the term is `m − x·t + ln(1 + exp(−|x|))` with `m = max(x, 0)` —
+/// the numerically stable form, reproduced from `k2::model::bce_with_logits` so the two
+/// agree bit for bit. `targets` is a constant (stop-gradient).
+///
+/// Contract: both operands have the same shape (any rank) and the same element count;
+/// a shape mismatch or an empty tensor is [`Error::Shape`]; host tensors only.
+pub fn bce_with_logits(logits: &Tensor<'_>, targets: &Tensor<'_>) -> Result<Tensor<'static>> {
+    if logits.shape() != targets.shape() {
+        return Err(Error::Shape(format!(
+            "bce_with_logits: shapes must match, got {} and {}",
+            logits.shape(),
+            targets.shape()
+        )));
+    }
+    let x = host_data(logits, "bce_with_logits")?;
+    let t = host_data(targets, "bce_with_logits")?;
+    if x.is_empty() {
+        return Err(Error::Shape("bce_with_logits: empty tensor".to_string()));
+    }
+    let mut total = 0f32;
+    for i in 0..x.len() {
+        let m = if x[i] > 0.0 { x[i] } else { 0.0 };
+        total += m - x[i] * t[i] + (1.0 + (-x[i].abs()).exp()).ln();
+    }
+    from_host(Shape::scalar(), vec![total / x.len() as f32])
+}
+
+/// The gradient of [`bce_with_logits`] with respect to `logits`: `(sigmoid(x) − t)/numel`.
+pub fn bce_with_logits_grad(logits: &Tensor<'_>, targets: &Tensor<'_>) -> Result<Tensor<'static>> {
+    if logits.shape() != targets.shape() {
+        return Err(Error::Shape(format!(
+            "bce_with_logits_grad: shapes must match, got {} and {}",
+            logits.shape(),
+            targets.shape()
+        )));
+    }
+    let x = host_data(logits, "bce_with_logits_grad")?;
+    let t = host_data(targets, "bce_with_logits_grad")?;
+    if x.is_empty() {
+        return Err(Error::Shape("bce_with_logits_grad: empty tensor".to_string()));
+    }
+    let inv_n = 1.0 / x.len() as f32;
+    let out: Vec<f32> = x
+        .iter()
+        .zip(t)
+        .map(|(&v, &y)| (1.0 / (1.0 + (-v).exp()) - y) * inv_n)
+        .collect();
+    from_host(logits.shape().clone(), out)
+}
+
 /// Shared shape validation for the two cosine-loss ops: two rank-2 tensors of the same
 /// shape `[rows, d]`, neither axis empty.
 fn cosine_shape(

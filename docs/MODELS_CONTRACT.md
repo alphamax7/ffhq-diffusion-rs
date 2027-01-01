@@ -2,9 +2,11 @@
 
 **Task:** `research/framework/tasks/F12_MIGRATE_EXISTING_MODELS.md`
 **Layer:** L9 — migrated model families.
-**Status:** families 1 and 3 of 5 migrated (`models::mlp::TinyMlp`, `models::jepa::JepaPredictor` +
-`functional::cosine_loss`); families 2, 4 and 5 not started, legacy implementations
-untouched and still the ones the binaries use.
+**Status:** families 1, 3 and 5 of 5 migrated (`models::mlp::TinyMlp`,
+`models::jepa::JepaPredictor` + `functional::cosine_loss`,
+`models::k2::{Cln0, Looped, Deep}` + `functional::bce_with_logits`); families 2 and 4 not
+started (device-resident blocker, §7), legacy implementations untouched and still the
+ones the binaries use.
 
 ---
 
@@ -28,7 +30,7 @@ public APIs, and every binary keeps using them.
 | 2. LLM decoder components and model | `src/llm.rs`, `src/llm_model.rs` | — | not started (blocker §7) |
 | 3. JEPA predictor/loss | `src/jepa/*` | `models::jepa::JepaPredictor`, `functional::cosine_loss` | **migrated**, evidence `tests/models_jepa.rs` |
 | 4. U-Net / diffusion | `src/unet.rs` | — | not started (blocker §7) |
-| 5. K2 models (CLN-0, looped, deep) | `src/k2/model.rs` | — | not started (host, feasible) |
+| 5. K2 models (CLN-0, looped, deep) | `src/k2/model.rs` | `models::k2::{Cln0, Looped, Deep}`, `functional::bce_with_logits` | **migrated**, evidence `tests/models_k2.rs` |
 
 ## 2. Dependency rule
 
@@ -223,10 +225,137 @@ its analytic gradient `functional::cosine_loss_grad` seeds `Graph::backward_with
 That is the same shape as the legacy `jepa_term` (loss + `dpred` → predictor backward)
 and it is what the parity tests exercise.
 
+## 4b. Family 5 — the K2 models (CLN-0, looped, deep)
+
+`src/k2/model.rs` holds three host models with a flat parameter vector and a hand-written
+analytic backward: CLN-0 (the Cognitive Loop Network), the looped Transformer baseline and
+the deep Transformer baseline. All three are now also available on the framework, built
+from the F06 layers (`Linear`, `LayerNorm`) and the F03 tape:
+
+```rust
+use ffhq_diffusion_rs::models::k2::{Cln0, Cln0Config, K2GraphInput};
+use ffhq_diffusion_rs::nn::named_parameters;
+
+let cfg = Cln0Config::new(4, 8, 3, 2, 2, 12, 2, 7);  // slots, d, k, heads, cycles, d_ff, enc_hops, seed
+let model = Cln0::new(cfg)?;                          // a Module
+let params = named_parameters(&model)?;               // enc.*, lat, ca.*, sa.*, mlp.*, head.*
+
+let input = K2GraphInput::new(
+    4,
+    flags,   // [slots, 3]  (source, target, active)
+    adj,     // [slots, slots]  adj[i, j] = 1 for the edge i -> j
+    mask,    // [slots]  1.0 active / 0.0 padding
+)?;
+let logit = model.forward_var(&mut ForwardCtx::new(&mut g), &input)?;  // [1, 1]
+```
+
+The loss is the functional BCE-with-logits pair, the framework home for the K2 objective:
+
+```rust
+let lt = Tensor::from_vec(Shape::new(vec![1, 1]), logit.host_data()?.to_vec())?;
+let loss = F::bce_with_logits(&lt, &target)?;            // rank-0 mean, bit-identical to k2::model::bce_with_logits
+let dlogit = F::bce_with_logits_grad(&lt, &target)?;     // sigmoid(x) - t, per element
+g.backward_with_grad(&logit, &dlogit)?;
+```
+
+**The legacy models stay in place and unchanged** (`k2::model::{Cln0, Looped, Deep,
+bce_with_logits, bce_grad}`); the Cycle 010 artifacts (`k2/*.json`, `k2/PROTOCOL.md`,
+`k2/CYCLE010_MANIFEST.sha256`) are neither read nor written by this module, and nothing
+here evaluates the general-reasoning model.
+
+`models::k2::K2Attention` is deliberately **not** the F06 `MultiHeadAttention`: that layer
+is causal and rotary-positional, while the K2 blocks are non-causal and take a key mask
+(CLN-0's cross-attention attends only to the active slots). `K2Attention` assembles the
+same scaled dot-product attention from the framework's `matmul`, `permute`, `bmm`,
+`softmax` and `mask` operations, with the head blocks contiguous (`off = hi · d/heads`).
+
+### 4b.1 API
+
+| item | meaning |
+| --- | --- |
+| `K2GraphInput::new(slots, flags, adj, mask) -> Result<K2GraphInput>` | validated one-sample input; a wrong buffer length, a non-`0/1` mask entry, an all-zero mask or `slots == 0` is `Error::Shape` |
+| `K2GraphInput::n_active()`, `key_mask()` | active-slot count; the additive key mask (`0.0` / `-1e30`) the attention blocks use |
+| `Cln0Config { slots, d, k, heads, cycles, d_ff, enc_hops, seed }` | `validate()` rejects a zero dimension and a `d` that is not a multiple of `heads`; `small(seed)` is the legacy pilot shape (32, 64, 8, 4, 8, 256, 4) |
+| `LoopedConfig { slots, d, heads, cycles, d_ff, enc_hops, seed }`, `DeepConfig { slots, d, heads, layers, d_ff, enc_hops, seed }` | same rules; `small(seed)` for each |
+| `Cln0::new(cfg)`, `Looped::new(cfg)`, `Deep::new(cfg)` | deterministic framework init (`Linear` seeded from `seed + 16·k`, `LayerNorm` weight 1 / bias 0, `lat` zero). **Not** the legacy `init` draw: copy legacy weights with `set_flat_parameters(&legacy.to_flat())` |
+| `…::forward_var(&mut ForwardCtx, &K2GraphInput) -> Result<Var>` | the reachability logit as a `[1, 1]` `Var`; a slot count the model does not accept is an `Error::Shape` naming the model |
+| `…::parameters() / n_params() / flat_parameters() / set_flat_parameters(&[f32])` | as for the other families; the flat order **is** the legacy `to_flat` order |
+| `…::encoder() -> &GraphEncoder`; `Deep::blocks() -> &[K2Block]` | the shared encoder; the deep stack |
+| `functional::bce_with_logits(logits, targets) -> Result<Tensor>` | rank-0 mean BCE-with-logits over all elements, bit-identical to the legacy scalar formula |
+| `functional::bce_with_logits_grad(logits, targets) -> Result<Tensor>` | `(sigmoid(x) − t)/numel`, shape of `logits` |
+| `Module for Cln0 / Looped / Deep / GraphEncoder / K2Attention / K2Mlp / K2Block` | `module_type()` is the type name, each has its own `ModeCell` |
+
+### 4b.2 State names and shapes
+
+`GraphEncoder` (all three models, as `enc.*`), the CLN-0 state, the looped state and the
+deep state, in traversal order:
+
+```text
+enc.flag.weight [3, d]              enc.flag.bias [d]
+enc.self_proj_0.weight [d, d] …     enc.self_proj_{hops-1}.weight [d, d]
+enc.nbr_proj_0.weight  [d, d] …     enc.nbr_proj_{hops-1}.weight [d, d]
+enc.hop_bias_0 [d] …                enc.hop_bias_{hops-1} [d]
+
+Cln0:   lat [k, d]  ca.ln.weight [d]  ca.ln.bias [d]  ca.wq.weight [d, d]  ca.wk.weight [d, d]
+        ca.wv.weight [d, d]  ca.wo.weight [d, d]   sa.… (the same six)   mlp.ln.weight [d]
+        mlp.ln.bias [d]  mlp.w1.weight [d, d_ff]  mlp.w1.bias [d_ff]
+        mlp.w2.weight [d_ff, d]  mlp.w2.bias [d]   head.weight [d, 1]  head.bias [1]
+Looped: attn.… (six)   mlp.… (six)   head.weight [d, 1]  head.bias [1]
+Deep:   block_0.attn.…  block_0.mlp.…  …  block_{layers-1}.…  head.weight [d, 1]  head.bias [1]
+```
+
+That order is exactly the legacy flat order (`wf, bf, ws…, wn…, bh…, lat, ca_*, sa_*, mlp_*,
+w1, b1, w2, b2, dec_w, dec_b`), which is what makes `set_flat_parameters(&legacy.to_flat())`
+a weight-for-weight comparison in one call.
+
+### 4b.3 Parity evidence (family 5)
+
+All in `tests/models_k2.rs`, host (CPU), deterministic, against the **unchanged** legacy
+`k2::model::{Cln0, Looped, Deep, bce_with_logits, bce_grad}` on identical weights.
+
+| what | test | reference | tolerance |
+| --- | --- | --- | --- |
+| forward output, CLN-0 | `forward_parity_with_the_legacy_cln0` | `k2::model::Cln0::forward` | 1e-5 (measured 1.5e-8) |
+| forward output, looped | `forward_parity_with_the_legacy_looped` | `k2::model::Looped::forward` | 1e-5 (measured 1.9e-9) |
+| forward output, deep | `forward_parity_with_the_legacy_deep` | `k2::model::Deep::forward` | 1e-5 (measured 1.1e-8) |
+| slot-permutation invariance | `a_slot_permutation_leaves_the_logit_unchanged` | the same model on a permuted graph | 1e-5 |
+| loss | `loss_parity_with_the_legacy_bce_with_logits` | `k2::model::bce_with_logits` | bit-identical (`to_bits`) |
+| loss gradient | `loss_parity_with_the_legacy_bce_with_logits` | `k2::model::bce_grad` | bit-identical |
+| loss-gradient correctness | `the_functional_bce_grad_matches_finite_differences` | central differences | 1e-3 absolute |
+| gradients, CLN-0 (1109 scalars) | `gradient_parity_with_the_legacy_cln0_backward` | `Cln0::backward` with `dlogit = bce_grad` | 1e-5 (measured 3.0e-8) |
+| gradients, looped (813 scalars) | `gradient_parity_with_the_legacy_looped_backward` | `Looped::backward` | 1e-5 (measured 8.9e-8) |
+| gradients, deep (1813 scalars) | `gradient_parity_with_the_legacy_deep_backward` | `Deep::backward` | 1e-5 (measured 3.6e-7) |
+| gradient correctness, independent | `the_framework_gradients_match_finite_differences_of_the_loss` | central differences of the framework loss | 5e-2 absolute (measured 1.2e-2) |
+| optimizer update | `optimizer_update_parity_against_a_manual_adamw_reference` | legacy `Cln0` + the AdamW formula, 5 steps | 2e-5 weights, 1e-5 loss |
+| checkpoint round-trip, CLN-0 | `a_checkpoint_round_trip_reproduces_the_forward_and_the_loss_exactly` | `write_to` → `read_from` → `load_state_into(strict)` | bit-identical (`==`) |
+| checkpoint round-trip, looped/deep | `the_looped_and_deep_models_also_survive_a_checkpoint_round_trip` | the same round-trip | bit-identical (`==`) |
+| state names / shapes / size | `the_models_name_their_parameters_like_the_traversal_specifies` | the F04 traversal and the legacy `to_flat` length | exact |
+| determinism / bad config | `two_builds_from_one_config_are_identical_and_a_bad_config_is_an_error` | — | exact |
+| input validation | `a_wrong_input_shape_is_a_structured_error_not_a_panic`, `the_input_accessors_and_validation_agree` | — | `Err` naming the model |
+
+**Known nondeterminism:** none (host only, no RNG at forward time, no threading). The
+measured forward and gradient differences are a few `1e-8` — the cost of two arithmetic
+orders, not of nondeterminism — and the two places where the framework deliberately differs
+from the legacy code in the last ulp are:
+
+* the mean pools multiply by `1/K` (or `1/n_active`) where the legacy code divides by `K`
+  (`x * (1/K)` and `x / K` are identical bit for bit when `K` is a power of two);
+* the encoder adds the flag bias after the three flag products instead of before them.
+
+**Mask constant.** The key mask uses the legacy `-1e30` (not `-inf`), so a fully masked
+row reproduces the legacy uniform softmax instead of producing a `NaN`.
+
+**Reproduce:**
+
+```bash
+cargo test --test models_k2 -- --nocapture
+cargo run  --example k2_models
+```
+
 ## 5. What this layer is not
 
-* **not a rewrite.** No legacy model file is modified by family 1; the legacy models stay
-  the reference and the ones the binaries run.
+* **not a rewrite.** No legacy model file is modified by any family; the legacy models
+  stay the reference and the ones the binaries run.
 * **no training loop, optimizer or checkpoint format** — `train`, `optim`, `checkpoint`.
 * **no device path.** Every framework parameter is a host tensor and every layer is
   host-only, so no model in this layer can hold device-resident weights.
@@ -241,12 +370,16 @@ in the checkpoint's `config` section as plain `key=value` text (`model`, `in_dim
 `hidden_dim`, `out_dim`), never mixed with the learned tensors (F10). A restore builds the
 same architecture from that config and then calls `load_state_into(..., &LoadOptions::strict())`,
 so a missing or unexpected key is an error rather than a silent partial load. For
-`JepaPredictor` the config keys are `model=JepaPredictor`, `d` and `hidden`.
+`JepaPredictor` the config keys are `model=JepaPredictor`, `d` and `hidden`; for the K2
+models they are `model=Cln0` (or `Looped` / `Deep`) plus the shape keys of that config
+(`d`, `k`, …) — the `K2GraphInput` is data, not state, and is not stored.
 
 ## 7. Blockers for the remaining families
 
-Family 3 (JEPA predictor/loss) is migrated — see §4a; the blocker that used to be recorded
-here is resolved by the `functional::cosine_loss` / `cosine_loss_grad` pair.
+Families 3 and 5 are migrated — see §4a and §4b; the blocker that used to be recorded for
+family 3 is resolved by the `functional::cosine_loss` / `cosine_loss_grad` pair, and
+family 5 needed no new framework capability (it is host maths with a mask, an adjacency
+matmul and a LayerNorm, all of which F03/F06 already had).
 
 * **Family 2 (LLM decoder) and family 4 (U-Net/diffusion)** — both are *device-resident*:
   `llm_model.rs` and `unet.rs` keep their weights in `gpu::Buffer`s and run PTX kernels
@@ -258,6 +391,7 @@ here is resolved by the `functional::cosine_loss` / `cosine_loss_grad` pair.
   cannot even be measured here: the scheduled environment has no GPU, so any GPU parity run
   would be SKIPPED (requires the user's RTX 3050; command for the user:
   `cargo test --release --test llm_model -- --nocapture` / `cargo test --release --test unet -- --nocapture`).
-* **Family 5 (K2 models)** — `src/k2/model.rs` is host maths with its own flat parameter
-  vector and analytic backward; migratable, and the historical artifacts
-  (`k2/*.json`, `k2/PROTOCOL.md`, the manifest SHA-256) must stay untouched by the migration.
+* **Family 5 (K2 models)** — migrated (§4b). `src/k2/model.rs` is host maths with its own
+  flat parameter vector and analytic backward; the migration added
+  `models::k2::{Cln0, Looped, Deep}` and `functional::bce_with_logits`, and touched no
+  historical artifact (`k2/*.json`, `k2/PROTOCOL.md`, the manifest SHA-256).

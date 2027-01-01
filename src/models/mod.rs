@@ -11,7 +11,7 @@
 //! | 2. LLM decoder components and model | `src/llm.rs`, `src/llm_model.rs` | — | not started |
 //! | 3. JEPA predictor/loss | `src/jepa/*` | `models::jepa::JepaPredictor` (+ `functional::cosine_loss`) | migrated, parity in `tests/models_jepa.rs` |
 //! | 4. U-Net / diffusion | `src/unet.rs` | — | not started |
-//! | 5. K2 models (CLN-0, looped, deep) | `src/k2/model.rs` | — | not started |
+//! | 5. K2 models (CLN-0, looped, deep) | `src/k2/model.rs` | `models::k2::{Cln0, Looped, Deep}` (+ `functional::bce_with_logits`) | migrated, parity in `tests/models_k2.rs` |
 //!
 //! ## What this layer is
 //!
@@ -42,7 +42,12 @@
 //! `docs/MODELS_CONTRACT.md`.
 
 pub mod jepa;
+pub mod k2;
 pub mod mlp;
 
 pub use jepa::{JepaPredictor, JepaPredictorConfig};
+pub use k2::{
+    Cln0, Cln0Config, Deep, DeepConfig, EncoderConfig, GraphEncoder, K2GraphInput, Looped,
+    LoopedConfig,
+};
 pub use mlp::{MlpConfig, TinyMlp};

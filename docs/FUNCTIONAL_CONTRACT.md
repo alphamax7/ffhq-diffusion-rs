@@ -17,7 +17,7 @@ Design background: `FRAMEWORK_ARCHITECTURE.md` §4.4 (layer L4), §10.2, and
 | `src/functional/matmul.rs` | L4 | `matmul` (rank 2), `bmm` (rank 3) |
 | `src/functional/shape.rs` | L4 | `reshape`, `transpose`, `permute`, `contiguous`, `broadcast_to`, `squeeze`, `unsqueeze`, `cat`, `narrow` — and the shape-contract table |
 | `src/functional/softmax.rs` | L4 | `softmax`, `log_softmax`, `logsumexp`, `softmax_backward` |
-| `src/functional/loss.rs` | L4 | `cross_entropy`, `cross_entropy_grad`, `mse_loss`, `mse_loss_grad`, `cosine_loss`, `cosine_loss_grad` (F12 family 3) |
+| `src/functional/loss.rs` | L4 | `cross_entropy`, `cross_entropy_grad`, `mse_loss`, `mse_loss_grad`, `cosine_loss`, `cosine_loss_grad` (F12 family 3), `bce_with_logits`, `bce_with_logits_grad` (F12 family 5) |
 | `src/functional/norm.rs` | L4 | `rms_norm`, `layer_norm`, `group_norm` |
 | `src/functional/embed.rs` | L4 | `embedding`, `embedding_grad`, `one_hot` |
 | `src/functional/attn.rs` | L4 | `attention_scores`, `causal_mask`, `apply_mask`, `scaled_dot_product_attention` |
@@ -145,6 +145,14 @@ is a constant (stop-gradient). Both accumulate in `f64` and clamp the denominato
 `cosine_loss_grad` bit for bit. A wrong rank, a shape mismatch or an empty tensor is
 `Error::Shape`.
 
+`bce_with_logits(logits, targets)` (added by F12 family 5) returns the mean binary
+cross-entropy with logits over all elements as a rank-0 tensor, using the numerically
+stable per-element form `m − x·t + ln(1 + exp(−|x|))` with `m = max(x, 0)`;
+`bce_with_logits_grad` returns `(sigmoid(x) − t)/numel`, the shape of `logits`; the target
+is a constant (stop-gradient). Both reproduce the legacy
+`crate::k2::model::bce_with_logits` / `bce_grad` bit for bit (for a one-element tensor the
+mean is the scalar itself). A shape mismatch or an empty tensor is `Error::Shape`.
+
 ### 4.6 Normalisation
 
 * `rms_norm(x, weight, eps)`: over the last dim `D`, `x · rsqrt(mean(x²) + eps)`, then
@@ -220,6 +228,7 @@ is the derivative of each op:
 | `cross_entropy` | `cross_entropy_grad`: `(softmax − onehot)/N` |
 | `mse_loss` | `mse_loss_grad`: `2(a − b)/numel` |
 | `cosine_loss` | `cosine_loss_grad`: `c·p/|p|² − t/(|p||t|)` per row, `÷ rows` (`c = cos(p, t)`) |
+| `bce_with_logits` | `bce_with_logits_grad`: `(sigmoid(x) − t)/numel` |
 | `rms_norm` | `dx = (w·g − x·mean(w·g·x)/D)·rsqrt(mean(x²)+eps)`, `dw = Σ g·x·rsqrt(...)` |
 | `layer_norm` | `dx = rsqrt(σ²+eps)(ĝ − mean(ĝ) − x̂·mean(ĝ·x̂))`, `dw = Σ g·x̂`, `db = Σ g` |
 | `group_norm` | layer norm per group with the per-channel affine |
