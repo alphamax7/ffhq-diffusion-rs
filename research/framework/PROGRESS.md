@@ -3,22 +3,15 @@
 **Programme:** MicroMind reusable Rust neural framework
 **Implementation repository:** `alphamax7/ffhq-diffusion-rs`
 **Instruction repository:** `unknown-xenon-star/ai_research`
-**Status:** F00 VERIFIED; F01 VERIFIED; F02 VERIFIED; F03 VERIFIED; F04 VERIFIED; F05 VERIFIED; F06 VERIFIED; F07 VERIFIED; F08 VERIFIED; F09 VERIFIED; F10 VERIFIED; F11 VERIFIED; F12 IN PROGRESS (families 1, 3 and 5 of 5 migrated: tiny MLP example, JEPA predictor/loss, K2 models CLN-0/looped/deep; families 2 and 4 blocked on device-resident parameters; user-run RTX 3050 runs of models_mlp, models_jepa and models_k2 passed on 2027-01-01)
-**Current task:** `F12_MIGRATE_EXISTING_MODELS.md`
+**Status:** F00 VERIFIED; F01 VERIFIED; F02 VERIFIED; F03 VERIFIED; F04 VERIFIED; F05 VERIFIED; F06 VERIFIED; F07 VERIFIED; F08 VERIFIED; F09 VERIFIED; F10 VERIFIED; F11 VERIFIED; F12 CLOSED (families 1, 3 and 5 VERIFIED on the RTX 3050; families 2 and 4 recorded as blocked-by-design by the user's decision of 2027-01-01, legacy retained); F13 NOT STARTED
+**Current task:** `F13_MATH_REASONING_DATA.md`
 
-> **BLOCKED — USER DECISION REQUIRED before F12 can finish.**
-> Families 1, 3 and 5 are migrated and verified; families 2 (LLM decoder) and 4 (U-Net) cannot be
-> migrated without device-resident framework parameters and a parity gate that only the RTX 3050 can
-> run. Five consecutive scheduled runs have stopped at this same point with no decision recorded.
-> Pick one and say so in a reply:
-> **(a)** schedule a new framework task for device-resident `Parameter` + device op dispatch (built and
-> verified on the RTX 3050), then migrate families 2 and 4 after it;
-> **(b)** accept a host-only port of families 2 and 4 (weights on the host; behaviour change for
-> `bin/llmtrain` / `bin/train`; parity evidence only from a command you run);
-> **(c)** close F12 with families 2 and 4 recorded as blocked-by-design (legacy retained) and advance
-> the pointer to F13.
-> Facts behind this: `docs/MODELS_CONTRACT.md` §7.1. Until then the pointer stays on
-> `F12_MIGRATE_EXISTING_MODELS.md` and no code is written for those two families.
+> **F12 decision taken (2027-01-01): option (c) — close F12 and move to F13.**
+> The user chose to advance the pointer with families 2 (LLM decoder) and 4 (U-Net) recorded as
+> blocked-by-design: both stay on their legacy CUDA implementations (`src/llm_model.rs`, `src/unet.rs`),
+> untouched, with no framework adapter written. Families 1, 3 and 5 are migrated and their parity was
+> run on the RTX 3050 on 2027-01-01. The facts behind the blocker are in `docs/MODELS_CONTRACT.md` §7.1;
+> the two families can be revisited later as their own task. No framework capability was invented for them.
 
 ## Mandatory execution rules
 1. Read `framework/QUALITY_GATE.md` before every task attempt.
@@ -313,6 +306,11 @@
   - Second defect fixed: `tests/frozen_artifacts.rs` hashed the raw file bytes, so a CRLF checkout (`core.autocrlf=true`, the user's git setting) would hash the restored manifest to `4d6adc49…` and still fail. `tests/k2_final.rs` has normalised line endings since `e2f7a10`; this test, added later in F02, did not. Fixed in implementation commit `3a52af141ef054e2628c1697530bb173040388e7` (pushed, verified with `git ls-remote origin main`): it now hashes the LF-normalised text. Not yet re-run by the user.
   - Open items handed to the user: restore the frozen manifest (`git checkout -- k2/CYCLE010_MANIFEST.json`), write the filled values to a separate file (`--out k2/CYCLE010_MANIFEST.filled.json`), and decide whether the frozen record should carry `measured.*` at all — `k2/PROTOCOL.md` is itself one of the two pinned digests, so its instruction text cannot be edited either. `k2/audit_report.json` and `k2/stats_report.json` are untracked evidence files.
   - Tests run by the agent this session: none — the sandbox has no Rust toolchain (`binary:cargo` and `binary:rustc` unavailable, `static.rust-lang.org` not allowlisted). The bpe numbers were re-derived with a Python port of `train_bpe`/`encode_word` and matched the user's output exactly. Every test result above is the user's own run on Windows with the RTX 3050; the agent did not execute them.
+- **F12_MIGRATE_EXISTING_MODELS.md — CLOSED on the user's decision (option (c)); the pointer moves to `F13_MATH_REASONING_DATA.md`.**
+  - Decision of 2027-01-01 (UTC ~05:00): the user answered the pending choice with **option (c)** — close F12 with families 2 (LLM decoder) and 4 (U-Net) recorded as blocked-by-design and advance the pointer. The task's own rule allows it ("If a family cannot migrate safely, retain adapter and report blocker"): both legacy implementations stay exactly as they are, no framework adapter is written for them, and the blocker is written up in `docs/MODELS_CONTRACT.md` §7.1 with the three missing capabilities.
+  - Final state of F12: families 1 (tiny MLP), 3 (JEPA predictor/loss) and 5 (K2 CLN-0, looped, deep) migrated, committed separately (`41833cc`, `87fb6d1`, `a5fa7ba`) and verified on the user's RTX 3050 on 2027-01-01 (`models_mlp` 10/10, `models_jepa` 11/11, `models_k2` 17/17). Families 2 and 4 NOT migrated, recorded as blocked-by-design. Two test defects found on the way were fixed and pushed: `2009bdf` (the bpe expectations) and `3a52af1` (the CRLF-sensitive frozen-artifact digest check).
+  - Not verified for F12 and not claimed: no framework parity exists for families 2 and 4, and no future run may describe them as migrated.
+  - Open items still with the user (unchanged): restore the frozen `k2/CYCLE010_MANIFEST.json` (`git checkout -- k2/CYCLE010_MANIFEST.json`), keep the filled values in `k2/CYCLE010_MANIFEST.filled.json`, and re-run `cargo test --release --test frozen_artifacts --test k2_final -- --nocapture` for the `3a52af1` fix. `k2/audit_report.json` and `k2/stats_report.json` are untracked.
 
 ## Ordered task pointer
 1. F00_REPOSITORY_AUDIT.md (VERIFIED)
@@ -327,8 +325,8 @@
 10. F09_TRAINING_ENGINE.md (VERIFIED)
 11. F10_CHECKPOINT_SERIALIZATION.md (VERIFIED)
 12. F11_KERNEL_BACKEND_REFACTOR.md (VERIFIED)
-13. F12_MIGRATE_EXISTING_MODELS.md (IN PROGRESS — families 1, 3 and 5 of 5 migrated; families 2 and 4 blocked)
-14. F13_MATH_REASONING_DATA.md
+13. F12_MIGRATE_EXISTING_MODELS.md (CLOSED — families 1, 3 and 5 VERIFIED on the RTX 3050; families 2 and 4 blocked-by-design, legacy retained)
+14. F13_MATH_REASONING_DATA.md (CURRENT — NOT STARTED)
 15. F14_GENERAL_REASONING_ARCHITECTURE.md
 16. F15_EVALUATION_AND_SCALING.md
 17. F16_PUBLIC_API_AND_EXAMPLES.md
