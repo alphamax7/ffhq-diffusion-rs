@@ -97,11 +97,15 @@ pub fn candidate_features(state: &State) -> (Vec<Action>, Vec<f32>) {
         match *a {
             Action::Combine { side, a: ia, b: ib } => {
                 row[0] = 1.0;
-                if let Some((_, ta)) = state.find(ia) {
-                    row[4..8].copy_from_slice(&term_features(ta.kind, ta.coeff, side));
-                }
-                if let Some((_, tb)) = state.find(ib) {
-                    row[8..12].copy_from_slice(&term_features(tb.kind, tb.coeff, side));
+                if let (Some((_, ta)), Some((_, tb))) = (state.find(ia), state.find(ib)) {
+                    let fa = term_features(ta.kind, ta.coeff, side);
+                    let fb = term_features(tb.kind, tb.coeff, side);
+                    // CombinePair is commutative: the two feature blocks are ordered by
+                    // their semantic content, never by the opaque id, so swapping the two
+                    // ids cannot swap the slots (R01_REPORT_AUDIT §4).
+                    let (first, second) = if feature_le(&fa, &fb) { (fa, fb) } else { (fb, fa) };
+                    row[4..8].copy_from_slice(&first);
+                    row[8..12].copy_from_slice(&second);
                 }
             }
             Action::Move { id } => {
@@ -152,4 +156,17 @@ pub fn group_masks(state: &State) -> ([Vec<f32>; 4], [usize; 4]) {
         }
     }
     (masks, counts)
+}
+
+/// Lexicographic comparison of two term-feature vectors (all values finite).
+fn feature_le(a: &[f32; 4], b: &[f32; 4]) -> bool {
+    for k in 0..4 {
+        if a[k] < b[k] {
+            return true;
+        }
+        if a[k] > b[k] {
+            return false;
+        }
+    }
+    true
 }

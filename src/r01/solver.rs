@@ -4,8 +4,9 @@
 //!
 //! * [`reference_trace`] is the deterministic reference solver: it uses only the public
 //!   primitive actions and gives the correctness / trace-length upper bound;
-//! * [`handwritten_policy`] is the handwritten balancing heuristic: a fixed priority
-//!   over the legal actions, no lookahead;
+//! * [`handwritten_policy`] is the handwritten balancing heuristic: a **separate**
+//!   strategy written independently of the reference solver (list-order scan, its own
+//!   priority order, no lookahead, no oracle information);
 //! * [`verify_trace`] and [`check_substitution`] are the **independent** verifier: it
 //!   replays a trace with its own transition code (it never calls
 //!   [`crate::r01::equation::apply`]) and substitutes the solved root into the original
@@ -21,67 +22,81 @@ fn rat_lt(a: Rational, b: Rational) -> bool {
     (a.num() as i128) * (b.den() as i128) < (b.num() as i128) * (a.den() as i128)
 }
 
-/// The same-kind pair on `list` the reference solver picks: the pair with the smallest
-/// coefficients (by value), ties broken by id.
+/// The canonical same-kind pair of the whole state.
 ///
-/// The tie-break is by the *visible* coefficient values, never by the opaque id alone:
-/// an id-based choice would be unlearnable (the policy never sees ids), and equal
-/// coefficients make the two choices semantically equivalent anyway.
-fn first_same_kind_pair(list: &[Term]) -> Option<(u32, u32)> {
-    let mut best: Option<(Rational, Rational, u32, u32)> = None;
-    for i in 0..list.len() {
-        for j in (i + 1)..list.len() {
-            if list[i].kind != list[j].kind {
-                continue;
-            }
-            let (mut ca, mut cb) = (list[i].coeff, list[j].coeff);
-            if rat_lt(cb, ca) {
-                std::mem::swap(&mut ca, &mut cb);
-            }
-            let (mut a, mut b) = (list[i].id, list[j].id);
-            if a > b {
-                std::mem::swap(&mut a, &mut b);
-            }
-            let better = match best {
-                None => true,
-                Some((ba, bb, bia, bib)) => {
-                    if rat_lt(ca, ba) {
-                        true
-                    } else if rat_lt(ba, ca) {
-                        false
-                    } else if rat_lt(cb, bb) {
-                        true
-                    } else if rat_lt(bb, cb) {
-                        false
-                    } else {
-                        (a, b) < (bia, bib)
-                    }
+/// Ordering key, all of it **observable** (never the opaque id):
+/// 1. the coefficient pair by value (smaller coefficient first);
+/// 2. the term kind (variable before constant);
+/// 3. the side (left before right);
+/// 4. only then the ids — two pairs equal in 1-3 are interchangeable, so the id order
+///    cannot change the semantic outcome.
+///
+/// The audit (R01_REPORT_AUDIT §3) found the earlier version comparing only the
+/// coefficient pair and then the ids, so a variable pair and a constant pair with the
+/// same coefficients were decided by id order: reassigning ids could change the canonical
+/// action while the equation stayed the same.
+fn canonical_pair(state: &State) -> Option<(Side, u32, u32)> {
+    let mut best: Option<((Rational, Rational), u8, u8, u32, u32)> = None;
+    for (side_rank, side) in [(0u8, Side::Left), (1u8, Side::Right)] {
+        let list = if side == Side::Left { &state.left } else { &state.right };
+        for i in 0..list.len() {
+            for j in (i + 1)..list.len() {
+                if list[i].kind != list[j].kind {
+                    continue;
                 }
-            };
-            if better {
-                best = Some((ca, cb, a, b));
+                let (mut ca, mut cb) = (list[i].coeff, list[j].coeff);
+                if rat_lt(cb, ca) {
+                    std::mem::swap(&mut ca, &mut cb);
+                }
+                let kind_rank: u8 = if list[i].kind == Kind::Var { 0 } else { 1 };
+                let (mut a, mut b) = (list[i].id, list[j].id);
+                if a > b {
+                    std::mem::swap(&mut a, &mut b);
+                }
+                let better = match best {
+                    None => true,
+                    Some(((ba, bb), bk, bs, bia, bib)) => {
+                        if rat_lt(ca, ba) {
+                            true
+                        } else if rat_lt(ba, ca) {
+                            false
+                        } else if rat_lt(cb, bb) {
+                            true
+                        } else if rat_lt(bb, cb) {
+                            false
+                        } else if kind_rank != bk {
+                            kind_rank < bk
+                        } else if side_rank != bs {
+                            side_rank < bs
+                        } else {
+                            (a, b) < (bia, bib)
+                        }
+                    }
+                };
+                if better {
+                    best = Some(((ca, cb), kind_rank, side_rank, a, b));
+                }
             }
         }
     }
-    best.map(|(_, _, a, b)| (a, b))
+    best.map(|(_, _, side_rank, a, b)| {
+        (if side_rank == 0 { Side::Left } else { Side::Right }, a, b)
+    })
 }
 
 /// The next action of the deterministic reference solver, or `None` when stuck.
 ///
-/// The order is fixed: stop at the goal; combine same-kind pairs (left first, then the
-/// lexicographically smallest id pair); move constants from the left and variables from
-/// the right (smallest id first); combine what is left; scale; stop.
+/// The canonical strategy (amended specification §5): combine the canonical same-kind
+/// pair (see [`canonical_pair`]); move the right-hand variable to the left; move the
+/// left-hand constant to the right; scale by the reciprocal of the remaining variable
+/// coefficient; stop at the goal.
 pub fn reference_next(state: &State) -> Option<Action> {
     if state.is_goal() {
         return Some(Action::Stop);
     }
-    for (side, list) in [(Side::Left, &state.left), (Side::Right, &state.right)] {
-        if let Some((a, b)) = first_same_kind_pair(list) {
-            return Some(Action::Combine { side, a, b });
-        }
+    if let Some((side, a, b)) = canonical_pair(state) {
+        return Some(Action::Combine { side, a, b });
     }
-    // the amended reference strategy: move the right variable aggregate to the left
-    // first, then the left constant aggregate to the right
     let right_var = state
         .right
         .iter()
@@ -100,18 +115,14 @@ pub fn reference_next(state: &State) -> Option<Action> {
     if let Some(id) = left_const {
         return Some(Action::Move { id });
     }
-    if state.left.len() > 1 {
-        let mut ids: Vec<u32> = state.left.iter().map(|t| t.id).collect();
-        ids.sort_unstable();
-        return Some(Action::Combine { side: Side::Left, a: ids[0], b: ids[1] });
-    }
-    if state.right.len() > 1 {
-        let mut ids: Vec<u32> = state.right.iter().map(|t| t.id).collect();
-        ids.sort_unstable();
-        return Some(Action::Combine { side: Side::Right, a: ids[0], b: ids[1] });
-    }
-    if state.left.len() == 1 && state.left[0].coeff != Rational::from_int(1) {
-        return Some(Action::Scale { id: state.left[0].id });
+    // the remaining variable term, when its coefficient is not 1
+    for t in &state.left {
+        if t.kind == Kind::Var && t.coeff != Rational::from_int(1) {
+            let scale = Action::Scale { id: t.id };
+            if super::equation::is_legal(state, &scale) {
+                return Some(scale);
+            }
+        }
     }
     None
 }
@@ -133,13 +144,44 @@ pub fn reference_trace(state: &State) -> Option<Vec<Action>> {
     None
 }
 
-/// The handwritten balancing policy: one legal action per state, no lookahead.
+/// The handwritten balancing policy: a **separate** strategy, written independently of
+/// the reference solver.
 ///
-/// Same priority order as the reference solver but it never looks ahead: stop at the
-/// goal, combine any same-kind pair, move a left constant, move a right variable, scale,
-/// stop.
+/// It scans the term lists in their stored order (it does not rank coefficients), and
+/// its priorities are its own: combine the first same-kind pair met in list order, move a
+/// right-hand variable to the left, move a left-hand constant to the right, scale the
+/// remaining left variable when its coefficient is not 1. It only emits actions the
+/// public legality accepts and uses no oracle information.
 pub fn handwritten_policy(state: &State) -> Option<Action> {
-    reference_next(state)
+    if state.is_goal() {
+        return Some(Action::Stop);
+    }
+    for (side, list) in [(Side::Left, &state.left), (Side::Right, &state.right)] {
+        for i in 0..list.len() {
+            for j in (i + 1)..list.len() {
+                if list[i].kind == list[j].kind {
+                    let (a, b) = (list[i].id.min(list[j].id), list[i].id.max(list[j].id));
+                    return Some(Action::Combine { side, a, b });
+                }
+            }
+        }
+    }
+    for t in &state.right {
+        if t.kind == Kind::Var {
+            return Some(Action::Move { id: t.id });
+        }
+    }
+    for t in &state.left {
+        if t.kind == Kind::Const {
+            return Some(Action::Move { id: t.id });
+        }
+    }
+    for t in &state.left {
+        if t.kind == Kind::Var && t.coeff != Rational::from_int(1) {
+            return Some(Action::Scale { id: t.id });
+        }
+    }
+    None
 }
 
 /// The outcome of one rollout.
@@ -345,15 +387,33 @@ pub fn verify_replay(start: &State, trace: &[Action]) -> Result<(Vec<VTerm>, Vec
                 }
             }
             Action::Scale { id } => {
-                if left.len() != 1 || left[0].0 != id || left[0].1 != 0 {
+                // The written rule, checked here independently of the executor: the id
+                // names a nonzero variable term on the left and it is the only variable
+                // term in the whole equation (constants may remain on either side).
+                let k = match v_find(&left, id) {
+                    Some(k) => k,
+                    None => {
+                        return Err(Error::State(format!(
+                            "verify: scale of id {id} that is not on the left at step {i}"
+                        )))
+                    }
+                };
+                if left[k].1 != 0 {
                     return Err(Error::State(format!(
-                        "verify: scale of id {id} when it is not the sole left variable at step {i}"
+                        "verify: scale of a constant term at step {i}"
                     )));
                 }
-                let c = left[0].2;
-                if c == Rational::from_int(0) {
+                if left[k].2 == Rational::from_int(0) {
                     return Err(Error::State(format!("verify: scale by zero at step {i}")));
                 }
+                let vars = left.iter().filter(|t| t.1 == 0).count()
+                    + right.iter().filter(|t| t.1 == 0).count();
+                if vars != 1 {
+                    return Err(Error::State(format!(
+                        "verify: scale while {vars} variable terms remain at step {i}"
+                    )));
+                }
+                let c = left[k].2;
                 for t in left.iter_mut() {
                     t.2 = t.2.div(c)?;
                 }

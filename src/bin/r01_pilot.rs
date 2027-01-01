@@ -20,12 +20,13 @@
 //! CPU only, deterministic, no test tuning.
 
 use ffhq_diffusion_rs::core::error::Result;
-use ffhq_diffusion_rs::r01::equation::State;
+use ffhq_diffusion_rs::r01::equation::{signature, State};
+use ffhq_diffusion_rs::data::sampler::SplitMix64;
 use ffhq_diffusion_rs::r01::generator::{generate_dataset, PRESENTATIONS};
-use ffhq_diffusion_rs::r01::policy::EncoderKind;
+use ffhq_diffusion_rs::r01::policy::{make_optimizer, EncoderKind, Policy};
 use ffhq_diffusion_rs::r01::run::{
     eval_split, eval_test, handwritten_policy, reference_policy, teacher_pairs, tf_accuracy,
-    train_policy, Eval, RandomLegal,
+    train_policy, Eval, RandomLegal, TrainPair,
 };
 use ffhq_diffusion_rs::r01::solver::{reference_trace, verify_trace};
 
@@ -116,8 +117,95 @@ fn eval_json(ev: &Eval) -> String {
     )
 }
 
+/// The 100-state teacher-set fit diagnostic (`--fit`).
+///
+/// A fixed subset of the first 100 teacher states of the train split, trained to
+/// convergence with both encoders: can the model fit its teacher targets at all? This is
+/// a diagnostic, not a benchmark.
+fn fit_diagnostic(out_path: &str) -> Result<()> {
+    ffhq_diffusion_rs::print_version();
+    let ds = generate_dataset()?;
+    let pairs = teacher_pairs(&ds.train.equations)?;
+    let subset: Vec<TrainPair> = pairs.iter().take(100).cloned().collect();
+    let mut sigs: Vec<Vec<(u8, u8, i64, i64)>> =
+        subset.iter().map(|p| signature(&p.state)).collect();
+    sigs.sort();
+    sigs.dedup();
+    let mut multi = 0usize;
+    let mut targets_total = 0usize;
+    for p in &subset {
+        let n = p.acceptable.iter().filter(|m| **m > 0.0).count();
+        targets_total += n;
+        if n > 1 {
+            multi += 1;
+        }
+    }
+    println!(
+        "fit diagnostic: {} teacher examples, {} unique states, {multi} with >1 acceptable target, mean target set {:.2}",
+        subset.len(),
+        sigs.len(),
+        targets_total as f64 / subset.len() as f64
+    );
+
+    const FIT_STEPS: usize = 3000;
+    const FIT_LR: f32 = 0.01;
+    const FIT_SEED: u64 = 7;
+    let mut json = String::from("{\n");
+    json.push_str(&format!(
+        "\"fit\": {{\"examples\": {}, \"unique_states\": {}, \"multi_target_states\": {}, \"mean_target_set\": {:.4}, \"steps\": {FIT_STEPS}, \"lr\": {FIT_LR}, \"seed\": {FIT_SEED}}},\n",
+        subset.len(), sigs.len(), multi, targets_total as f64 / subset.len() as f64
+    ));
+    json.push_str("\"models\": [\n");
+    let mut first = true;
+    for kind in [EncoderKind::Ordered, EncoderKind::Set] {
+        let policy = Policy::new(kind, FIT_SEED)?;
+        let params = policy.params();
+        let n_params = policy.n_params()?;
+        let mut opt = make_optimizer(FIT_LR)?;
+        let mut rng = SplitMix64::new(FIT_SEED ^ 0x9E37_79B9_7F4A_7C15);
+        let mut curve: Vec<(usize, f32)> = Vec::new();
+        let mut tail = 0f32;
+        let mut tail_n = 0usize;
+        for step in 1..=FIT_STEPS {
+            let p = &subset[rng.below(subset.len())];
+            let loss = policy.train_step(&mut opt, &params, &p.state, p.remaining, &p.acceptable)?;
+            if step % 100 == 0 {
+                curve.push((step, loss));
+            }
+            if step + 500 >= FIT_STEPS {
+                tail += loss;
+                tail_n += 1;
+            }
+        }
+        let tf = tf_accuracy(&policy, &subset)?;
+        println!(
+            "  {:<11} params {n_params}: teacher-set accuracy {}/{} ({:.3}), last-500 mean loss {:.4}",
+            kind.name(), tf.correct, tf.n, tf.accuracy(), tail / tail_n.max(1) as f32
+        );
+        let pts: Vec<String> = curve.iter().map(|(s, l)| format!("[{s},{l:.4}]")).collect();
+        if !first {
+            json.push_str(",\n");
+        }
+        first = false;
+        json.push_str(&format!(
+            "  {{\"model\": \"{}\", \"params\": {n_params}, \"steps\": {FIT_STEPS}, \"lr\": {FIT_LR}, \"seed\": {FIT_SEED}, \"correct\": {}, \"n\": {}, \"accuracy\": {:.4}, \"loss_curve\": [{}]}}",
+            kind.name(), tf.correct, tf.n, tf.accuracy(), pts.join(",")
+        ));
+    }
+    json.push_str("\n]\n}\n");
+    std::fs::write(out_path, &json)
+        .map_err(|e| ffhq_diffusion_rs::core::error::Error::Io(format!("{out_path}: {e}")))?;
+    println!("fit results written to {out_path}");
+    Ok(())
+}
+
 fn main() -> Result<()> {
-    let out_path = std::env::args().nth(1).unwrap_or_else(|| "r01_results.json".to_string());
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|a| a.as_str()) == Some("--fit") {
+        let out = args.get(2).cloned().unwrap_or_else(|| "r01_fit.json".to_string());
+        return fit_diagnostic(&out);
+    }
+    let out_path = args.get(1).cloned().unwrap_or_else(|| "r01_results.json".to_string());
     ffhq_diffusion_rs::print_version();
 
     // ---- 1. the frozen dataset ------------------------------------------------------
@@ -192,6 +280,12 @@ fn main() -> Result<()> {
         ds.test.coeff_raw, ds.test.coeff_kept, ds.test.aggregates_raw, ds.test.aggregates_kept
     ));
     json.push_str(&format!(
+        "\"net_a_histograms\": {{\"train\": {{\"raw\": {:?}, \"kept\": {:?}}}, \"val\": {{\"raw\": {:?}, \"kept\": {:?}}}, \"test\": {{\"raw\": {:?}, \"kept\": {:?}}}}},\n",
+        map_json(&ds.train.net_raw), map_json(&ds.train.net_kept),
+        map_json(&ds.val.net_raw), map_json(&ds.val.net_kept),
+        map_json(&ds.test.net_raw), map_json(&ds.test.net_kept)
+    ));
+    json.push_str(&format!(
         "\"reference\": {{\"train_verified\": {}, \"train_failed\": {}, \"train_max_len\": {}, \
 \"val_verified\": {}, \"val_failed\": {}, \"val_max_len\": {}, \
 \"test_verified\": {}, \"test_failed\": {}, \"test_max_len\": {}}},\n",
@@ -206,16 +300,19 @@ fn main() -> Result<()> {
         for seed in SEEDS {
             let (policy, loss) = train_policy(kind, seed, &train_pairs, TRAIN_STEPS, LR)?;
             let n_params = policy.n_params()?;
-            let sample = train_pairs.len().min(2000);
-            let train_tf = tf_accuracy(&policy, &train_pairs[..sample])?;
+            // full-split evaluation: every teacher pair, every train / val equation
+            let train_tf = tf_accuracy(&policy, &train_pairs)?;
             let val_tf = tf_accuracy(&policy, &val_pairs)?;
-            let train_eval = eval_split(&ds.train.equations[..500], |s, r| policy.greedy(s, r).ok());
+            let train_eval = eval_split(&ds.train.equations, |s, r| policy.greedy(s, r).ok());
             let val_eval = eval_split(&ds.val.equations, |s, r| policy.greedy(s, r).ok());
             let test_eval = eval_test(&ds, |s, r| policy.greedy(s, r).ok())?;
 
             println!(
-                "  {:<11} seed {seed}: params {n_params}, last loss {loss:.4}, tf-acc train {:.3} / val {:.3}",
-                kind.name(), train_tf, val_tf
+                "  {:<11} seed {seed}: params {n_params}, last loss {loss:.4}, \
+tf train {}/{} ({:.3}) val {}/{} ({:.3})",
+                kind.name(),
+                train_tf.correct, train_tf.n, train_tf.accuracy(),
+                val_tf.correct, val_tf.n, val_tf.accuracy()
             );
             eval_line("  train rollout", &train_eval);
             eval_line("  val rollout", &val_eval);
@@ -227,9 +324,13 @@ fn main() -> Result<()> {
             first = false;
             json.push_str(&format!(
                 "  {{\"model\": \"{}\", \"seed\": {seed}, \"params\": {n_params}, \"steps\": {TRAIN_STEPS}, \
-\"lr\": {LR}, \"last_loss\": {loss:.4}, \"train_tf_acc\": {train_tf:.4}, \"val_tf_acc\": {val_tf:.4}, \
+\"lr\": {LR}, \"last_loss\": {loss:.4}, \
+\"train_tf\": {{\"n\": {}, \"correct\": {}, \"accuracy\": {:.4}}}, \
+\"val_tf\": {{\"n\": {}, \"correct\": {}, \"accuracy\": {:.4}}}, \
 \"train_rollout\": {}, \"val_rollout\": {}, \"test\": {}}}",
                 kind.name(),
+                train_tf.n, train_tf.correct, train_tf.accuracy(),
+                val_tf.n, val_tf.correct, val_tf.accuracy(),
                 eval_json(&train_eval),
                 eval_json(&val_eval),
                 eval_json(&test_eval)
@@ -242,4 +343,10 @@ fn main() -> Result<()> {
         .map_err(|e| ffhq_diffusion_rs::core::error::Error::Io(format!("{out_path}: {e}")))?;
     println!("\nresults written to {out_path}");
     Ok(())
+}
+
+/// A `BTreeMap<i64, u64>` as a JSON object with string keys.
+fn map_json(m: &std::collections::BTreeMap<i64, u64>) -> String {
+    let body: Vec<String> = m.iter().map(|(k, v)| format!("\"{k}\":{v}")).collect();
+    format!("{{{}}}", body.join(","))
 }

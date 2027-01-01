@@ -262,11 +262,19 @@ pub fn is_legal(state: &State, action: &Action) -> bool {
         }
         Action::Move { id } => state.find(id).is_some(),
         Action::Scale { id } => {
-            if state.left.len() != 1 {
+            // The written rule: the selected term is a nonzero variable term on the
+            // LEFT and the only variable term in the WHOLE equation (both sides).
+            // Constants may remain anywhere.
+            let t = match state.left.iter().find(|t| t.id == id) {
+                Some(t) => t,
+                None => return false,
+            };
+            if t.kind != Kind::Var || t.coeff == Rational::from_int(0) {
                 return false;
             }
-            let t = &state.left[0];
-            t.id == id && t.kind == Kind::Var && t.coeff != Rational::from_int(0)
+            let vars = state.left.iter().filter(|x| x.kind == Kind::Var).count()
+                + state.right.iter().filter(|x| x.kind == Kind::Var).count();
+            vars == 1
         }
     }
 }
@@ -331,11 +339,14 @@ pub fn apply(state: &State, action: &Action) -> Result<State> {
             Ok(State { left, right })
         }
         Action::Scale { id } => {
-            let t = &state.left[0];
-            if t.id != id {
-                return Err(Error::State("r01: scale: not the sole left term".into()));
-            }
-            let c = t.coeff;
+            let c = match state.left.iter().find(|t| t.id == id) {
+                Some(t) => t.coeff,
+                None => {
+                    return Err(Error::State(
+                        "r01: scale: the selected term is not on the left".into(),
+                    ))
+                }
+            };
             let mut left = Vec::with_capacity(state.left.len());
             for x in &state.left {
                 left.push(Term { id: x.id, kind: x.kind, coeff: x.coeff.div(c)? });

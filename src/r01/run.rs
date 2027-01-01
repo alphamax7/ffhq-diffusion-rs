@@ -20,6 +20,7 @@ use super::policy::{make_optimizer, EncoderKind, Policy};
 use super::solver::{reference_trace, rollout, Rollout};
 
 /// One teacher-forced example: a state, the remaining budget and its target mask.
+#[derive(Clone)]
 pub struct TrainPair {
     /// The state.
     pub state: State,
@@ -258,23 +259,41 @@ pub fn eval_split<F: FnMut(&State, usize) -> Option<Action>>(
     ev
 }
 
+/// Teacher-forced accuracy with its counts: the number of teacher states evaluated and
+/// the number whose argmax action is an acceptable target.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TfEval {
+    /// Teacher states evaluated.
+    pub n: usize,
+    /// States whose argmax candidate is in the acceptable target set.
+    pub correct: usize,
+}
+
+impl TfEval {
+    /// `correct / n` (`0.0` when `n == 0`).
+    pub fn accuracy(&self) -> f64 {
+        if self.n == 0 {
+            0.0
+        } else {
+            self.correct as f64 / self.n as f64
+        }
+    }
+}
+
 /// Teacher-forced accuracy of a policy on a set of pairs: the fraction of states whose
 /// argmax action is an acceptable target.
-pub fn tf_accuracy(policy: &Policy, pairs: &[TrainPair]) -> Result<f64> {
-    if pairs.is_empty() {
-        return Ok(0.0);
-    }
-    let mut hit = 0usize;
+pub fn tf_accuracy(policy: &Policy, pairs: &[TrainPair]) -> Result<TfEval> {
+    let mut ev = TfEval { n: pairs.len(), correct: 0 };
     for p in pairs {
         let acts = candidates(&p.state);
         let a = policy.greedy(&p.state, p.remaining)?;
         if let Some(i) = acts.iter().position(|c| *c == a) {
             if p.acceptable.get(i).copied().unwrap_or(0.0) > 0.0 {
-                hit += 1;
+                ev.correct += 1;
             }
         }
     }
-    Ok(hit as f64 / pairs.len() as f64)
+    Ok(ev)
 }
 
 /// Train one policy on `pairs` for `steps` single-example AdamW updates sampled with

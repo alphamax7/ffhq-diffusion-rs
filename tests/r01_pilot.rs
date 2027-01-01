@@ -5,11 +5,12 @@
 //! tests (5,000 + 500 + 500 equations), which takes a few seconds in release.
 
 use ffhq_diffusion_rs::r01::equation::{
-    apply, candidates, is_legal, Action, Kind, Side, State, Term, BUDGET,
+    apply, candidates, is_legal, signature, Action, Kind, Side, State, Term, BUDGET,
 };
 use ffhq_diffusion_rs::r01::features::{candidate_features, group_masks, state_set, state_slots};
 use ffhq_diffusion_rs::r01::generator::{generate_dataset, generate_split, SplitData, GENERATOR_SEED};
-use ffhq_diffusion_rs::r01::policy::EncoderKind;
+use ffhq_diffusion_rs::autograd::Graph;
+use ffhq_diffusion_rs::r01::policy::{EncoderKind, Policy};
 use ffhq_diffusion_rs::r01::run::{acceptable_mask, eval_split, teacher_pairs, train_policy};
 use ffhq_diffusion_rs::r01::solver::{
     check_substitution, reference_trace, rollout as solver_rollout, verify_replay, verify_trace,
@@ -61,7 +62,7 @@ fn hand_cases_of_the_four_actions() {
     let moved = out.right.iter().find(|x| x.id == 1).unwrap();
     assert_eq!(moved.coeff, Rational::from_int(-3));
 
-    // scale: only when the selected term is the sole variable term on the left
+    // scale: the selected term is the only variable term of the equation and on the left
     let s = State { left: vec![t(0, Kind::Var, 4)], right: vec![t(1, Kind::Const, 6)] };
     assert!(is_legal(&s, &Action::Scale { id: 0 }));
     let out = apply(&s, &Action::Scale { id: 0 }).unwrap();
@@ -88,8 +89,13 @@ fn corrupted_transitions_are_rejected() {
     assert!(apply(&s, &Action::Combine { side: Side::Left, a: 0, b: 2 }).is_err());
     // mismatched kinds on one side
     assert!(apply(&s, &Action::Combine { side: Side::Left, a: 0, b: 1 }).is_err());
-    // illegal scaling: the left has two terms, and the constant is not a variable
-    assert!(apply(&s, &Action::Scale { id: 0 }).is_err());
+    // illegal scaling: a second variable term remains on the right (2x = x + 3)
+    let two_vars = State {
+        left: vec![t(0, Kind::Var, 2)],
+        right: vec![t(1, Kind::Var, 1), t(2, Kind::Const, 3)],
+    };
+    assert!(apply(&two_vars, &Action::Scale { id: 0 }).is_err());
+    // the constant on the left is not a variable term
     assert!(apply(&s, &Action::Scale { id: 1 }).is_err());
     // premature stop
     assert!(apply(&s, &Action::Stop).is_err());
@@ -403,5 +409,232 @@ fn the_group_masks_partition_the_terms() {
     }
     for row in masks.iter() {
         assert_eq!(row.len(), 3);
+    }
+}
+
+// ---- the audited rules (R01_REPORT_AUDIT) ---------------------------------------------
+
+#[test]
+fn scale_legality_follows_the_written_rule() {
+    // the four cases of the audit table
+    let a = State {
+        left: vec![t(0, Kind::Var, 2), t(1, Kind::Const, 3)],
+        right: vec![t(2, Kind::Const, 7)],
+    }; // 2x + 3 = 7
+    assert!(is_legal(&a, &Action::Scale { id: 0 }), "2x + 3 = 7: scaling 2x is legal");
+
+    let b = State {
+        left: vec![t(0, Kind::Var, 2)],
+        right: vec![t(1, Kind::Var, 1), t(2, Kind::Const, 3)],
+    }; // 2x = x + 3
+    assert!(!is_legal(&b, &Action::Scale { id: 0 }), "2x = x + 3: scaling is illegal");
+
+    let c = State {
+        left: vec![t(0, Kind::Var, 2), t(1, Kind::Const, 3)],
+        right: vec![t(2, Kind::Const, 7), t(3, Kind::Const, 4)],
+    }; // 2x + 3 = 7 + 4
+    assert!(is_legal(&c, &Action::Scale { id: 0 }), "2x + 3 = 7 + 4: scaling 2x is legal");
+
+    let d = State {
+        left: vec![t(0, Kind::Const, 3)],
+        right: vec![t(1, Kind::Var, 2), t(2, Kind::Const, 7)],
+    }; // 3 = 2x + 7
+    assert!(!is_legal(&d, &Action::Scale { id: 1 }), "3 = 2x + 7: the right variable cannot be scaled");
+
+    // the executor refuses the illegal ones
+    assert!(apply(&b, &Action::Scale { id: 0 }).is_err());
+    assert!(apply(&d, &Action::Scale { id: 1 }).is_err());
+
+    // the verifier rejects the audit counterexample independently: scale first, then
+    // move, combine, scale and stop at x = 3
+    let trace = vec![
+        Action::Scale { id: 0 },
+        Action::Move { id: 1 },
+        Action::Combine { side: Side::Left, a: 0, b: 1 },
+        Action::Scale { id: 0 },
+        Action::Stop,
+    ];
+    assert!(
+        verify_replay(&b, &trace).is_err(),
+        "the verifier must reject a scale while a second variable remains"
+    );
+
+    // exact rational scaling of every coefficient on both sides
+    let out = apply(&c, &Action::Scale { id: 0 }).expect("legal scale");
+    assert_eq!(out.left[0].coeff, Rational::from_int(1));
+    assert_eq!(out.left[1].coeff, Rational::new(3, 2).unwrap());
+    assert_eq!(out.right[0].coeff, Rational::new(7, 2).unwrap());
+    assert_eq!(out.right[1].coeff, Rational::from_int(2));
+    // and the scaled state is still the same equation: substituting x = 7/2 - ... is
+    // checked by the verifier's substitution on a full trace
+    let trace = reference_trace(&c).expect("trace");
+    verify_trace(&c, &trace).expect("a legal trace on 2x + 3 = 7 + 4 verifies");
+}
+
+#[test]
+fn the_canonical_target_does_not_depend_on_the_opaque_ids() {
+    // left holds a variable pair (2, 1) and a constant pair (2, 1): the same coefficient
+    // pair. The canonical target must be the variable pair under any id assignment.
+    for perm in [[0u32, 1, 2, 3], [3, 2, 1, 0], [1, 3, 0, 2], [2, 0, 3, 1]] {
+        let s = State {
+            left: vec![
+                Term { id: perm[0], kind: Kind::Var, coeff: Rational::from_int(2) },
+                Term { id: perm[1], kind: Kind::Var, coeff: Rational::from_int(1) },
+                Term { id: perm[2], kind: Kind::Const, coeff: Rational::from_int(2) },
+                Term { id: perm[3], kind: Kind::Const, coeff: Rational::from_int(1) },
+            ],
+            right: vec![Term { id: 9, kind: Kind::Const, coeff: Rational::from_int(5) }],
+        };
+        match reference_next(&s) {
+            Some(Action::Combine { side, a: ia, b: ib }) => {
+                assert_eq!(side, Side::Left);
+                let ka = s.find(ia).expect("term").1.kind;
+                let kb = s.find(ib).expect("term").1.kind;
+                assert_eq!((ka, kb), (Kind::Var, Kind::Var), "the canonical pair is the variable pair");
+                // the acceptable target is the same semantic set: the variable-pair
+                // combines only (combining the constant pair is a different successor)
+                let mask = acceptable_mask(&s, &Action::Combine { side, a: ia, b: ib }).expect("mask");
+                let acts = candidates(&s);
+                let targets = mask.iter().filter(|m| **m > 0.0).count();
+                assert_eq!(targets, 1, "only the variable pair (both coefficients distinct) is a target");
+                let i = acts.iter().position(|x| *x == Action::Combine { side, a: ia, b: ib }).expect("candidate");
+                assert!(mask[i] > 0.0);
+            }
+            other => panic!("unexpected canonical action {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn the_handwritten_policy_is_an_independent_strategy() {
+    let ds = generate_dataset().expect("dataset");
+    let mut differ = 0usize;
+    for e in &ds.test.equations {
+        let mut cur = e.clone();
+        for _ in 0..24 {
+            let a = reference_next(&cur);
+            let b = handwritten_policy(&cur);
+            if a != b {
+                differ += 1;
+            }
+            match a {
+                Some(x) if x != Action::Stop => cur = apply(&cur, &x).expect("legal reference step"),
+                _ => break,
+            }
+        }
+    }
+    assert!(differ > 100, "the handwritten policy must be a separate strategy (differs on {differ} states)");
+    let ev = eval_split(&ds.test.equations, |s, _r| handwritten_policy(s));
+    assert_eq!(ev.solved_equations, ds.test.equations.len(), "the handwritten policy solves the test set");
+}
+
+fn term_tag(state: &State, id: u32) -> String {
+    match state.find(id) {
+        Some((side, x)) => format!(
+            "{}{}{}",
+            if side == Side::Left { "L" } else { "R" },
+            if x.kind == Kind::Var { "v" } else { "c" },
+            x.coeff.to_text()
+        ),
+        None => "?".to_string(),
+    }
+}
+
+/// The semantic content of an action: its type and the kind / coefficient / side of the
+/// terms it references, with the two combine arguments in a canonical order.
+fn semantic_action(state: &State, a: &Action) -> String {
+    match *a {
+        Action::Stop => "stop".to_string(),
+        Action::Combine { a: ia, b: ib, .. } => {
+            let mut parts = vec![term_tag(state, ia), term_tag(state, ib)];
+            parts.sort();
+            format!("combine({})", parts.join("+"))
+        }
+        Action::Move { id } => format!("move({})", term_tag(state, id)),
+        Action::Scale { id } => format!("scale({})", term_tag(state, id)),
+    }
+}
+
+#[test]
+fn permutation_and_id_reassignment_leave_the_semantic_behaviour_unchanged() {
+    let ds = generate_dataset().expect("dataset");
+    let presentations = ds.test_presentations(0).expect("presentations");
+    assert_eq!(presentations.len(), 4);
+    let policy = Policy::new(EncoderKind::Set, 1).expect("policy");
+
+    // 1. the multiset of (candidate feature row, logit) is the same in every presentation
+    let mut base_scores: Option<Vec<(Vec<u32>, f32)>> = None;
+    // 2. the multiset of (candidate feature row, teacher mask) is the same
+    let mut base_mask: Option<Vec<(Vec<u32>, f32)>> = None;
+    for p in &presentations {
+        let (acts, rows) = candidate_features(p);
+        let mut g = Graph::new();
+        let (lg, _) = policy.logits(&mut g, p, 24).expect("logits");
+        let logits = lg.host_data().expect("logits data").to_vec();
+        assert_eq!(logits.len(), acts.len());
+        let mut scores: Vec<(Vec<u32>, f32)> = rows
+            .chunks(12)
+            .zip(logits.iter())
+            .map(|(r, l)| (r.iter().map(|v| v.to_bits()).collect::<Vec<u32>>(), *l))
+            .collect();
+        scores.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let trace = reference_trace(p).expect("trace");
+        let mask = acceptable_mask(p, &trace[0]).expect("mask");
+        let mut ms: Vec<(Vec<u32>, f32)> = rows
+            .chunks(12)
+            .zip(mask.iter())
+            .map(|(r, m)| (r.iter().map(|v| v.to_bits()).collect::<Vec<u32>>(), *m))
+            .collect();
+        ms.sort_by(|a, b| a.0.cmp(&b.0));
+
+        match (&base_scores, &base_mask) {
+            (None, None) => {
+                base_scores = Some(scores);
+                base_mask = Some(ms);
+            }
+            (Some(bs), Some(bm)) => {
+                assert_eq!(bs.len(), scores.len(), "candidate count must not depend on the ids");
+                for (x, y) in bs.iter().zip(scores.iter()) {
+                    assert_eq!(x.0, y.0, "candidate feature rows must match across presentations");
+                    assert!(
+                        (x.1 - y.1).abs() <= 1e-4 * (1.0 + x.1.abs()),
+                        "logits differ across presentations: {} vs {}",
+                        x.1,
+                        y.1
+                    );
+                }
+                assert_eq!(bm.len(), ms.len());
+                for (x, y) in bm.iter().zip(ms.iter()) {
+                    assert_eq!(x.0, y.0, "teacher target rows must match across presentations");
+                    assert_eq!(x.1, y.1, "the teacher target mask must not depend on the ids");
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    // 3. a greedy rollout gives the same *semantic* action sequence in every presentation
+    let mut traces: Vec<Vec<String>> = Vec::new();
+    let mut succs: Vec<Vec<(u8, u8, i64, i64)>> = Vec::new();
+    for p in &presentations {
+        let mut cur = p.clone();
+        let mut seq = Vec::new();
+        let mut sigs = Vec::new();
+        for step in 0..8 {
+            let a = policy.greedy(&cur, 24 - step).expect("greedy");
+            seq.push(semantic_action(&cur, &a));
+            if !is_legal(&cur, &a) || a == Action::Stop {
+                break;
+            }
+            cur = apply(&cur, &a).expect("apply");
+            sigs.push(signature(&cur));
+        }
+        traces.push(seq);
+        succs.push(sigs);
+    }
+    for k in 1..4 {
+        assert_eq!(traces[0], traces[k], "the semantic action sequence must be identical");
+        assert_eq!(succs[0], succs[k], "the successor states must be isomorphic");
     }
 }
