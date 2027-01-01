@@ -93,6 +93,20 @@ cargo run   --release --bin r2_00 -- r2_00_results.json
 The full record (design choices, splits, leakage audit, baselines, limitations) is
 `R2_00_REPORT.md`; the implementation plan is `R2_00_IMPLEMENTATION_PLAN.md`.
 
+### R2-01 (exact rational expression evaluation)
+
+`src/r2/expr.rs` (AST, state, actions, executor, policies, independent checker),
+`src/r2/expr_gen.rs` (deterministic splits, fingerprints, leakage audit) and
+`src/r2/expr_learn.rs` (tree-encoder candidate scorer, hand-written backpropagation). Run:
+
+```bash
+cargo test --release --test r2_01 -- --nocapture     # Gates A-E
+cargo run  --release --bin r2_01 -- r2_01_results.json
+```
+
+See `R2_01_REPORT.md` and `R2_01_IMPLEMENTATION_PLAN.md`; note §8 of the report (the
+action schema has no wrong-but-legal action, so every legal policy scores 100 %).
+
 Baselines: the deterministic reference solver (oracle control), an independently written
 rule-based policy, a random legal-action policy, and the small learned typed-action
 scorer in `src/r2/learned.rs` (a linear softmax over 22 id-free candidate features,

@@ -1,0 +1,82 @@
+Command: cargo test --test r2_01 -- --nocapture
+Host: Linux x86_64 sandbox, rustc 1.75.0, cargo 1.65.0, debug (unoptimized) profile
+
+running 15 tests
+test analytic_gradients_match_finite_differences ... ok
+test ast_serialization_roundtrip_and_validation ... ok
+test baselines_and_learned_policy_on_the_smoke_manifest ... ok
+test candidate_order_does_not_encode_the_reference_action ... ok
+test checker_accepts_valid_traces_from_both_orders ... ok
+test checker_is_independent_of_executor_and_policies ... ok
+test checker_rejects_corrupted_traces ... ok
+test commutative_operand_swap_preserves_answer_and_action_semantics ... ok
+test every_legal_candidate_is_a_valid_target ... ok
+test exact_arithmetic_edge_cases ... ok
+test local_reduction_preserves_value_and_changes_only_the_subtree ... ok
+test manifest_is_deterministic_and_leak_free ... ok
+test model_inputs_exclude_answer_and_trace ... ok
+test opaque_id_reassignment_preserves_semantics_and_candidates ... ok
+test state_validation_and_construction ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.21s
+
+
+Command: cargo run --release --bin r2_01 -- r2_01_results.json
+
+== manifest (generated in 0.32 s) ==
+  expr/train                  n=10000  shapes=3777  digest a29f96f623a4f35cbfe7e11b29963cc299949cf5dace49689250c943ad4c7322
+  expr/val                    n=1000   shapes=614   digest b5650468449278350f7f8ecd17e4f8ec38ed56f41be2e04f5f58d2c5f1dab686
+  expr/structural_holdout     n=1000   shapes=205   digest 12c8b4a4b2aa80cbde1bd2f3acfca5afde2c7335d34107858a4315bba044f4eb
+  expr/compositional_holdout  n=1000   shapes=634   digest 7ef50b56a4be8fe318210f920baa902ab3129ec27663fb92138376da04b35b57
+  expr/depth_holdout          n=1000   shapes=999   digest fc0af2a9b386de2b3a0358b3b93a89147370d668b23643f6013cb1089758d413
+  expr/adversarial            n=1000   shapes=963   digest 44560213891cc87eb6e25fdadf1fab356a9b4f83596cf3110b102ba148cca31b
+
+== leakage audit ==
+  duplicate_ids=0 canonical_cross_split=0 canonical_duplicates=0 structural_holdout_overlap=0 compositional_overlap=0 depth_overlap=0 visible_answer_leaks=0 visible_trace_leaks=0
+
+== split histograms ==
+  train                  depth [(1, 1022), (2, 3366), (3, 5612)]
+                         ops   [("add", 9502), ("div", 6376), ("mul", 9684), ("neg", 10674), ("sub", 7412)]
+  val                    depth [(1, 18), (2, 330), (3, 652)]
+                         ops   [("add", 1067), ("div", 710), ("mul", 1094), ("neg", 1105), ("sub", 900)]
+  structural_holdout     depth [(2, 506), (3, 494)]
+                         ops   [("add", 957), ("div", 462), ("mul", 498), ("neg", 274), ("sub", 473)]
+  compositional_holdout  depth [(2, 318), (3, 682)]
+                         ops   [("add", 796), ("div", 1553), ("mul", 753), ("neg", 685), ("sub", 1615)]
+  depth_holdout          depth [(5, 785), (6, 215)]
+                         ops   [("add", 4320), ("div", 3824), ("mul", 4162), ("neg", 4892), ("sub", 4343)]
+  adversarial            depth [(3, 452), (4, 548)]
+                         ops   [("add", 1860), ("div", 1712), ("mul", 1872), ("neg", 1775), ("sub", 1930)]
+
+== baselines (budget 32) ==
+  expr/train                  reference 10000/10000  heuristic 10000/10000  random-legal 10000/10000
+  expr/val                    reference 1000/1000  heuristic 1000/1000  random-legal 1000/1000
+  expr/structural_holdout     reference 1000/1000  heuristic 1000/1000  random-legal 1000/1000
+  expr/compositional_holdout  reference 1000/1000  heuristic 1000/1000  random-legal 1000/1000
+  expr/depth_holdout          reference 1000/1000  heuristic 1000/1000  random-legal 1000/1000
+  expr/adversarial            reference 1000/1000  heuristic 1000/1000  random-legal 1000/1000
+
+== learned tree-encoder policy (spec 4) ==
+  seed 1 expr/train                  learned 10000/10000 (100.0%) invalid 0 rejected 0
+  seed 1 expr/val                    learned 1000/1000 (100.0%) invalid 0 rejected 0
+  seed 1 expr/structural_holdout     learned 1000/1000 (100.0%) invalid 0 rejected 0
+  seed 1 expr/compositional_holdout  learned 1000/1000 (100.0%) invalid 0 rejected 0
+  seed 1 expr/depth_holdout          learned 1000/1000 (100.0%) invalid 0 rejected 0
+  seed 1 expr/adversarial            learned 1000/1000 (100.0%) invalid 0 rejected 0
+  seed 1: 3108 parameters (24864 bytes), 43648 states, loss 0.2384 -> 0.2293, train 3.29 s, eval 1.23 s, teacher-forced val accuracy 4168/4876 (85.5%)
+  seed 2 expr/train                  learned 10000/10000 (100.0%) invalid 0 rejected 0
+  seed 2 expr/val                    learned 1000/1000 (100.0%) invalid 0 rejected 0
+  seed 2 expr/structural_holdout     learned 1000/1000 (100.0%) invalid 0 rejected 0
+  seed 2 expr/compositional_holdout  learned 1000/1000 (100.0%) invalid 0 rejected 0
+  seed 2 expr/depth_holdout          learned 1000/1000 (100.0%) invalid 0 rejected 0
+  seed 2 expr/adversarial            learned 1000/1000 (100.0%) invalid 0 rejected 0
+  seed 2: 3108 parameters (24864 bytes), 43648 states, loss 0.2385 -> 0.2315, train 3.15 s, eval 1.42 s, teacher-forced val accuracy 4191/4876 (86.0%)
+  seed 3 expr/train                  learned 10000/10000 (100.0%) invalid 0 rejected 0
+  seed 3 expr/val                    learned 1000/1000 (100.0%) invalid 0 rejected 0
+  seed 3 expr/structural_holdout     learned 1000/1000 (100.0%) invalid 0 rejected 0
+  seed 3 expr/compositional_holdout  learned 1000/1000 (100.0%) invalid 0 rejected 0
+  seed 3 expr/depth_holdout          learned 1000/1000 (100.0%) invalid 0 rejected 0
+  seed 3 expr/adversarial            learned 1000/1000 (100.0%) invalid 0 rejected 0
+  seed 3: 3108 parameters (24864 bytes), 43648 states, loss 0.2412 -> 0.2315, train 4.37 s, eval 1.20 s, teacher-forced val accuracy 4169/4876 (85.5%)
+
+results written to /tmp/r2_01_stdout.json

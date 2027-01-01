@@ -12,11 +12,17 @@
 //! | `generator.rs` | deterministic math / entailment / proof generators, structural splits, fingerprints, leakage audit |
 //! | `baseline.rs` | the fixed smoke evaluation: reference, rule-based and random-legal baselines |
 //! | `learned.rs` | the small learned typed-action scorer (linear softmax over id-free candidate features) |
+//! | `expr.rs` | R2-01: exact rational expression AST, public state, local reductions, reference and heuristic policies, independent checker |
+//! | `expr_gen.rs` | R2-01: deterministic expression splits, fingerprints, digests, leakage audit |
+//! | `expr_learn.rs` | R2-01: tree-encoder candidate scorer, backpropagation, training, metrics |
 //!
 //! The driver is the binary `r2_00`; the tests are `tests/r2_00.rs`. The module is
 //! isolated: it does not touch the diffusion, LLM, K2 or R01 code.
 
 pub mod baseline;
+pub mod expr;
+pub mod expr_gen;
+pub mod expr_learn;
 pub mod generator;
 pub mod learned;
 pub mod logic;
