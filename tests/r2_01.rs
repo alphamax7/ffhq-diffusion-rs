@@ -609,7 +609,9 @@ fn param_mut(m: &mut Model, i: usize) -> &mut f64 {
     walk!(btdop);
     walk!(ws);
     walk!(bs);
-    walk!(v);
+    if i < m.v.len() {
+        return &mut m.v[i];
+    }
     let _ = d;
     panic!("parameter index out of range");
 }
@@ -636,7 +638,9 @@ fn grad_at(g: &expr_learn::Grads, i: usize) -> f64 {
     walk!(btdop);
     walk!(ws);
     walk!(bs);
-    walk!(v);
+    if i < g.v.len() {
+        return g.v[i];
+    }
     panic!("gradient index out of range");
 }
 

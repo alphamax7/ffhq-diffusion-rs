@@ -69,7 +69,10 @@ the same numbers as the run below; this run was reproduced by Sarvam on Linux x8
 (rustc 1.75.0, cargo 1.65.0, debug profile) from commit `c8ee297` and is captured in
 `R2_00_TEST_OUTPUT.txt` together with the full `r2_00` stdout. The numbers agree
 (loss 1.5466 → 0.1226, 300/300 and 100/100 learned rows, 150/150 and 50/50 balance,
-all-zero leakage), so the code at `c8ee297` reproduces the supplied result exactly.
+all-zero leakage), so the code at `c8ee297` reproduces the supplied result exactly. A
+second Windows release run at `890130a` (`cargo test --release --test r2_00`: 16 passed,
+0 failed, 0.41 s) reproduced the same digests, balance and learned rows (timings on the
+host: train 0.084 s, eval 0.008 s).
 
 Tests: **16 passed; 0 failed; 0 ignored** (0.93 s). The first run of the suite (pre-R2-00A)
 failed 4 tests; those failures and their fixes are recorded in §9.

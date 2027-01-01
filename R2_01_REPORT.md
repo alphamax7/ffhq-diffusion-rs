@@ -14,7 +14,7 @@
 | release build | `CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16` (the crate's fat-LTO profile does not fit the sandbox memory ceiling; no source change) |
 | dependencies | none added — the crate still has an empty `[dependencies]` |
 | schema versions | `expr::SCHEMA_VERSION = 1`, `expr_gen::GENERATOR_VERSION = 1`, seed `0x5232_3031_3031` |
-| evidence provenance | Sarvam-run in this sandbox (no supplied host run for R2-01 exists yet) |
+| evidence provenance | Sarvam-run in this sandbox, **reproduced on the Windows release host run** (`cargo test --release --test r2_01`: 15 passed, 0 failed, 1.8 s; `cargo run --release --bin r2_01`: same six digests, same histograms, same losses 0.2384/0.2385/0.2412 and same teacher-forced accuracies 4168/4191/4169 of 4876; timings differ: train 7.9–10.2 s, eval 2.8–3.8 s, manifest 0.79 s) |
 | hardware | CPU only; peak RSS 59 MiB; whole run 15.0 s |
 
 ## 2. Phase 0 — R2-00 closeout (commit `59dffc0`)
@@ -183,8 +183,10 @@ cost/optimality criterion), otherwise the reward is constant.
    its diversity is lower than train's 3,777 shapes. Reported, not adjusted post hoc.
 5. `expr::heuristic_next` breaks depth ties by the larger opaque id, so the heuristic is
    deterministic but its tie-break is id-dependent (it is a baseline, not a model input).
-6. No host run yet: all R2-01 evidence is Sarvam-run in this sandbox (Linux, rustc 1.75.0,
-   debug tests, release run with LTO disabled).
+6. R2-01 evidence is Sarvam-run in this sandbox (Linux, rustc 1.75.0, debug tests, release
+   run with LTO disabled) and reproduced on the Windows release host run (15 tests passed;
+   identical digests, histograms, losses and accuracies; different timings). The two
+   compiler warnings in `tests/r2_01.rs` from the Windows build were removed afterwards.
 
 ## 11. Single next recommended action
 
