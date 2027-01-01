@@ -131,6 +131,11 @@ src/
   reasoning_arch/            L9'' — depends on core, tensor, autograd, nn, optim, train,
     config.rs  encoding.rs  model.rs  task.rs  eval.rs  ablation.rs   data, reasoning, itself (F14)
 
+  scaling/                   L9'' — depends on core, tensor, autograd, nn, optim, train, data,
+    hardware.rs  volume.rs  metrics.rs  stats.rs  sweep.rs  report.rs  reasoning, reasoning_arch,
+                                                                       the gpu shim (capability
+                                                                       detection), itself (F15)
+
   checkpoint/                L8 — depends on core, tensor, nn
     format.rs (versioned envelope)  adapters/{ffhqchk2,llmckpt3,k2w1}.rs
 
@@ -326,6 +331,31 @@ MAC and activation estimates) are in `config.rs`; the measured forward cost is
 `eval::measure_forward_millis`. Only arithmetic and algebra have F13 data, so only
 those two have a head — no logic task, no graph benchmark and no claim of general
 intelligence. Details and the measured numbers: `docs/REASONING_ARCH_CONTRACT.md`.
+
+**F15 note.** The layer is `scaling/{mod,hardware,volume,metrics,stats,sweep,report}` (one
+`pub mod scaling;` line and one doc bullet added to `src/lib.rs`; the only other source
+change is one new `ArchConfig` field, `attention_blocks`, plus its use in
+`reasoning_arch/model.rs` — see below). It is the evaluation and scaling instrument of the
+reasoning programme and it trains nothing new: it uses the F14 model, the F14 task and the
+F09 trainer. `hardware` detects the host at runtime (CPU threads, host memory, CUDA device
+or the driver's own message, peak GPU memory = `None` with a reason) and derives safe
+batch/sequence defaults from the **detected** memory, never from a VRAM constant.
+`volume` is the staged dataset ladder (8/16/32/64 problems per template, nested stages),
+its measured statistics (unique canonical problems, template families, domain balance,
+difficulty histogram, generator rejection counters, isolation and contamination) and the
+frozen benchmark suite (the F13 test split at 24 per template, fingerprint recorded).
+`metrics` is the extended evaluation: exact match, slot accuracy, calibration (ECE and
+Brier), permutation consistency, the paraphrase count, per-domain/per-template/
+per-difficulty rows and the error taxonomy — with **no** step accuracy, because no valid
+step rubric exists. `stats` is the deterministic bootstrap, the paired bootstrap and the
+Wilson interval. `sweep` runs the model-scaling sweep over width, depth (`attention_blocks`,
+the field F15 added: default 1 reproduces the F14 model exactly), latent iterations,
+context length and memory slots, at matched steps and at matched compute, reporting
+parameters, activation and optimizer memory, examples/second, step time and inference
+latency. `report` is the resource report and the evidence-based next-scale-step decision.
+The measured curves, the resource table and the verdict (the evidence does **not**
+justify a larger model or dataset at this scale) are in `docs/SCALING_CONTRACT.md`; the
+source-text check is `tests/scaling.rs::scaling_source_rules`.
 
 Forbidden edges, enforced by review in every task from F02 on:
 

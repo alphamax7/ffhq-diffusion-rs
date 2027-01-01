@@ -21,6 +21,9 @@
 //!   leakage checks, curriculum, corpus and dataset (F13)
 //! - [`reasoning_arch`]: the modular multi-domain reasoning architecture — encoder, attention,
 //!   recurrent refinement, working memory, early exit, answer heads, ablation suite (F14)
+//! - [`scaling`]: evaluation and scaling — staged dataset volumes, the frozen benchmark,
+//!   extended reasoning metrics, model-scaling sweeps, bootstrap statistics and the
+//!   resource report (F15)
 
 pub mod autograd;
 pub mod bpe;
@@ -45,6 +48,7 @@ pub mod prof;
 pub mod progress;
 pub mod reasoning;
 pub mod reasoning_arch;
+pub mod scaling;
 pub mod tensor;
 pub mod train;
 pub mod unet;

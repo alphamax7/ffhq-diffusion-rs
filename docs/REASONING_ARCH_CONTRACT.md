@@ -26,6 +26,14 @@ either a measurement with its command or an explicit limitation.
 `src/lib.rs` gains one `pub mod reasoning_arch;` line and one doc bullet. No other
 pre-existing file is changed except the F14 rows in `FRAMEWORK_ARCHITECTURE.md`.
 
+> **F15 addendum.** F15 (evaluation and scaling) added one field to `ArchConfig`,
+> `attention_blocks` (depth), because depth was the one scaling axis the F14 model could
+> not vary. With `attention_blocks = 1` — the value every F14 preset, baseline and hybrid
+> uses — the model, its seeds, its parameter names and its parameter counts are exactly
+> the F14 ones, so every number in this document is unchanged. The field is validated
+> (`>= 1`, and `1` only when `use_attention = false`) and round-trips through the
+> checkpoint config section. See `docs/SCALING_CONTRACT.md` §2.
+
 ## 2. The architecture
 
 One model type, `ReasoningNet`, built from an `ArchConfig`. The components the task
@@ -35,6 +43,7 @@ asks for are all present and all switchable:
 | --- | --- | --- |
 | token/structured input encoder | byte `Embedding` (`[vocab=256, d]`) + learned position `Embedding` (`[max_seq, d]`), summed; mean + last-position pooling | always on |
 | attention for contextual integration | `AttentionBlock`: causal `MultiHeadAttention` (F06, RoPE) + `LayerNorm` + `Linear` projection, residual | `use_attention` |
+| depth (added by F15) | how many `AttentionBlock`s are stacked in the same residual stream; default 1 is the F14 model unchanged (same seeds, same `attn.*` parameter names, same 16668 parameters); a stack is named `attn_0`, `attn_1`, … | `attention_blocks` |
 | recurrent latent-state refinement | `RecurrentCell`: `h ← h + W2·silu(W1·h + b1)`, applied `recurrence_steps` times | `recurrence_steps` |
 | working memory with explicit read/write | `WorkingMemory`: `[memory_slots, d]` state; **read** `α = softmax(h·Kᵀ/√d)`, `r = α·M`; **write** `M ← M + αᵀ ⊗ (silu(Wg·h) ⊙ Wv·h)`; read inside every refinement step | `memory_slots` |
 | adaptive compute / halting | confidence early exit inside the refinement loop: stop after the first step whose minimum per-slot softmax confidence is `>= halt_threshold`; `ModelOutput::steps_used` reports the compute spent | `halt_threshold` |

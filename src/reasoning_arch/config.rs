@@ -77,6 +77,14 @@ pub struct ArchConfig {
     pub answer_classes: usize,
     /// Attention block over the token sequence (contextual integration).
     pub use_attention: bool,
+    /// How many attention blocks are stacked (the **depth** axis of F15's scaling sweep).
+    ///
+    /// F14 built exactly one block, so `attention_blocks = 1` is the F14 architecture
+    /// unchanged: the same seeds, the same parameter names and the same parameter
+    /// counts. A depth above 1 stacks further `AttentionBlock`s, each with its own
+    /// parameters, in the same residual stream. With `use_attention = false` the field
+    /// has no effect and only `1` is accepted.
+    pub attention_blocks: usize,
     /// Recurrent latent-state refinement steps (`0` = none, a single feed-forward pass).
     pub recurrence_steps: usize,
     /// Working-memory slots (`0` = no memory).
@@ -101,6 +109,7 @@ impl ArchConfig {
             answer_slots: 6,
             answer_classes: ANSWER_CLASSES,
             use_attention: true,
+            attention_blocks: 1,
             recurrence_steps: 2,
             memory_slots: 4,
             per_domain_heads: true,
@@ -120,6 +129,7 @@ impl ArchConfig {
             answer_slots: 6,
             answer_classes: ANSWER_CLASSES,
             use_attention: true,
+            attention_blocks: 1,
             recurrence_steps: 4,
             memory_slots: 8,
             per_domain_heads: true,
@@ -195,6 +205,18 @@ impl ArchConfig {
                 self.d_model, self.n_heads
             )));
         }
+        if self.attention_blocks == 0 {
+            return Err(Error::Shape(
+                "ArchConfig: attention_blocks must be >= 1".to_string(),
+            ));
+        }
+        if !self.use_attention && self.attention_blocks != 1 {
+            return Err(Error::Shape(format!(
+                "ArchConfig: attention_blocks {} needs use_attention (otherwise the depth \
+                 would be silently ignored)",
+                self.attention_blocks
+            )));
+        }
         if self.use_attention && (self.d_model / self.n_heads) % 2 != 0 {
             return Err(Error::Shape(format!(
                 "ArchConfig: the attention head width {} must be even (RoPE rotates pairs)",
@@ -241,6 +263,7 @@ impl ArchConfig {
             ("answer_slots".to_string(), self.answer_slots.to_string()),
             ("answer_classes".to_string(), self.answer_classes.to_string()),
             ("use_attention".to_string(), self.use_attention.to_string()),
+            ("attention_blocks".to_string(), self.attention_blocks.to_string()),
             ("recurrence_steps".to_string(), self.recurrence_steps.to_string()),
             ("memory_slots".to_string(), self.memory_slots.to_string()),
             ("per_domain_heads".to_string(), self.per_domain_heads.to_string()),
@@ -287,6 +310,7 @@ impl ArchConfig {
             answer_slots: num(pairs, "answer_slots")?,
             answer_classes: num(pairs, "answer_classes")?,
             use_attention: flag(pairs, "use_attention")?,
+            attention_blocks: num(pairs, "attention_blocks")?,
             recurrence_steps: num(pairs, "recurrence_steps")?,
             memory_slots: num(pairs, "memory_slots")?,
             per_domain_heads: flag(pairs, "per_domain_heads")?,
@@ -331,7 +355,8 @@ pub fn estimate_macs(cfg: &ArchConfig, seq_len: usize) -> u64 {
     let steps = cfg.recurrence_steps as u64;
     let mut m = l * d; // embedding lookup
     if cfg.use_attention {
-        m += 4 * l * d * d + 2 * l * l * d;
+        // every stacked attention block costs its own projections and scores
+        m += cfg.attention_blocks as u64 * (4 * l * d * d + 2 * l * l * d);
     }
     m += l * d; // mean pooling
     m += steps * 4 * d * d;
@@ -355,7 +380,9 @@ pub fn estimate_activation_bytes(cfg: &ArchConfig, seq_len: usize) -> u64 {
     let slots = cfg.memory_slots as u64;
     let mut floats = l * d + slots * d + 1;
     if cfg.use_attention {
-        floats += l * l;
+        // one L x L score block per stacked attention block (the L x d stream is counted
+        // once, above); `attention_blocks = 1` is F14's formula unchanged
+        floats += cfg.attention_blocks as u64 * l * l;
     }
     if cfg.recurrence_steps > 0 {
         floats += cfg.recurrence_steps as u64 * (2 * d + 1);

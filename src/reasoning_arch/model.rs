@@ -373,7 +373,7 @@ pub struct ReasoningNet {
     cfg: ArchConfig,
     embed: Embedding,
     pos: Embedding,
-    attn: Option<AttentionBlock>,
+    attn: Vec<AttentionBlock>,
     cell: Option<RecurrentCell>,
     memory: Option<WorkingMemory>,
     head: AnswerHead,
@@ -390,11 +390,17 @@ impl ReasoningNet {
             EmbeddingConfig::new(cfg.max_seq, cfg.d_model),
             seed.wrapping_add(0x100),
         )?;
-        let attn = if cfg.use_attention {
-            Some(AttentionBlock::new(&cfg, seed.wrapping_add(0x200))?)
-        } else {
-            None
-        };
+        // Block `i` keeps the F14 seed of block 0 when i == 0, so `attention_blocks = 1`
+        // builds exactly the F14 model (same weights, same parameter names).
+        let mut attn: Vec<AttentionBlock> = Vec::new();
+        if cfg.use_attention {
+            for i in 0..cfg.attention_blocks {
+                attn.push(AttentionBlock::new(
+                    &cfg,
+                    seed.wrapping_add(0x200).wrapping_add((i as u64).wrapping_mul(0x40_0000)),
+                )?);
+            }
+        }
         let cell = if cfg.recurrence_steps > 0 {
             Some(RecurrentCell::new(&cfg, seed.wrapping_add(0x300))?)
         } else {
@@ -457,10 +463,10 @@ impl ReasoningNet {
         let positions: Vec<usize> = (0..l).collect();
         let pos = self.pos.forward_tokens(ctx, &positions)?; // [L, d]
         let x = ctx.graph().add(&x, &pos)?;
-        let x = match &self.attn {
-            Some(a) => a.forward_var(ctx, &x)?,
-            None => x,
-        };
+        let mut x = x;
+        for a in &self.attn {
+            x = a.forward_var(ctx, &x)?;
+        }
         // Pool over the L positions: the mean over all positions plus the last position
         // ([1, L] @ [L, d] = [1, d], and a gather of row L-1). Both are rank-2 and the
         // addition is elementwise, so no broadcasting is needed.
@@ -546,7 +552,7 @@ impl std::fmt::Debug for ReasoningNet {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReasoningNet")
             .field("d_model", &self.cfg.d_model)
-            .field("attention", &self.attn.is_some())
+            .field("attention", &self.attn.len())
             .field("recurrence_steps", &self.cfg.recurrence_steps)
             .field("memory_slots", &self.cfg.memory_slots)
             .field("per_domain_heads", &self.cfg.per_domain_heads)
@@ -566,8 +572,14 @@ impl Module for ReasoningNet {
     fn register<'a>(&'a self, reg: &mut Registrar<'a>) -> Result<()> {
         reg.submodule("embed", &self.embed)?;
         reg.submodule("pos", &self.pos)?;
-        if let Some(a) = &self.attn {
-            reg.submodule("attn", a)?;
+        if self.attn.len() == 1 {
+            // one block keeps the F14 parameter name `attn.*`
+            reg.submodule("attn", &self.attn[0])?;
+        } else {
+            // a stack is `attn_0`, `attn_1`, ...
+            for (i, a) in self.attn.iter().enumerate() {
+                reg.submodule(&format!("attn_{i}"), a)?;
+            }
         }
         if let Some(c) = &self.cell {
             reg.submodule("cell", c)?;
