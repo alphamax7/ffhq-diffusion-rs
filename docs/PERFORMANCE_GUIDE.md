@@ -34,13 +34,16 @@ let back = on_dev.to_host()?;                    // one download
 
 Rules that follow from this:
 
-* **A functional op never downloads.** Handing a device tensor to `functional::add`
-  returns `Error::Unsupported` naming the op. If you want the host result, call
-  `to_host()` yourself — the copy is then visible at the call site.
+* **A functional op never downloads.** The device ops (`add`, `mul_scalar`, `silu`,
+  `matmul` rank 2, `transpose` rank 2, `reshape`, `contiguous`) run on the device and
+  return a device tensor; any other op handed a device tensor returns
+  `Error::Unsupported` naming the op. If you want the host result, call `to_host()`
+  yourself — the copy is then visible at the call site.
 * **`Tensor::copy()` is the only copy.** `Tensor` is deliberately not `Clone`, so a large
   copy is never hidden behind a `.clone()`.
-* **A `Var` is host-only.** The autograd tape holds `Tensor<'static>`; device-resident
-  autograd does not exist in this build.
+* **A `Var` is host-only.** The autograd tape holds `Tensor<'static>` and reads its
+  values through `host_data()`; a device value is `Error::Device` in the tape —
+  device-resident autograd does not exist in this build.
 
 On the legacy GPU path the same rule applies in its own way: the U-Net keeps its weights
 device-resident (`WeightCache`) and refreshes only the 40 host-computed tensors per step

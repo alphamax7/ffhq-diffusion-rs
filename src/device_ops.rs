@@ -4,7 +4,7 @@
 //! take the reference loop in `functional/*.rs`, device tensors call the functions here,
 //! which launch the existing kernels of `crate::kernels` on the buffers of a
 //! [`DeviceBuf`]. There is no host round trip in either direction: the result is a
-//! fresh device buffer on the operands' device, built by `functional::device_out`.
+//! fresh device buffer on the operands' device, allocated by `functional::device_alloc`.
 //!
 //! This module may use `core`, `tensor`, `gpu` and `kernels` — nothing above L4. It
 //! contains no `unsafe`, reads no environment and keeps no global state; every failure

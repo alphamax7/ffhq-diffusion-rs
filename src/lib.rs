@@ -135,9 +135,11 @@
 //! are contiguous, row-major, `f32` only; a non-contiguous layout is not constructible.
 //! Host ↔ device movement is always explicit (`to_device` / `to_host`, `upload` /
 //! `download`); no read or copy downloads behind your back. The framework's ops,
-//! layers and autograd tape run on **host tensors** — a device tensor handed to a
-//! functional op is refused with `Error::Unsupported`, not silently copied. The CUDA
-//! path is the legacy `unet` / `llm` / `kernels` code. See `docs/CAPABILITIES.md`.
+//! layers and autograd tape run on **host tensors**; the device path exists only for
+//! the ops `device_ops` covers (`add`, `mul_scalar`, `silu`, `matmul`, `transpose`,
+//! `reshape`, `contiguous`), and a device tensor handed to any other functional op is
+//! refused with `Error::Unsupported`, not silently copied. The rest of the CUDA path
+//! is the legacy `unet` / `llm` / `kernels` code. See `docs/CAPABILITIES.md`.
 
 pub mod autograd;
 pub mod bpe;

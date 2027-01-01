@@ -227,9 +227,11 @@ The training engine classifies its own failures: `train::TrainError` carries a
 Two device kinds exist: `Cpu` and `Cuda`. `tensor::Tensor` can hold either, and moving
 between them is always explicit (`to_device`, `to_host`, `DeviceBuf::upload`,
 `DeviceBuf::download`, `copy_from`). The framework's operations, layers, autograd tape
-and optimizers run on **host** tensors: handing a device tensor to a functional op is
-`Error::Unsupported` naming the op, never an implicit download. The CUDA compute path is
-the legacy U-Net / LLM code over `kernels::*`.
+and optimizers run on **host** tensors; the device path covers the first slice only
+(`add`, `mul_scalar`, `silu`, `matmul`, `transpose`, `reshape`, `contiguous` through
+`device_ops`), and a device tensor handed to any other functional op is
+`Error::Unsupported` naming the op, never an implicit download. The rest of the CUDA
+compute path is the legacy U-Net / LLM code over `kernels::*`.
 
 The full table — dtypes, layouts, ops, device properties, and the list of things that
 are **not** supported — is `docs/CAPABILITIES.md`. `cargo run --example getting_started`

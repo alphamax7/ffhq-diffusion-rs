@@ -172,7 +172,7 @@ Derivations:
 | `requires_grad == false` parent | `Graph::grad` → `None`, no buffer allocated |
 | non-leaf gradient after backward | `None` (released) |
 | `detach` | a new leaf with `requires_grad == false`; the path through it is cut |
-| a device (CUDA) tensor as a graph value | not constructible: a `Var` holds a `Tensor<'static>` and a device tensor borrows its `Device` (`DeviceBuf<'d>`), so a device/graph combination is rejected by the type system — there is no runtime device path in F03 to validate |
+| a device (CUDA) tensor as a graph value | type-checks since G1 (a `Var` holds a `Tensor<'static>` and a device tensor is now `Tensor<'static>`), but the tape's ops read their inputs through `host_data()`, so any op on a device value is `Error::Device` — there is no device path in the tape yet |
 
 ## 7. Limitations of F03 (deliberate, not defects)
 

@@ -315,7 +315,7 @@ impl<'d> Tensor<'d> {
     /// This is the replacement for `Clone`: a device tensor is copied device-to-device
     /// on its own device, a host tensor duplicates its `Vec<f32>`.
     pub fn copy(&self) -> Result<Tensor<'d>> {
-        let storage = match &self.storage {
+        let storage: Storage<'d> = match &self.storage {
             Storage::Host(v) => Storage::Host(v.clone()),
             Storage::Dev(b) => {
                 let mut nb = b.device().alloc(self.numel)?;

@@ -294,8 +294,9 @@ on the same input produce bit-identical output. The test RNG is a fixed-seed LCG
 | convolution / layout | `conv2d_matches_reference`, `conv2d_errors`, `upsample_and_layout_roundtrip` |
 | F03 parity | `functional_matches_the_f03_autograd_kernels_bit_for_bit` |
 | randomized small shapes | `randomized_small_shapes_preserve_contracts` |
-| device policy | `device_tensors_are_rejected_not_downloaded` (self-skips without a CUDA driver) |
+| device policy | `device_ops_run_on_device_and_host_only_ops_are_refused` (self-skips without a CUDA driver) |
 
-Not covered on the scheduled (CPU-only) machine: CUDA parity. There is no CUDA dispatch
-in F05 to compare, and the scheduled sandbox has no GPU; the test prints
-`SKIP device_tensors_are_rejected_not_downloaded: no CUDA driver here (...)`.
+Not covered on the scheduled (CPU-only) machine: CUDA parity. The device ops are
+checked by `tests/device_ops.rs` (parity against the host reference, per op) and by the
+device-policy test above, both of which print
+`SKIP ...: no CUDA driver here (...)` when there is no driver.

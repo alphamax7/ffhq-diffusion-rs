@@ -14,11 +14,12 @@
 //!   no CUDA names, no panic on a fallible path);
 //! * the shape-contract table in `src/functional/shape.rs` names every public op.
 //!
-//! What is **not** covered here: CUDA parity. The scheduled environment has no GPU, and
-//! the F05 functional ops have no CUDA dispatch yet (a device tensor is
-//! `Error::Unsupported`), so `device_tensors_are_rejected_not_downloaded` self-skips
-//! with a `SKIP ...` line when there is no CUDA driver. The user command for a machine
-//! with the RTX 3050 is in `research/framework/PROGRESS.md`.
+//! What is **not** covered here: CUDA parity. The scheduled environment has no GPU;
+//! the device half of the layer (`add`, `mul_scalar`, `silu`, `matmul`, `transpose`,
+//! `reshape`, `contiguous`) is checked by `tests/device_ops.rs`, which self-skips with a
+//! `SKIP ...` line when there is no CUDA driver, and
+//! `device_ops_run_on_device_and_host_only_ops_are_refused` below does the same. The
+//! user command for a machine with the RTX 3050 is in `research/framework/PROGRESS.md`.
 
 use ffhq_diffusion_rs::core::error::Error;
 use ffhq_diffusion_rs::core::shape::Shape;

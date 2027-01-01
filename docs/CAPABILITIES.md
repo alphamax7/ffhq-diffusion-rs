@@ -17,7 +17,7 @@ stamp.
 | `tensor::Tensor` holding a buffer | yes (host `Vec<f32>`) | yes, as a `DeviceBuf` allocated on a `Device` |
 | explicit host ↔ device copy (`to_device`, `to_host`, `upload`, `download`) | — | yes |
 | `functional::*` operations | yes | **partly** — `add`, `mul_scalar`, `silu`, `matmul` (rank 2), `transpose` (rank 2), `reshape`, `contiguous` run on device via `device_ops` (existing PTX kernels); every other op refuses a device tensor with `Error::Unsupported` |
-| `autograd` tape (`Graph`, `Var`, `backward`) | yes | **no** — `Var` holds a host `Tensor<'static>` |
+| `autograd` tape (`Graph`, `Var`, `backward`) | yes | **no** — a `Var` can hold a device tensor since G1, but the tape's ops read host data, so a device value is `Error::Device` |
 | `nn` layers, `Parameter`, `Module` | yes | **no** — every parameter is a host tensor |
 | `optim` (`AdamW`, clipping, schedules, EMA) | yes | **no** — a host loop over host parameters |
 | `data`, `train`, `checkpoint`, `models`, `reasoning`, `reasoning_arch`, `scaling` | yes | **no** |

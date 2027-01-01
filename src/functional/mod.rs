@@ -22,10 +22,11 @@
 //!
 //! * **one implementation per op.** There is no separate CPU and CUDA formula: the
 //!   arithmetic lives in this layer and is dispatched on the storage of the inputs.
-//!   In F05 the only implemented dispatch target is the host reference path; a device
-//!   tensor is rejected with [`Error::Unsupported`] rather than silently downloaded
-//!   (the CUDA path for these ops lands with the backend split of F11 and the model
-//!   migration of F12, which reuse the existing PTX kernels behind `crate::kernels`).
+//!   A host tensor takes the host reference path; a device tensor takes the device
+//!   path of `crate::device_ops` for the ops that have a kernel (`add`, `mul_scalar`,
+//!   `silu`, `matmul` rank 2, `transpose` rank 2, `reshape`, `contiguous`); any other
+//!   op rejects a device tensor with [`Error::Unsupported`] rather than silently
+//!   downloading it.
 //! * **validated before launch.** Rank, dimension bounds, shape compatibility, index
 //!   range and element-count overflow are checked first and reported as
 //!   [`Error::Shape`]; nothing is truncated, broadcast implicitly or resized.
@@ -44,9 +45,11 @@
 //!   the overlap (`add`, `mul`, `relu`, `silu`, `matmul`, `sum`, `mean`) is checked
 //!   for bit-identical parity in `tests/functional.rs`;
 //! * no layers, no parameters, no optimizers — those are F06/F07;
-//! * no CUDA launch and no PTX name: `tests/functional.rs` asserts that no file under
-//!   `src/functional/` names a CUDA type, escapes into raw FFI, reads the environment,
-//!   keeps process-global state, or panics on a fallible path;
+//! * no CUDA launch and no PTX name **in this directory**: `tests/functional.rs`
+//!   asserts that no file under `src/functional/` names a CUDA type, escapes into raw
+//!   FFI, reads the environment, keeps process-global state, or panics on a fallible
+//!   path. The device kernels are reached through `crate::device_ops`, the only
+//!   module the layer may call besides `core` and `tensor`;
 //! * no change to the legacy GPU wrappers: `kernels::*` and `llm::*` keep their exact
 //!   signatures and behaviour, so every existing caller and test still compiles and
 //!   runs unchanged.

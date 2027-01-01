@@ -136,14 +136,11 @@ fn device_paths_refuse_what_they_do_not_cover() {
 
 #[test]
 fn a_device_tensor_outlives_its_device_handle() {
-    if cuda("a_device_tensor_outlives_its_device_handle").is_none() {
-        return;
-    }
     // the buffer owns a handle to its device, so the tensor stays valid after every
     // `Device` value in the caller's scope is dropped (this did not compile before:
     // `Tensor<'_>` borrowed the `Device`)
     let t = {
-        let dev = Device::cuda().unwrap();
+        let Some(dev) = cuda("a_device_tensor_outlives_its_device_handle") else { return };
         Tensor::zeros(Shape::new(vec![4]), &dev).unwrap()
     };
     assert!(t.is_cuda(), "a device tensor must survive its Device handle");

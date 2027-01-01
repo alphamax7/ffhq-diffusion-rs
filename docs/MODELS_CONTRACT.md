@@ -410,7 +410,9 @@ missing capabilities, so the decision on how to unblock it can be made on facts.
    embedding layers is the missing framework capability.
 2. **Device dispatch for the ops.** `functional::host_data` returns
    `Error::Unsupported` for a device tensor by design (F05: "host tensors only, no implicit
-   download"). The op *vocabulary* the two families need already exists on the host side
+   download"). G1 (2027-01-01) added a first slice — `add`, `mul_scalar`, `silu`,
+   `matmul` rank 2, `transpose` rank 2, `reshape`, `contiguous` dispatch to
+   `crate::device_ops` — but the ops these two families need are still host-only. The op *vocabulary* the two families need already exists on the host side
    (`Graph::{rms_norm, rope, softmax, mask, gather, add_bias, silu, bmm, matmul}`,
    `functional::{scaled_dot_product_attention, causal_mask, cross_entropy, embedding,
    conv2d, group_norm, upsample_nearest2x, nchw_to_nhwc}`), so what is missing is the CUDA
