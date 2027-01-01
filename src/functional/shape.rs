@@ -81,27 +81,41 @@ use crate::core::error::{Error, Result};
 use crate::core::shape::Shape;
 use crate::tensor::Tensor;
 
-use super::{check_permutation, from_host, host_data};
+use super::{check_permutation, device_alloc, device_data, from_host, host_data};
 
 /// A contiguous copy of `x` with the same shape (the explicit "make it contiguous"
 /// call; a no-op in value, always a fresh buffer).
 pub fn contiguous(x: &Tensor<'_>) -> Result<Tensor<'static>> {
+    if let Some(dx) = device_data(x) {
+        let shape = x.shape().clone();
+        let mut out = device_alloc(dx.device(), &shape)?;
+        crate::device_ops::copy(dx, &mut out)?;
+        return Tensor::from_device_buf(shape, out);
+    }
     let src = host_data(x, "contiguous")?;
     from_host(x.shape().clone(), src.to_vec())
 }
 
 /// Same elements, new shape. The element count must be unchanged (row-major order).
+///
+/// A device tensor is copied device-to-device (`copy_f32`); there are no shared buffers
+/// yet, so the result is always a fresh allocation, as on the host.
 pub fn reshape(x: &Tensor<'_>, shape: Shape) -> Result<Tensor<'static>> {
-    let src = host_data(x, "reshape")?;
     let want = shape.numel()?;
-    if want != src.len() {
+    if want != x.numel() {
         return Err(Error::Shape(format!(
             "reshape: cannot reshape {} ({} elements) into {}",
             x.shape(),
-            src.len(),
+            x.numel(),
             shape
         )));
     }
+    if let Some(dx) = device_data(x) {
+        let mut out = device_alloc(dx.device(), &shape)?;
+        crate::device_ops::copy(dx, &mut out)?;
+        return Tensor::from_device_buf(shape, out);
+    }
+    let src = host_data(x, "reshape")?;
     from_host(shape, src.to_vec())
 }
 
@@ -120,10 +134,23 @@ pub fn transpose(x: &Tensor<'_>, d0: usize, d1: usize) -> Result<Tensor<'static>
             "transpose: dims must be distinct, got ({d0}, {d1})"
         )));
     }
-    let src = host_data(x, "transpose")?;
     let mut out_dims = dims.to_vec();
     out_dims.swap(d0, d1);
     let out_shape = Shape::new(out_dims.clone());
+    if let Some(dx) = device_data(x) {
+        if rank != 2 {
+            return Err(Error::Unsupported(format!(
+                "transpose: the device path supports rank 2 only (got shape {}); \
+                 call Tensor::to_host() first",
+                x.shape()
+            )));
+        }
+        let (rows, cols) = (dims[0], dims[1]);
+        let mut out = device_alloc(dx.device(), &out_shape)?;
+        crate::device_ops::transpose2d(dx, &mut out, rows, cols)?;
+        return Tensor::from_device_buf(out_shape, out);
+    }
+    let src = host_data(x, "transpose")?;
     let out_strides = out_shape.contiguous_strides();
     let out_strides = out_strides.as_slice();
     let in_strides = x.shape().contiguous_strides();

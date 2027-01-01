@@ -148,8 +148,9 @@ fn functional_layer_source_rules() {
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                 .collect();
             assert!(
-                ["core", "tensor", "functional"].contains(&name.as_str()),
-                "{path} refers to crate::{name}; functional (L4) may only use core, tensor and functional"
+                ["core", "tensor", "functional", "device_ops"].contains(&name.as_str()),
+                "{path} refers to crate::{name}; functional (L4) may only use core, tensor, \
+                 functional and the device implementation layer (device_ops)"
             );
             rest = after;
         }
@@ -1277,27 +1278,48 @@ fn randomized_small_shapes_preserve_contracts() {
 // ---- device policy ------------------------------------------------------------------
 
 #[test]
-fn device_tensors_are_rejected_not_downloaded() {
+fn device_ops_run_on_device_and_host_only_ops_are_refused() {
     let dev = match Device::cuda() {
         Ok(d) => d,
         Err(e) => {
-            println!("SKIP device_tensors_are_rejected_not_downloaded: no CUDA driver here ({e})");
+            println!("SKIP device_ops_run_on_device_and_host_only_ops_are_refused: no CUDA driver here ({e})");
             return;
         }
     };
-    let x = Tensor::zeros(Shape::from_slice(&[2, 2]), &dev).expect("device zeros");
-    let y = Tensor::zeros(Shape::from_slice(&[2, 2]), &dev).expect("device zeros");
+    let shape = Shape::from_slice(&[2, 2]);
+    let x = Tensor::zeros(shape.clone(), &dev).expect("device zeros");
+    let y = Tensor::zeros(shape.clone(), &dev).expect("device zeros");
+
+    // ops with a device kernel return a device tensor (never a host download)
     for (name, r) in [
         ("add", F::add(&x, &y)),
+        ("mul_scalar", F::mul_scalar(&x, 2.0)),
+        ("silu", F::silu(&x)),
+        ("matmul", F::matmul(&x, &y)),
+        ("transpose", F::transpose(&x, 0, 1)),
+        ("reshape", F::reshape(&x, Shape::from_slice(&[4]))),
+        ("contiguous", F::contiguous(&x)),
+    ] {
+        let t = r.unwrap_or_else(|e| panic!("{name} must run on the device, got {e}"));
+        assert!(t.is_cuda(), "{name} must return a device tensor");
+    }
+
+    // ops without a device kernel are still refused, never downloaded
+    for (name, r) in [
         ("exp", F::exp(&x)),
         ("sum", F::sum(&x, &[1], false)),
         ("softmax", F::softmax(&x, 1)),
         ("rms_norm", F::rms_norm(&x, None, 1e-5)),
-        ("matmul", F::matmul(&x, &y)),
     ] {
         let e = r.expect_err(name);
         assert_eq!(e.kind(), "unsupported", "{name}: {e}");
     }
+
+    // mixed host / device operands are refused, not copied
+    let h = Tensor::zeros_host(shape.clone()).expect("host zeros");
+    let e = F::add(&x, &h).expect_err("mixed add");
+    assert_eq!(e.kind(), "device", "mixed add: {e}");
+
     // a device tensor still works with the explicit download
     let host = x.to_host().expect("explicit to_host");
     assert_eq!(host.shape().as_slice(), &[2, 2]);

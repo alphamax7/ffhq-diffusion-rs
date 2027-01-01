@@ -88,6 +88,8 @@
 //!   `backward` / `backward_with_grad`
 //! - [`functional`]: validated, host-reference operations over `Tensor` (elementwise,
 //!   reduce, matmul, shape, softmax, loss, norm, embed, attention, conv)
+//! - [`device_ops`]: the device (CUDA) implementations of the functional ops that have
+//!   a PTX kernel — `functional` dispatches to it when the operands are device tensors
 //! - [`nn`]: [`nn::Module`], [`nn::Parameter`], `Buffer`, traversal (`named_parameters`,
 //!   `named_state`, `set_mode`), and the layer set in [`nn::layers`]
 //! - [`optim`]: `AdamW`, gradient clipping, learning-rate schedules, EMA, the `Gradients`
@@ -145,6 +147,7 @@ pub mod cli;
 pub mod ckpt;
 pub mod core;
 pub mod data;
+pub mod device_ops;
 pub mod diffusion;
 pub mod functional;
 pub mod gpu;

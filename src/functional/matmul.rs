@@ -21,7 +21,7 @@ use crate::core::error::{Error, Result};
 use crate::core::shape::Shape;
 use crate::tensor::Tensor;
 
-use super::{from_host, host_data};
+use super::{both_device, device_alloc, from_host, host_data};
 
 /// `a @ b` for rank-2 operands: `[m, k] @ [k, n] -> [m, n]`.
 pub fn matmul(a: &Tensor<'_>, b: &Tensor<'_>) -> Result<Tensor<'static>> {
@@ -42,6 +42,17 @@ pub fn matmul(a: &Tensor<'_>, b: &Tensor<'_>) -> Result<Tensor<'static>> {
             a.shape(),
             b.shape()
         )));
+    }
+    if let Some((da, db)) = both_device(a, b, "matmul")? {
+        let shape = Shape::new(vec![m, n]);
+        if k == 0 {
+            // an empty inner dimension is the zero matrix (the kernel would do nothing)
+            let out = da.device().alloc_zeros(m * n)?;
+            return Tensor::from_device_buf(shape, out);
+        }
+        let mut out = device_alloc(da.device(), &shape)?;
+        crate::device_ops::matmul2d(da, db, &mut out, m, n, k)?;
+        return Tensor::from_device_buf(shape, out);
     }
     let x = host_data(a, "matmul")?;
     let y = host_data(b, "matmul")?;

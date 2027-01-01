@@ -64,9 +64,9 @@ impl<'d> Tensor<'d> {
     /// rejects a zero-byte allocation, so `zeros` on CUDA with `numel == 0` is an
     /// [`Error::Device`].
     ///
-    /// The returned tensor borrows `device`; for a host-only tensor that does not need
-    /// a device binding, use [`Tensor::zeros_host`].
-    pub fn zeros(shape: Shape, device: &Device) -> Result<Tensor<'_>> {
+    /// The returned tensor owns its device handle (see [`DeviceBuf`]): it can outlive
+    /// the `Device` value it was built from, so a device tensor is a `Tensor<'static>`.
+    pub fn zeros(shape: Shape, device: &Device) -> Result<Tensor<'static>> {
         let numel = shape.numel()?;
         let strides = shape.contiguous_strides();
         let storage = match device.kind() {
@@ -103,11 +103,11 @@ impl<'d> Tensor<'d> {
     /// Precondition: `buf` was allocated from `device.gpu()` — the same context. The
     /// legacy `Buffer` does not record which device it belongs to, so this is checked
     /// only by the length and by `device` being a CUDA device.
-    pub fn from_gpu_buffer<'a>(
-        device: &'a Device,
+    pub fn from_gpu_buffer(
+        device: &Device,
         shape: Shape,
         buf: &gpu::Buffer,
-    ) -> Result<Tensor<'a>> {
+    ) -> Result<Tensor<'static>> {
         let numel = shape.numel()?;
         if buf.len != numel {
             return Err(Error::Shape(format!(
@@ -193,7 +193,7 @@ impl<'d> Tensor<'d> {
     }
 
     /// The device a device tensor belongs to; `None` for a host tensor.
-    pub fn device(&self) -> Option<&'d Device> {
+    pub fn device(&self) -> Option<&Device> {
         self.storage.as_dev().map(|b| b.device())
     }
 
@@ -355,7 +355,7 @@ impl<'d> Tensor<'d> {
     /// A host tensor is uploaded (`cuMemcpyHtoD`); a device tensor is copied
     /// device-to-device and must already live on `device`. `device` must be the CUDA
     /// device — use [`Tensor::to_host`] to go back to the host.
-    pub fn to_device<'a>(&self, device: &'a Device) -> Result<Tensor<'a>> {
+    pub fn to_device(&self, device: &Device) -> Result<Tensor<'static>> {
         if device.is_cpu() {
             return Err(Error::Device(
                 "to_device: destination is the CPU device; use to_host()".to_string(),

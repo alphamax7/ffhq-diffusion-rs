@@ -62,17 +62,24 @@ broadcast implicitly. Element-count overflow is caught by `Shape::numel`, which 
 
 ## 3. Device policy
 
-There is **one** implementation per op, in this layer. It is dispatched on the storage of
-the inputs at one point (`functional::host_data`):
+There is **one** reference implementation per op, in this layer, on host tensors. The
+layer dispatches on the storage of the inputs at one point (`functional::host_data` /
+`functional::both_device`):
 
 * a host tensor selects the CPU reference path and is computed directly;
-* a device (CUDA) tensor is `Error::Unsupported` — *"the F05 functional ops run on host
-  tensors only (no implicit download)"*.
+* a device (CUDA) tensor selects the device path for the ops that have one
+  (`device_ops`: `add`, `mul_scalar`, `silu`, `matmul` rank 2, `transpose` rank 2,
+  `reshape`, `contiguous`), which launches the existing PTX kernel from `crate::kernels`
+  on the operands' device buffers and returns a fresh device tensor — no host round trip;
+* a device tensor handed to any other op is `Error::Unsupported` (*"the input is a device
+  tensor and this op has no device kernel yet (no implicit download)"*);
+* one operand on the host and one on the device is `Error::Device` (move both first).
 
-No op silently downloads a device tensor, and no op allocates a device buffer. The CUDA
-dispatch for these ops (reusing the existing PTX launchers behind `crate::kernels`) is the
-job of F11 (backend split) and F12 (model migration); F05 deliberately does not add a
-second, untested formula. The existing GPU wrappers `kernels::*` and `llm::*` are
+The device implementations live in `src/device_ops.rs` (L4b), which may use `core`,
+`tensor`, `gpu` and `kernels`; `functional` may call it and nothing else outside
+`core`/`tensor`. `tests/device_ops.rs` checks both the parity against the host reference
+and the source rules, and `tests/functional.rs::functional_layer_source_rules` allows the
+`crate::device_ops` edge. The existing GPU wrappers `kernels::*` and `llm::*` are
 **unchanged** and keep working exactly as before.
 
 ## 4. The operation set

@@ -1,13 +1,16 @@
-//! Device ownership: one CUDA context per process, buffers borrow their device.
+//! Device ownership: one CUDA context per process; a buffer keeps its device alive.
 //!
 //! This implements ADR-0002 (`docs/adr/0002-device-owns-context.md`):
 //!
 //! * [`Device`] owns the CUDA context and the allocation pool (through the
 //!   grandfathered [`crate::gpu`] backend shim, which is the only module allowed to
 //!   touch the driver until F11).
-//! * [`DeviceBuf`] holds a borrow of its [`Device`], so a device buffer cannot outlive
-//!   the device that owns the context — the use-after-free that `gpu::Buffer` allows
-//!   (it holds an `Rc<Cuda>` and can outlive `Gpu`) is a compile error here.
+//! * [`DeviceBuf`] holds its own [`Device`] handle (a reference-counted clone, see
+//!   [`Device::share`]), so a device buffer can never outlive the context that owns
+//!   its memory — the use-after-free that `gpu::Buffer` allows (it holds an
+//!   `Rc<Cuda>` and can outlive `Gpu`) is impossible here. The `'d` parameter is a
+//!   phantom kept for source compatibility: a `DeviceBuf<'static>` is constructible,
+//!   which is what lets a functional op return a device `Tensor<'static>`.
 //! * `Device` is `!Send` and `!Sync` (`Rc`, `RefCell` inside `gpu::Gpu`); host tensors
 //!   are plain `Vec<f32>` and stay `Send`.
 //! * All transfers are explicit and synchronous; there are no streams or events.
@@ -16,6 +19,7 @@
 //! while the first handle is alive returns the *same* context, never a second one.
 
 use std::cell::RefCell;
+use std::marker::PhantomData;
 use std::rc::{Rc, Weak};
 
 use crate::core::device::DeviceKind;
@@ -79,6 +83,15 @@ impl Device {
         Ok(Device { kind: DeviceKind::Cuda, cuda: Some(gpu) })
     }
 
+    /// A second handle to the same device (same context, never a new context).
+    ///
+    /// Cheap: the context handle is reference-counted. [`DeviceBuf`] keeps one of
+    /// these so that a buffer outliving the caller's `Device` handle still has a live
+    /// context.
+    pub fn share(&self) -> Device {
+        Device { kind: self.kind, cuda: self.cuda.clone() }
+    }
+
     /// Which kind of device this is.
     pub fn kind(&self) -> DeviceKind {
         self.kind
@@ -117,17 +130,17 @@ impl Device {
     /// Errors: [`Error::Device`] on the CPU device, on a zero-element request (the
     /// driver rejects a zero-byte allocation, and zero-element tensors are a host-only
     /// case in F02), or when the driver allocation fails.
-    pub fn alloc(&self, floats: usize) -> Result<DeviceBuf<'_>> {
+    pub fn alloc(&self, floats: usize) -> Result<DeviceBuf<'static>> {
         let buf = self.alloc_raw(floats)?;
-        Ok(DeviceBuf { buf, dev: self })
+        Ok(DeviceBuf { buf, dev: self.share(), _life: PhantomData })
     }
 
     /// Allocate `floats` f32 values of device memory filled with zeros.
-    pub fn alloc_zeros(&self, floats: usize) -> Result<DeviceBuf<'_>> {
+    pub fn alloc_zeros(&self, floats: usize) -> Result<DeviceBuf<'static>> {
         let buf = self.alloc_raw(floats)?;
         let zeros = vec![0f32; floats];
         buf.copy_from(&zeros).map_err(|e| Error::Device(format!("cuMemcpyHtoD: {e}")))?;
-        Ok(DeviceBuf { buf, dev: self })
+        Ok(DeviceBuf { buf, dev: self.share(), _life: PhantomData })
     }
 
     /// Raw (untyped, un-lengthed by a shape) allocation used by the adapters below.
@@ -167,13 +180,16 @@ impl std::fmt::Debug for Device {
     }
 }
 
-/// A device buffer of `len` f32 values that borrows the [`Device`] owning its context.
+/// A device buffer of `len` f32 values that owns a handle to the [`Device`] whose
+/// context allocated it.
 ///
 /// The CUDA pointer is private; nothing in the public API exposes it. Drop returns the
-/// block to the device's allocation pool (through `gpu::Buffer`).
+/// block to the device's allocation pool (through `gpu::Buffer`). The `'d` parameter is
+/// a phantom kept for source compatibility (see the module header).
 pub struct DeviceBuf<'d> {
     buf: gpu::Buffer,
-    dev: &'d Device,
+    dev: Device,
+    _life: PhantomData<&'d ()>,
 }
 
 impl<'d> DeviceBuf<'d> {
@@ -188,8 +204,14 @@ impl<'d> DeviceBuf<'d> {
     }
 
     /// The device this buffer belongs to.
-    pub fn device(&self) -> &'d Device {
-        self.dev
+    pub fn device(&self) -> &Device {
+        &self.dev
+    }
+
+    /// The legacy `gpu::Buffer` behind this buffer (crate-internal: the device ops of
+    /// `crate::device_ops` read its pointer).
+    pub(crate) fn raw_buffer(&self) -> &gpu::Buffer {
+        &self.buf
     }
 
     /// Which kind of device this buffer lives on (always CUDA in F02).
@@ -232,7 +254,7 @@ impl<'d> DeviceBuf<'d> {
     /// Device-to-device copy from `src`, which must live on the same device (same
     /// context). Lengths must match exactly.
     pub fn copy_from(&mut self, src: &DeviceBuf<'_>) -> Result<()> {
-        if !self.dev.same_device(src.dev) {
+        if !self.dev.same_device(&src.dev) {
             return Err(Error::Device(
                 "copy_from: source buffer belongs to a different device".to_string(),
             ));

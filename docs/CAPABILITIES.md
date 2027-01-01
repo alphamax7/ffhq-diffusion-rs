@@ -16,7 +16,7 @@ stamp.
 | --- | --- | --- |
 | `tensor::Tensor` holding a buffer | yes (host `Vec<f32>`) | yes, as a `DeviceBuf` allocated on a `Device` |
 | explicit host ↔ device copy (`to_device`, `to_host`, `upload`, `download`) | — | yes |
-| `functional::*` operations | yes | **no** — a device tensor is refused with `Error::Unsupported` (never an implicit download) |
+| `functional::*` operations | yes | **partly** — `add`, `mul_scalar`, `silu`, `matmul` (rank 2), `transpose` (rank 2), `reshape`, `contiguous` run on device via `device_ops` (existing PTX kernels); every other op refuses a device tensor with `Error::Unsupported` |
 | `autograd` tape (`Graph`, `Var`, `backward`) | yes | **no** — `Var` holds a host `Tensor<'static>` |
 | `nn` layers, `Parameter`, `Module` | yes | **no** — every parameter is a host tensor |
 | `optim` (`AdamW`, clipping, schedules, EMA) | yes | **no** — a host loop over host parameters |
@@ -25,8 +25,11 @@ stamp.
 | `backend::capability::declared()` | yes | yes |
 | `backend::capability::query_device(gpu)` | — | yes, and it returns the driver's error when there is none |
 
-In one sentence: **the framework layer is host-only; the CUDA compute path is the legacy
-U-Net/LLM kernel code.** That is a deliberate scope of the programme (F02–F10 built and
+In one sentence: **the framework layer is host-only apart from the first device ops**
+(`device_ops`: `add`, `mul_scalar`, `silu`, `matmul`, `transpose`, `reshape`, `contiguous`
+— the PTX kernels that already existed as `*_raw` launchers); everything else in the
+framework is host-only and the remaining CUDA compute path is the legacy U-Net/LLM
+kernel code. That is a deliberate scope of the programme (F02–F10 built and
 verified the host path; the device-resident framework path was never claimed), and it is
 recorded here so nobody assumes a GPU speedup that does not exist.
 
@@ -96,9 +99,11 @@ normal reportable condition.
 
 ## 6. Not supported — stated plainly
 
-* **No device-resident framework ops.** `functional`, `autograd`, `nn`, `optim`,
-  `train`, `checkpoint` are host-only. A device tensor passed to a functional op is
-  `Error::Unsupported` naming the op.
+* **Device ops are the first slice only.** `device_ops` covers `add`, `mul_scalar`,
+  `silu`, `matmul` (rank 2), `transpose` (rank 2), `reshape` and `contiguous`. The rest
+  of `functional` (`exp`, `sum`, `softmax`, `rms_norm`, losses, conv, …), and all of
+  `autograd`, `nn`, `optim`, `train`, `checkpoint` are host-only: a device tensor handed
+  to them is `Error::Unsupported` naming the op.
 * **No dtypes other than f32** in `Tensor`.
 * **No non-contiguous tensors**, no strided views, no zero-copy slices.
 * **No implicit broadcasting**; `functional::shape::broadcast_to` is explicit.

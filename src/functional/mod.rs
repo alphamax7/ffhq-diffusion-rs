@@ -82,21 +82,56 @@ pub use shape::{
 pub use softmax::{log_softmax, logsumexp, softmax, softmax_backward};
 
 use crate::core::error::{Error, Result};
-use crate::tensor::{Storage, Tensor};
+use crate::core::shape::Shape;
+use crate::tensor::{Device, DeviceBuf, Storage, Tensor};
 
-/// The host buffer of `x`, or [`Error::Unsupported`] when `x` is a device tensor.
+/// The host buffer of `x`, or [`Error::Unsupported`] when `x` is a device tensor that
+/// the op has no device path for.
 ///
-/// This is the single dispatch point of the functional layer in F05: a host tensor
-/// selects the CPU reference path, a device tensor is refused with a message that
-/// names the op. It is never an implicit download.
+/// This is the host dispatch point of the functional layer: a host tensor selects the
+/// CPU reference path; a device tensor reaches here only when the op has no device
+/// kernel yet, and is refused with a message that names the op. It is never an
+/// implicit download.
 pub(crate) fn host_data<'a>(x: &'a Tensor<'_>, op: &str) -> Result<&'a [f32]> {
     match x.storage() {
         Storage::Host(v) => Ok(v),
         Storage::Dev(_) => Err(Error::Unsupported(format!(
-            "{op}: the input is a device tensor; the F05 functional ops run on host \
-             tensors only (no implicit download) — call Tensor::to_host() first"
+            "{op}: the input is a device tensor and this op has no device kernel yet \
+             (no implicit download) — call Tensor::to_host() first"
         ))),
     }
+}
+
+/// The device buffer of `x` when `x` is a device tensor, else `None`.
+pub(crate) fn device_data<'a, 'd>(x: &'a Tensor<'d>) -> Option<&'a DeviceBuf<'d>> {
+    match x.storage() {
+        Storage::Dev(b) => Some(b),
+        Storage::Host(_) => None,
+    }
+}
+
+/// `Some((a, b))` when both operands are device tensors; `Ok(None)` when both are host
+/// tensors; `Error::Device` when one is host and the other is on the device.
+pub(crate) fn both_device<'a, 'da, 'db>(
+    a: &'a Tensor<'da>,
+    b: &'a Tensor<'db>,
+    op: &str,
+) -> Result<Option<(&'a DeviceBuf<'da>, &'a DeviceBuf<'db>)>> {
+    match (a.storage(), b.storage()) {
+        (Storage::Dev(da), Storage::Dev(db)) => Ok(Some((da, db))),
+        (Storage::Host(_), Storage::Host(_)) => Ok(None),
+        _ => Err(Error::Device(format!(
+            "{op}: the operands live on different device kinds (one host, one CUDA); \
+             move both to the same device first"
+        ))),
+    }
+}
+
+/// Build a device tensor of `shape` from a freshly allocated buffer on `dev`.
+///
+/// The caller writes the whole buffer (through `crate::device_ops`) before wrapping it.
+pub(crate) fn device_alloc(dev: &Device, shape: &Shape) -> Result<DeviceBuf<'static>> {
+    dev.alloc(shape.numel()?)
 }
 
 /// Build a host tensor from `shape` and a buffer of exactly `shape.numel()` elements.

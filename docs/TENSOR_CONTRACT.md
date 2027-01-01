@@ -79,9 +79,12 @@ in §3.1 of that document): `core::device` holds `DeviceKind` only, and `Device`
   context.
 - `Device::from_gpu(gpu)` adopts a context created with `gpu::Gpu::new()`; it fails with
   `Error::Device` while another `Device` is alive.
-- `DeviceBuf<'d>` borrows its `Device`: a device buffer cannot outlive the device that
-  owns the context, which removes the `gpu::Buffer`/`Gpu` use-after-free (F00 §10.2) at
-  compile time.
+- `DeviceBuf<'d>` owns a handle to its `Device` (`Device::share`, a reference-counted
+  clone of the context handle): a device buffer keeps the context alive for as long as it
+  lives, so the `gpu::Buffer`/`Gpu` use-after-free (F00 §10.2) is impossible. The `'d`
+  parameter is a phantom kept for source compatibility — `DeviceBuf<'static>` is
+  constructible, so a device `Tensor<'static>` can be returned from a function.
+- `Device::share()` returns a second handle to the same context (never a second context).
 - `Device` is `!Send`/`!Sync`; host tensors (`Vec<f32>`) are `Send`.
 - All operations are synchronous; there are no streams, events or async APIs.
 - Allocation goes through the existing pool in `gpu::Cuda` (exact-float-length key,
@@ -103,20 +106,20 @@ Error::{Shape, Dtype, Device, Backend{code,msg}, Io, Format, Autograd, Unsupport
 // device
 Device::cpu() / Device::cuda() -> Result<Device> / Device::from_gpu(gpu::Gpu)
 Device::{kind,is_cpu,is_cuda,gpu,same_device,synchronize}
-Device::alloc(floats) -> Result<DeviceBuf<'_>> / alloc_zeros
+Device::alloc(floats) -> Result<DeviceBuf<'static>> / alloc_zeros
 DeviceBuf::{len,is_empty,device,device_kind,upload,download,copy_from}
 
 // tensor
 Tensor::from_vec(Shape, Vec<f32>) -> Result<Tensor<'static>>     // no copy
 Tensor::from_slice(Shape, &[f32]) -> Result<Tensor<'static>>    // copies
-Tensor::zeros(Shape, &Device) -> Result<Tensor<'_>>
+Tensor::zeros(Shape, &Device) -> Result<Tensor<'static>>
 Tensor::zeros_host(Shape) -> Result<Tensor<'static>>
 Tensor::from_device_buf(Shape, DeviceBuf<'d>) -> Result<Tensor<'d>>
 Tensor::{shape,strides,dtype,numel,rank,device_kind,is_cuda,is_host,is_contiguous,device,storage}
 Tensor::{host_data,host_data_mut,device_data}
 Tensor::{copy_from_slice,upload,copy_from,copy,to_host,to_device}
 // legacy adapters
-Tensor::from_gpu_buffer(&Device, Shape, &gpu::Buffer) -> Result<Tensor<'_>>
+Tensor::from_gpu_buffer(&Device, Shape, &gpu::Buffer) -> Result<Tensor<'static>>
 Tensor::to_gpu_buffer(&Device) -> Result<gpu::Buffer>
 ```
 

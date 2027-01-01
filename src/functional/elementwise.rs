@@ -26,7 +26,7 @@
 use crate::core::error::{Error, Result};
 use crate::tensor::Tensor;
 
-use super::{from_host, host_data};
+use super::{both_device, device_alloc, device_data, from_host, host_data};
 
 /// Apply `f` to every element of `x` (unary map).
 fn map_unary(x: &Tensor<'_>, op: &str, f: impl Fn(f32) -> f32) -> Result<Tensor<'static>> {
@@ -57,7 +57,24 @@ fn map_binary(
 }
 
 /// `a + b`, elementwise.
+///
+/// Device tensors (both on the same CUDA device) take the `add_f32` kernel; host
+/// tensors take the reference loop. Mixed host/device operands are `Error::Device`.
 pub fn add(a: &Tensor<'_>, b: &Tensor<'_>) -> Result<Tensor<'static>> {
+    if let Some((da, db)) = both_device(a, b, "add")? {
+        if a.shape() != b.shape() {
+            return Err(Error::Shape(format!(
+                "add: shapes must match exactly (no implicit broadcasting); got {} and {} — \
+                 call functional::shape::broadcast_to first",
+                a.shape(),
+                b.shape()
+            )));
+        }
+        let shape = a.shape().clone();
+        let mut out = device_alloc(da.device(), &shape)?;
+        crate::device_ops::add(da, db, &mut out)?;
+        return Tensor::from_device_buf(shape, out);
+    }
     map_binary(a, b, "add", |x, y| x + y)
 }
 
@@ -149,8 +166,14 @@ pub fn tanh(x: &Tensor<'_>) -> Result<Tensor<'static>> {
     map_unary(x, "tanh", |v| v.tanh())
 }
 
-/// `x * sigmoid(x)`, finite for every finite `x`.
+/// `x * sigmoid(x)`, finite for every finite `x`. Device tensors use `silu_fwd`.
 pub fn silu(x: &Tensor<'_>) -> Result<Tensor<'static>> {
+    if let Some(dx) = device_data(x) {
+        let shape = x.shape().clone();
+        let mut out = device_alloc(dx.device(), &shape)?;
+        crate::device_ops::silu(dx, &mut out)?;
+        return Tensor::from_device_buf(shape, out);
+    }
     map_unary(x, "silu", |v| {
         let s = if v >= 0.0 {
             1.0 / (1.0 + (-v).exp())
@@ -167,7 +190,13 @@ pub fn add_scalar(x: &Tensor<'_>, s: f32) -> Result<Tensor<'static>> {
     map_unary(x, "add_scalar", |v| v + s)
 }
 
-/// `x * s` for a scalar `s`.
+/// `x * s` for a scalar `s`. Device tensors use `scale_f32`.
 pub fn mul_scalar(x: &Tensor<'_>, s: f32) -> Result<Tensor<'static>> {
+    if let Some(dx) = device_data(x) {
+        let shape = x.shape().clone();
+        let mut out = device_alloc(dx.device(), &shape)?;
+        crate::device_ops::mul_scalar(dx, &mut out, s)?;
+        return Tensor::from_device_buf(shape, out);
+    }
     map_unary(x, "mul_scalar", |v| v * s)
 }
