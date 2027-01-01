@@ -1,0 +1,21 @@
+Command: cargo test --release --test r2_00 -- --nocapture
+Host: Windows, release profile, rustc (crate toolchain), ffhq-diffusion-rs 0.2.0
+
+running 11 tests
+test action_schema_validation_and_legality ... ok
+test checker_rejects_corrupted_transitions_and_traces ... ok
+test formula_semantics_and_serialization_roundtrip ... ok
+test atom_renaming_preserves_entailment ... ok
+test opaque_id_reassignment_preserves_legality_and_successor_signature ... ok
+test rational_normalization_and_equation_classification ... ok
+test proof_executor_and_checker_agree_and_reject_corruption ... ok
+test reference_traces_verify_and_substitution_holds ... ok
+test the_checker_is_independent_of_the_executor ... ok
+test the_manifest_is_deterministic_and_leak_free ... ok
+test the_baselines_run_on_the_smoke_manifest ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s
+
+Command: cargo run --release --bin r2_00 -- r2_00_results.json
+(complete stdout is reproduced in R2_00_REPORT.md section 4; the machine-readable
+result file is r2_00_results.json)
