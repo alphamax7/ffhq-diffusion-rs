@@ -35,6 +35,7 @@ R2-12 → R2-13 → R2-14.** Specifications live in `unknown-xenon-star/ai_resea
 | R2-10 | `research/R2_10/R2_10_REPORT.md` | `research/R2_10/results.json`, `research/R2_10/logs/` |
 | R2-11 | `research/R2_11/R2_11_REPORT.md` | `research/R2_11/results.json`, `research/R2_11/logs/` |
 | R2-12 | `research/R2_12/R2_12_REPORT.md` | `research/R2_12/results.json`, `research/R2_12/logs/` |
+| R2-13 | `research/R2_13/R2_13_REPORT.md` | `research/R2_13/results.json`, `research/R2_13/logs/` |
 
 The per-task status table is in [`progress.md`](progress.md).
 
@@ -90,6 +91,16 @@ The per-task status table is in [`progress.md`](progress.md).
   from thresholding or from the head, the whole-alphabet `AnswerSet` is wrong on ambiguous
   repair traces, the head cannot separate `unsolvable` from `outside_supported_bound`, and
   the base system never solves a plan task.
+* R2-13: **complete and executed** — 11 tests pass (plus R2-12/11/10/09/08 regression), the
+  experiment ran (4.9 s, 660 instances over 4 families and 5 splits, 6 systems, 3 seeds),
+  results and logs are committed. Overall success: exact 1.000, learned 0.927–0.935,
+  greedy 0.767, fixed_check_first 0.342, fixed_pref 0.295, random 0.082. The learned policy
+  reaches 1.000 on `test` against 0.822 for the greedy heuristic and 0.471 on the depth
+  holdout against 0.043, wastes less budget (0.19 vs 0.26 cost units) and uses the decisive
+  check three times as often (0.36 vs 0.12); no policy ever exceeds its budget and all
+  abstain correctly on the 40 insufficient-budget instances. Negative findings: the task is
+  saturated in distribution, the composition holdout is below greedy for two of three seeds,
+  and the result depends on the static unknown-path feature.
 
 ## Important findings
 

@@ -1,0 +1,21 @@
+### cargo test --release --test r2_13
+
+warning: `ffhq-diffusion-rs` (bin "r2_12") generated 1 warning (run `cargo fix --bin "r2_12" -p ffhq-diffusion-rs` to apply 1 suggestion)
+    Finished `release` profile [optimized] target(s) in 2m 58s
+     Running tests/r2_13.rs (target/release/build/ffhq-diffusion-rs/812e3207638eba23/out/r2_13-812e3207638eba23)
+
+running 11 tests
+test abstention_is_justified_only_when_the_budget_is_insufficient ... ok
+test action_legality ... ok
+test budget_accounting_never_exceeds_the_budget ... ok
+test decoys_are_cheap_and_never_reach_the_target ... ok
+test deterministic_evaluation ... ok
+test hidden_labels_are_not_in_the_features ... ok
+test termination ... ok
+test the_checker_rejects_illegal_and_over_budget_episodes ... ok
+test the_exact_solver_is_optimal_and_the_checker_agrees ... ok
+test the_learned_policy_is_deterministic_and_beats_random ... ok
+test verification_justifies_an_answer ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.19s
+

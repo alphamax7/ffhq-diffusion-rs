@@ -24,6 +24,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-10 | done | passed (11 tests + 5 R2 regression suites, rustc 1.101.0, release) | executed (67.7 s, 259 tasks, 7 splits, 5 systems, 3 seeds) | COMPLETE_EXECUTED | `cda82c8` |
 | R2-11 | done | passed (9 tests + 3 R2 regression suites, rustc 1.101.0, release) | executed (81.3 s, 80 clean test tasks, 5 perturbation families, 5 systems, 3 seeds) | COMPLETE_EXECUTED | `59ca9d3` |
 | R2-12 | done | passed (11 tests + 4 R2 regression suites, rustc 1.101.0, release) | executed (128.6 s, 444 tasks, 4 domains, 6 strata, 5 statuses, 6 systems, 3 seeds) | COMPLETE_EXECUTED | `9481567` |
+| R2-13 | done | passed (11 tests + 5 R2 regression suites, rustc 1.101.0, release) | executed (4.9 s, 660 instances, 5 splits, 4 families, 6 systems, 3 seeds) | COMPLETE_EXECUTED | PENDING |
 
 ## Per-task records
 
@@ -44,6 +45,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-10 | `research/R2_10/R2_10_REPORT.md` | `research/R2_10/results.json`, `research/R2_10/logs/` |
 | R2-11 | `research/R2_11/R2_11_REPORT.md` | `research/R2_11/results.json`, `research/R2_11/logs/` |
 | R2-12 | `research/R2_12/R2_12_REPORT.md` | `research/R2_12/results.json`, `research/R2_12/logs/` |
+| R2-13 | `research/R2_13/R2_13_REPORT.md` | `research/R2_13/results.json`, `research/R2_13/logs/` |
 
 ## Findings so far
 
@@ -200,6 +202,24 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
   semantic feature for a contradictory affine form and confuses `unsolvable` with
   `outside_supported_bound`; the base system never solves a plan task; the exact reference
   does not detect malformed input. Calibration is measured on a synthetic benchmark only.
+* R2-13: resource-bounded reasoning and metareasoning on a frozen 660-instance suite
+  (four families: chain / diamond / decoy / underivable; five splits: train 230, test 230,
+  depth_holdout 70, composition_holdout 50, budget_holdout 80). The agent acts through
+  costed operations (`Apply` = the rule's cost, `Check` a subgoal = 4, `Decide` the whole
+  question = 10, answers free) and must justify an answer (a derivation, a closed known set,
+  or a decisive check) or abstain when the budget is insufficient. The budget of every
+  instance is `optimal + slack`, computed from the exact value table (a DP over the `2^n`
+  subsets), and an independent checker recomputes the optimal cost by Dijkstra. Overall
+  success (all 660): exact 1.000, learned 0.927-0.935 (3 seeds), greedy 0.767,
+  fixed_check_first 0.342, fixed_pref 0.295, random 0.082. Test split: learned 1.000 vs
+  greedy 0.822; depth_holdout: learned 0.471 vs greedy 0.043; composition_holdout: learned
+  0.780-0.880 vs greedy 0.880; budget_holdout: all 1.000. Wasted cost 0.19 (learned) vs
+  0.26 (greedy); verifier use 0.36 vs 0.12; over-budget rate 0.000 for every policy;
+  correct abstention 40/40. Performance-versus-budget curve: the learned policy is 1.000 at
+  every slack from 0 to 16 while greedy needs a slack of 8. Negative findings: the task is
+  saturated in distribution (learned 1.000 on train and test), the composition holdout is
+  below greedy for two of three seeds, the result depends on the static unknown-path feature,
+  and 33 of the 70 depth-holdout instances are still failed.
 
 ## Outstanding user actions
 
@@ -219,9 +239,16 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 7. R2-10: **complete and executed** — no user action needed.
 8. R2-11: **complete and executed** — no user action needed.
 9. R2-12: **complete and executed** — no user action needed.
-10. **R2-13 and later**: not started. They follow the authorized sequence.
+10. R2-13: **complete and executed** — no user action needed.
+11. **R2-14 and later**: not started. It follows the authorized sequence.
 
 ## Known limitations
+* R2-13: the instances are tiny (<= 12 facts, <= 10 rules, `2^n` DP) and the cost constants
+  (`Check` 4, `Decide` 10) were chosen by hand so that deriving, checking a subgoal and
+  deciding are each optimal somewhere; the learned policy is trained by imitation of the
+  exact solver and cannot exceed it; the benchmark is saturated on `train`/`test`
+  (learned 1.000) and only the holdouts discriminate; the budget curve re-budgets the same
+  test instances.
 * R2-12: the benchmark is 444 synthetic tasks (141 in `test`), so a per-domain-stratum cell
   holds 4-12 tasks; the malformed and cyclic-goal statuses are visible to shallow syntactic
   features, which makes those statuses cheap for the head; the `unsolvable` /
