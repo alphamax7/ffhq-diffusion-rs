@@ -540,7 +540,7 @@ pub fn subgoal_count(seq: &Seq, r: &Rule) -> usize {
 /// costs of its subgoals. `dist` deepens the budget one step at a time, so an instance
 /// with a 3-step proof never explores the depth-10 tree.
 pub struct OracleP {
-    memo: HashMap<(Seq, usize), bool>,
+    memo: super::fast::FnvMap<(Seq, usize), bool>,
     nodes: usize,
     cap: usize,
     exhausted: bool,
@@ -550,7 +550,7 @@ impl OracleP {
     /// A fresh oracle with the given node cap.
     pub fn new(cap: usize) -> OracleP {
         OracleP {
-            memo: HashMap::new(),
+            memo: super::fast::FnvMap::default(),
             nodes: 0,
             cap,
             exhausted: false,

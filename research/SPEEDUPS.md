@@ -30,3 +30,15 @@ cargo run --release --bin r2_speed -- 1       # one worker (the old path)
 
 Each line is `ok` or `MISMATCH`; the two runs must print the same digests and the second
 should be faster on the manifest stages.
+
+## Second round (commit after `b08c931`)
+
+| change | file | why it is byte-identical |
+| --- | --- | --- |
+| FNV-1a hasher for the exact-search maps (the algebra oracle's `dist`/`rem`/reverse edges, the blocks-world BFS maps, the proof oracle memo, the algorithm oracle index and CSP memo) | `src/r2/fast.rs` (new), `expr_d.rs`, `plan.rs`, `proof.rs`, `alg.rs` | a hash map's hasher changes only the *iteration* order; no R2 oracle returns anything that depends on it (the two places that iterate a map compute distances, and the blocks-world BFS sorts its result before returning) |
+| the two policy networks score a candidate without allocating its hidden vector (`forward_score` / `forward_into`, a stack array), and the training step reuses one scratch buffer instead of allocating a hidden matrix and three gradient vectors per sample | `src/r2/transfer.rs`, `src/r2/ics_learn.rs` | the arithmetic and its order are unchanged, so the floats are bit-identical; `Scratch` is zeroed and resized exactly where the old code allocated fresh vectors |
+| `r2_speed` also times the R2-14 sequential training | `src/bin/r2_speed.rs` | — |
+
+**These were not run in the sandbox** (it has one core and the instruction was not to run
+tests there). `cargo build --release --bins` compiles cleanly. The digests printed by
+`r2_speed` are the check: run it and every line must still be `ok`.

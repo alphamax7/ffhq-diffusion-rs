@@ -10,7 +10,9 @@
 //!   length and the set of optimal first actions. It never calls the learned policy and
 //!   shares no code with it.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
+
+use super::fast::{FnvMap, FnvSet};
 
 /// The table.
 pub const TABLE: i64 = -1;
@@ -176,8 +178,8 @@ pub fn bfs(s: &State, g: &Goal, max_len: usize) -> Option<(usize, Vec<Act>)> {
     if g.holds(s) {
         return Some((0, Vec::new()));
     }
-    let mut dist: HashMap<State, usize> = HashMap::new();
-    let mut firsts: HashMap<State, Vec<Act>> = HashMap::new();
+    let mut dist: FnvMap<State, usize> = FnvMap::default();
+    let mut firsts: FnvMap<State, Vec<Act>> = FnvMap::default();
     let mut q: VecDeque<State> = VecDeque::new();
     dist.insert(s.clone(), 0);
     firsts.insert(s.clone(), Vec::new());
@@ -216,7 +218,7 @@ pub fn bfs(s: &State, g: &Goal, max_len: usize) -> Option<(usize, Vec<Act>)> {
 
 /// The number of states reachable within `max_len` steps (used to bound instance size).
 pub fn reachable(s: &State, max_len: usize) -> usize {
-    let mut seen: HashSet<State> = HashSet::new();
+    let mut seen: FnvSet<State> = FnvSet::default();
     let mut q: VecDeque<(State, usize)> = VecDeque::new();
     seen.insert(s.clone());
     q.push_back((s.clone(), 0));
@@ -250,8 +252,8 @@ pub fn bfs_plan(s: &State, g: &Goal, max_len: usize) -> Option<Vec<Act>> {
     if g.holds(s) {
         return Some(Vec::new());
     }
-    let mut parent: HashMap<State, (State, Act)> = HashMap::new();
-    let mut dist: HashMap<State, usize> = HashMap::new();
+    let mut parent: FnvMap<State, (State, Act)> = FnvMap::default();
+    let mut dist: FnvMap<State, usize> = FnvMap::default();
     let mut q: VecDeque<State> = VecDeque::new();
     dist.insert(s.clone(), 0);
     q.push_back(s.clone());

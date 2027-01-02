@@ -174,6 +174,18 @@ fn main() {
     }
     println!();
 
+    // ---- R2-14 training cost -------------------------------------------------------
+    println!("R2-14 sequential training (20 epochs x 3 domains, seed 1)");
+    let t = Instant::now();
+    let run = continual::sequential(1, &su, 20, 0.05);
+    println!(
+        "  time {:.1} s ({} sample updates, acc {:.3})",
+        t.elapsed().as_secs_f64(),
+        run.updates,
+        continual::acc(&run.matrix)
+    );
+    println!();
+
     // ---- R2-09 transfer manifest ---------------------------------------------------
     println!("R2-09 transfer manifest");
     let t = Instant::now();

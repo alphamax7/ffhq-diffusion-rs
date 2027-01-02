@@ -98,6 +98,13 @@ impl Net {
     /// Hidden activations and the score of one candidate.
     pub fn forward(&self, f: &[f64]) -> (Vec<f64>, f64) {
         let mut h = vec![0.0f64; HIDDEN];
+        let out = self.forward_into(f, &mut h);
+        (h, out)
+    }
+
+    /// The score of one candidate, writing the hidden activations into `h`. Same
+    /// arithmetic and order of operations as [`Net::forward`].
+    fn forward_into(&self, f: &[f64], h: &mut [f64]) -> f64 {
         for r in 0..HIDDEN {
             let mut z = self.b1[r];
             let row = r * D_IN;
@@ -110,12 +117,19 @@ impl Net {
         for r in 0..HIDDEN {
             out += self.w2[r] * h[r];
         }
-        (h, out)
+        out
+    }
+
+    /// The score of one candidate without allocating the hidden vector.
+    pub fn forward_score(&self, f: &[f64]) -> f64 {
+        let mut h = [0.0f64; HIDDEN];
+        self.forward_into(f, &mut h)
     }
 
     /// The scores of a candidate set.
     pub fn scores(&self, feats: &[Vec<f64>]) -> Vec<f64> {
-        feats.iter().map(|f| self.forward(f).1).collect()
+        let mut h = [0.0f64; HIDDEN];
+        feats.iter().map(|f| self.forward_into(f, &mut h)).collect()
     }
 
     /// The policy: argmax over the candidate set (ties keep the first).
@@ -142,59 +156,89 @@ impl Net {
 
     /// One momentum-SGD step on one sample; returns the loss.
     pub fn update(&mut self, s: &Sample, lr: f64, momentum: f64) -> f64 {
+        let mut scr = Scratch::new();
+        self.update_with(s, lr, momentum, &mut scr)
+    }
+
+    /// The same update as [`Net::update`], reusing the caller's scratch buffers. Same
+    /// arithmetic, same order of operations.
+    pub fn update_with(&mut self, s: &Sample, lr: f64, momentum: f64, scr: &mut Scratch) -> f64 {
         let k = s.feats.len();
         if k == 0 || s.target.is_empty() {
             return 0.0;
         }
-        let mut hs: Vec<Vec<f64>> = Vec::with_capacity(k);
-        let mut z = Vec::with_capacity(k);
-        for f in &s.feats {
-            let (h, o) = self.forward(f);
-            hs.push(h);
-            z.push(o);
+        scr.hs.clear();
+        scr.hs.resize(k * HIDDEN, 0.0);
+        scr.z.clear();
+        scr.z.resize(k, 0.0);
+        for (j, f) in s.feats.iter().enumerate() {
+            let h = &mut scr.hs[j * HIDDEN..(j + 1) * HIDDEN];
+            let mut o = 0.0;
+            for r in 0..HIDDEN {
+                let mut z = self.b1[r];
+                let row = r * D_IN;
+                for c in 0..D_IN {
+                    z += self.w1[row + c] * f[c];
+                }
+                h[r] = z.tanh();
+            }
+            let mut out = self.b2;
+            for r in 0..HIDDEN {
+                out += self.w2[r] * h[r];
+            }
+            o += out;
+            scr.z[j] = o;
         }
-        let mx = z.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-        let ex: Vec<f64> = z.iter().map(|v| (v - mx).exp()).collect();
-        let zsum: f64 = ex.iter().sum();
-        let p: Vec<f64> = ex.iter().map(|v| v / zsum).collect();
-        let in_set: Vec<bool> = (0..k).map(|j| s.target.contains(&j)).collect();
-        let ssum: f64 = (0..k).filter(|&j| in_set[j]).map(|j| ex[j]).sum();
+        let mx = scr.z.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        scr.ex.clear();
+        scr.ex.extend(scr.z.iter().map(|v| (v - mx).exp()));
+        let zsum: f64 = scr.ex.iter().sum();
+        scr.p.clear();
+        scr.p.extend(scr.ex.iter().map(|v| v / zsum));
+        scr.in_set.clear();
+        scr.in_set.extend((0..k).map(|j| s.target.contains(&j)));
+        let ssum: f64 = (0..k).filter(|&j| scr.in_set[j]).map(|j| scr.ex[j]).sum();
         if ssum <= 0.0 {
             return 0.0;
         }
-        let mass: f64 = (0..k).filter(|&j| in_set[j]).map(|j| p[j]).sum();
+        let mass: f64 = (0..k).filter(|&j| scr.in_set[j]).map(|j| scr.p[j]).sum();
         let loss = -((mass / s.target.len() as f64).max(1e-12)).ln();
-        let mut dz = vec![0.0f64; k];
+        scr.dz.clear();
+        scr.dz.resize(k, 0.0);
         for j in 0..k {
-            dz[j] = p[j] - if in_set[j] { ex[j] / ssum } else { 0.0 };
+            scr.dz[j] = scr.p[j] - if scr.in_set[j] { scr.ex[j] / ssum } else { 0.0 };
         }
-        let mut gw1 = vec![0.0f64; HIDDEN * D_IN];
-        let mut gb1 = vec![0.0f64; HIDDEN];
-        let mut gw2 = vec![0.0f64; HIDDEN];
+        scr.gw1.clear();
+        scr.gw1.resize(HIDDEN * D_IN, 0.0);
+        scr.gb1.clear();
+        scr.gb1.resize(HIDDEN, 0.0);
+        scr.gw2.clear();
+        scr.gw2.resize(HIDDEN, 0.0);
         let mut gb2 = 0.0f64;
         for j in 0..k {
-            if dz[j] == 0.0 {
+            if scr.dz[j] == 0.0 {
                 continue;
             }
-            gb2 += dz[j];
+            gb2 += scr.dz[j];
             for r in 0..HIDDEN {
-                gw2[r] += dz[j] * hs[j][r];
-                let dh = dz[j] * self.w2[r] * (1.0 - hs[j][r] * hs[j][r]);
-                gb1[r] += dh;
+                let hj = scr.hs[j * HIDDEN + r];
+                scr.gw2[r] += scr.dz[j] * hj;
+                let dh = scr.dz[j] * self.w2[r] * (1.0 - hj * hj);
+                scr.gb1[r] += dh;
                 let row = r * D_IN;
                 for c in 0..D_IN {
-                    gw1[row + c] += dh * s.feats[j][c];
+                    scr.gw1[row + c] += dh * s.feats[j][c];
                 }
             }
         }
         for i in 0..self.w1.len() {
-            self.vw1[i] = momentum * self.vw1[i] + gw1[i];
+            self.vw1[i] = momentum * self.vw1[i] + scr.gw1[i];
             self.w1[i] -= lr * self.vw1[i];
         }
         for r in 0..HIDDEN {
-            self.vb1[r] = momentum * self.vb1[r] + gb1[r];
+            self.vb1[r] = momentum * self.vb1[r] + scr.gb1[r];
             self.b1[r] -= lr * self.vb1[r];
-            self.vw2[r] = momentum * self.vw2[r] + gw2[r];
+            self.vw2[r] = momentum * self.vw2[r] + scr.gw2[r];
             self.w2[r] -= lr * self.vw2[r];
         }
         self.vb2 = momentum * self.vb2 + gb2;
@@ -203,11 +247,48 @@ impl Net {
     }
 }
 
+/// Reusable buffers for [`Net::update_with`].
+pub struct Scratch {
+    hs: Vec<f64>,
+    z: Vec<f64>,
+    ex: Vec<f64>,
+    p: Vec<f64>,
+    dz: Vec<f64>,
+    in_set: Vec<bool>,
+    gw1: Vec<f64>,
+    gb1: Vec<f64>,
+    gw2: Vec<f64>,
+}
+
+impl Scratch {
+    /// Empty scratch buffers.
+    pub fn new() -> Scratch {
+        Scratch {
+            hs: Vec::new(),
+            z: Vec::new(),
+            ex: Vec::new(),
+            p: Vec::new(),
+            dz: Vec::new(),
+            in_set: Vec::new(),
+            gw1: Vec::new(),
+            gb1: Vec::new(),
+            gw2: Vec::new(),
+        }
+    }
+}
+
+impl Default for Scratch {
+    fn default() -> Self {
+        Scratch::new()
+    }
+}
+
 /// Train a network on samples; returns the mean loss per epoch.
 pub fn train(net: &mut Net, samples: &[Sample], epochs: usize, lr: f64, seed: u64) -> Vec<f64> {
     let mut rng = SplitMix64::new(seed ^ 0x51_7cc1_b727_220a);
     let mut order: Vec<usize> = (0..samples.len()).collect();
     let mut hist = Vec::with_capacity(epochs);
+    let mut scr = Scratch::new();
     for _ in 0..epochs {
         for i in (1..order.len()).rev() {
             let j = rng.below(i + 1);
@@ -215,7 +296,7 @@ pub fn train(net: &mut Net, samples: &[Sample], epochs: usize, lr: f64, seed: u6
         }
         let mut total = 0.0;
         for &i in &order {
-            total += net.update(&samples[i], lr, 0.9);
+            total += net.update_with(&samples[i], lr, 0.9, &mut scr);
         }
         hist.push(total / samples.len().max(1) as f64);
     }
