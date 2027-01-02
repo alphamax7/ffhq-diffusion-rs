@@ -1,7 +1,7 @@
 # R2-11 — Report: robustness and adversarial generalization
 
 **Task:** `reasoning/R2_11_TASK.md` (ai_research) · **Branch:** `r2-11` (from `r2-10`)
-**Date:** 2027-01-02 · **Implementation commit:** `PENDING_HASH` (branch `r2-11`)
+**Date:** 2027-01-02 · **Implementation commit:** `59ca9d3` (branch `r2-11`)
 **Status: COMPLETE_EXECUTED** — implementation, tests and the experiment were all run in the
 implementation sandbox (rustc 1.101.0 from conda-forge, release profile).
 
@@ -266,4 +266,4 @@ execution is required.
 * `research/R2_11/logs/experiment_stdout.txt`, `experiment_stderr.txt` — experiment log.
 * `research/R2_11/logs/r2_11_test_output.txt` — 9 focused tests.
 * `research/R2_11/logs/regression_tests.txt` — R2-08, R2-09, R2-10 regression suites.
-* Commit hash on branch `r2-11`: `PENDING_HASH`.
+* Commit hash on branch `r2-11`: `59ca9d3`.
