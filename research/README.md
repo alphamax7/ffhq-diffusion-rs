@@ -33,6 +33,7 @@ R2-12 → R2-13 → R2-14.** Specifications live in `unknown-xenon-star/ai_resea
 | R2-08 | `research/R2_08/R2_08_REPORT.md` | `research/R2_08/results.json`, `research/R2_08/logs/` |
 | R2-09 | `research/R2_09/R2_09_REPORT.md` | `research/R2_09/results.json`, `research/R2_09/logs/` |
 | R2-10 | `research/R2_10/R2_10_REPORT.md` | `research/R2_10/results.json`, `research/R2_10/logs/` |
+| R2-11 | `research/R2_11/R2_11_REPORT.md` | `research/R2_11/results.json`, `research/R2_11/logs/` |
 
 The per-task status table is in [`progress.md`](progress.md).
 
@@ -66,6 +67,16 @@ The per-task status table is in [`progress.md`](progress.md).
   reaches 0.341 complete-task success against 0.228 for the hand-written heuristic, 0.035
   for random and 0.526 for the R2-09 shared network used on the domains it covers. The
   integrated model collapses on the 3-stage depth holdout (0.07–0.20).
+* R2-11: **complete and executed** — 9 tests pass (plus R2-08/09/10 regression), the
+  experiment ran (81.3 s, the frozen 80-task R2-10 `test` split × 5 perturbation families
+  × 5 systems × 3 seeds), results and logs are committed. Coverage 80/80 per family;
+  clean test success reproduces R2-10 (exact 1.000, heuristic 0.212, random 0.037,
+  `ics_net` 0.354, `r209_hybrid` 0.529). Invariant perturbations leave success within the
+  seed spread and preserve the prediction in 92.5–97.1 % (`ics_net`) / 96.7–99.2 %
+  (`r209_hybrid`); the exact reference is invariant everywhere. Negative findings: the
+  learned models are not perfectly invariant, the heuristic baseline is order-sensitive
+  (prediction preserved 83.8 % under serialize; success 0.212 → 0.150), and `ics_net`
+  loses 17 points on `proof_plan` under the semantic edit.
 
 ## Important findings
 
@@ -125,6 +136,16 @@ The per-task status table is in [`progress.md`](progress.md).
   ≈ 0 (0.115 / 0.128 / 0.000) and fine-tuning from a foreign pretraining does not beat a
   specialist from scratch at full or at 25 % of the target data. The benchmark is close to
   saturated (specialists at 0.87-0.98), which is the main limitation.
+
+* R2-11: on the frozen R2-10 `test` split, all four semantics-preserving perturbation
+  families (rename, reorder, distractor, serialize) leave the exact reference at 1.000 and
+  the learned models' complete-task success within the seed spread; the prediction is
+  preserved for 92.5–97.1 % of tasks (`ics_net`) and 96.7–99.2 % (`r209_hybrid`). The
+  simple heuristic is the least invariant baseline (order-dependent candidate choice).
+  A minimal answer-changing edit changes the prediction of every system that solved the
+  clean task (100 %), landing on the new correct answer in 76 % (`ics_net`) / 99 %
+  (`r209_hybrid`). Reported negative: the learned models still change 2.5–7.5 % of
+  predictions under semantics-preserving edits.
 
 ## Outstanding experiments
 

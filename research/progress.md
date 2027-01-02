@@ -22,6 +22,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-08 | done | passed (20 tests + 4 R2 regression suites, rustc 1.101.0, release) | executed (18.7 s, 2000 instances, 3 seeds) | COMPLETE_EXECUTED | `015697e` |
 | R2-09 | done | passed (11 tests + 9 R2 regression suites, rustc 1.101.0, release) | executed (158 s, 3 domains, 4 conditions, 3 seeds) | COMPLETE_EXECUTED | `14d565e` |
 | R2-10 | done | passed (11 tests + 5 R2 regression suites, rustc 1.101.0, release) | executed (67.7 s, 259 tasks, 7 splits, 5 systems, 3 seeds) | COMPLETE_EXECUTED | `cda82c8` |
+| R2-11 | done | passed (9 tests + 3 R2 regression suites, rustc 1.101.0, release) | executed (81.3 s, 80 clean test tasks, 5 perturbation families, 5 systems, 3 seeds) | COMPLETE_EXECUTED | `PENDING_HASH` |
 
 ## Per-task records
 
@@ -40,6 +41,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-08 | `research/R2_08/R2_08_REPORT.md` | `research/R2_08/results.json`, `research/R2_08/logs/` |
 | R2-09 | `research/R2_09/R2_09_REPORT.md` | `research/R2_09/results.json`, `research/R2_09/logs/` |
 | R2-10 | `research/R2_10/R2_10_REPORT.md` | `research/R2_10/results.json`, `research/R2_10/logs/` |
+| R2-11 | `research/R2_11/R2_11_REPORT.md` | `research/R2_11/results.json`, `research/R2_11/logs/` |
 
 ## Findings so far
 
@@ -157,6 +159,24 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
   system by construction, so the stage-acceptance rate is the informative secondary
   metric.
 
+* R2-11: robustness and adversarial generalization on the frozen R2-10 `test` split
+  (80 tasks). Five deterministic perturbation families (rename / reorder / distractor /
+  serialize preserve semantics; semantic changes the correct answer), coverage 80/80 each,
+  every partner verified against the domain reference. Clean test success reproduces
+  R2-10: exact 1.000, heuristic 0.212, random 0.037, `ics_net` 0.354 (29/26/30 of 80),
+  `r209_hybrid` 0.529 (41/43/43 of 80). Under the invariant perturbations success stays
+  within the seed spread (no systematic degradation; `ics_net` 0.342-0.367, `r209_hybrid`
+  0.521-0.542) and the prediction is preserved for 92.5-97.1 % (`ics_net`) / 96.7-99.2 %
+  (`r209_hybrid`) of tasks; the exact reference is 1.000 everywhere. Negative findings:
+  the learned models are not perfectly invariant (2.5-7.5 % of `ics_net` predictions change
+  under semantics-preserving edits; worst cell seed 2 distractor, 19.2 % of its
+  clean-correct predictions change); the hand-written heuristic is the least order-invariant
+  baseline (prediction preserved 83.8 % under serialize; its success falls 0.212 -> 0.150);
+  `ics_net` loses 17 points on `proof_plan` under the semantic edit (0.57 -> 0.40). Paired
+  sensitivity: on every task a learned system solved correctly, the semantic edit changed
+  its prediction (100 %), and it changed to the new correct answer in 76 % (`ics_net`) /
+  99 % (`r209_hybrid`) of those cases.
+
 ## Outstanding user actions
 
 1. **R2-02 generator** — the experiment binary stops with
@@ -173,9 +193,14 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 5. R2-08: **complete and executed** — no user action needed.
 6. R2-09: **complete and executed** — no user action needed.
 7. R2-10: **complete and executed** — no user action needed.
-8. R2-11 and later: not started. They follow the authorized sequence.
+8. R2-11: **complete and executed** — no user action needed.
+9. **R2-12 and later**: not started. They follow the authorized sequence.
 
 ## Known limitations
+* R2-11: the clean reference is the 80-task R2-10 `test` split (20 per family); one
+  perturbation seed (`0x5231_3011`); the semantic edit touches only the active final-stage
+  variant; the other R2-10 holdout splits were not perturbed. All rates are on a small
+  synthetic benchmark.
 
 * Until 2027-01-02 the implementation sandbox had no Rust toolchain (`static.rust-lang.org`
   is not on the egress allowlist). Since then rustc 1.101.0 / cargo 1.101.0 are installed

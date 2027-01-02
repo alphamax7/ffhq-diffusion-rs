@@ -1,0 +1,14 @@
+
+running 9 tests
+test all_five_families_cover_the_whole_test_split ... ok
+test checker_rejects_a_wrong_answer_label_on_a_perturbed_task ... ok
+test exact_reference_solves_perturbed_tasks_and_the_checker_accepts ... ok
+test invariant_perturbations_preserve_every_reference_answer_and_the_key ... ok
+test invariant_predictions_are_preserved_for_the_exact_system ... ok
+test perturbations_are_deterministic ... ok
+test perturbed_tasks_carry_no_perturbation_metadata ... ok
+test rename_is_a_bijection_and_an_involution_on_the_identifier_set ... ok
+test semantic_perturbations_change_the_answer_and_are_minimal ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 81.06s
+

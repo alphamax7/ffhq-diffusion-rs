@@ -1,0 +1,63 @@
+=== r2_10 ===
+
+running 11 tests
+test a_wrong_upstream_answer_selects_a_different_downstream_variant ... ok
+test baselines_use_comparable_conditions ... ok
+test every_key_matches_the_domain_reference_of_its_active_stage ... ok
+test exact_reference_solves_every_task_and_the_checker_accepts ... ok
+test generator_is_deterministic_and_the_splits_are_disjoint ... ok
+test the_answer_is_not_a_flag_in_the_candidate_set ... ok
+test the_candidate_features_are_independent_of_the_key ... ok
+test the_checker_rejects_a_dropped_step_a_wrong_answer_and_an_illegal_operation ... ok
+test the_learned_model_lowers_its_loss_and_beats_random ... ok
+test the_plan_checker_is_independent_of_the_plan_module ... ok
+test the_stage_checkers_reject_a_wrong_derivation ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 84.02s
+
+exit=0
+=== r2_08 ===
+
+running 20 tests
+test boundary_cases ... ok
+test checker_rejects_bad_traces ... ok
+test colouring_propagation_removes_the_colour_from_neighbours ... ok
+test every_candidate_operation_is_well_formed ... ok
+test every_manifest_instance_is_solvable_within_its_budget ... ok
+test reach_accepts_any_walk_shortest_accepts_only_the_minimum ... ok
+test relabelling_nodes_preserves_the_graph_answer ... ok
+test renaming_colouring_variables_preserves_solvability ... ok
+test reordering_the_sequence_rules_preserves_the_answer ... ok
+test sequence_transitions_and_goal ... ok
+test sequence_via_requires_the_intermediate_string ... ok
+test splits_are_disjoint_and_hold_out_their_axes ... ok
+test the_encoding_never_sees_the_answer_or_the_split ... ok
+test the_graph_state_keeps_the_walk_and_the_phase ... ok
+test the_held_out_bigram_never_appears_on_a_training_trace ... ok
+test the_independent_checker_accepts_every_reference_trace ... ok
+test the_learned_policy_produces_valid_operations_and_some_successes ... ok
+test the_policy_loss_decreases_under_its_own_updates ... ok
+test the_reference_beats_random_and_greedy_does_something_in_between ... ok
+test waypoints_must_be_visited_in_order ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+
+exit=0
+=== r2_09 ===
+
+running 11 tests
+test a_shared_model_learns_its_targets ... ok
+test encoder_does_not_depend_on_the_split_label ... ok
+test encoder_is_common_and_typed ... ok
+test equal_budget_accounting ... ok
+test evaluation_uses_the_independent_checker ... ok
+test reference_traces_are_accepted_by_the_domain_checkers ... ok
+test scores_are_a_function_of_the_domain_and_the_features ... ok
+test splits_do_not_leak ... ok
+test step_matches_the_domain_transition ... ok
+test the_oracle_set_is_inside_the_candidate_list ... ok
+test typed_operations_do_not_cross_domains ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 82.65s
+
+exit=0
