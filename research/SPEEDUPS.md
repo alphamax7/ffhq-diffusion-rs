@@ -56,3 +56,11 @@ only remove allocations (the two policy networks) are kept.
 
 Lesson recorded: a hasher is not a free change on a map whose keys are structured trees;
 it has to be measured, not assumed.
+
+## Progress bars (r2_speed)
+
+Every stage of `r2_speed` now runs under the crate's tqdm-style `Progress` bar
+(`src/progress.rs`): the manifest generators bump `r2::par::progress_add(1)` for each
+accepted instance, and a small poller thread redraws the bar about eight times a second;
+stages that do not count their items fill the bar when they return. `NO_PROGRESS=1` or a
+non-terminal stderr disables the drawing, as everywhere else in the crate.

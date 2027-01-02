@@ -642,6 +642,7 @@ pub fn build_split(
             }
             used.insert(p.fp.clone());
             let seq = Seq::new(prem.clone(), goal.clone());
+            super::par::progress_add(1);
             out.push(InstanceP {
                 id: format!("proof/{split}/{idx:04}", idx = out.len()),
                 split: split.to_string(),

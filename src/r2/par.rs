@@ -13,6 +13,32 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
+/// Items finished in the stage that is currently running (for a progress bar).
+static DONE: AtomicUsize = AtomicUsize::new(0);
+/// Items the stage is aiming for.
+static TOTAL: AtomicUsize = AtomicUsize::new(0);
+
+/// Reset the stage progress counter to `total`.
+pub fn progress_reset(total: usize) {
+    DONE.store(0, Ordering::Relaxed);
+    TOTAL.store(total, Ordering::Relaxed);
+}
+
+/// Count `n` finished items of the running stage.
+pub fn progress_add(n: usize) {
+    DONE.fetch_add(n, Ordering::Relaxed);
+}
+
+/// Items finished so far in the running stage.
+pub fn progress_done() -> usize {
+    DONE.load(Ordering::Relaxed)
+}
+
+/// Items the running stage aims for.
+pub fn progress_total() -> usize {
+    TOTAL.load(Ordering::Relaxed)
+}
+
 /// The largest number of worker threads used by the generators.
 pub const MAX_THREADS: usize = 8;
 

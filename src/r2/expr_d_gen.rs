@@ -356,6 +356,7 @@ fn build_split(spec: &SplitSpec, seed: u64, used: &mut BTreeSet<String>) -> Vec<
                 optimal_first: first,
                 fp,
             });
+            super::par::progress_add(1);
         }
     }
     out
