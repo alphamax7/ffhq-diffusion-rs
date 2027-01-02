@@ -25,6 +25,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-11 | done | passed (9 tests + 3 R2 regression suites, rustc 1.101.0, release) | executed (81.3 s, 80 clean test tasks, 5 perturbation families, 5 systems, 3 seeds) | COMPLETE_EXECUTED | `59ca9d3` |
 | R2-12 | done | passed (11 tests + 4 R2 regression suites, rustc 1.101.0, release) | executed (128.6 s, 444 tasks, 4 domains, 6 strata, 5 statuses, 6 systems, 3 seeds) | COMPLETE_EXECUTED | `9481567` |
 | R2-13 | done | passed (11 tests + 5 R2 regression suites, rustc 1.101.0, release) | executed (4.9 s, 660 instances, 5 splits, 4 families, 6 systems, 3 seeds) | COMPLETE_EXECUTED | `04c5260` |
+| R2-14 | done | passed (8 tests + 6 R2 regression suites, rustc 1.101.0, release) | executed (123.8 s, 3 domains, 4 conditions, 3 seeds, 4236 training samples) | COMPLETE_EXECUTED | PENDING |
 
 ## Per-task records
 
@@ -46,6 +47,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-11 | `research/R2_11/R2_11_REPORT.md` | `research/R2_11/results.json`, `research/R2_11/logs/` |
 | R2-12 | `research/R2_12/R2_12_REPORT.md` | `research/R2_12/results.json`, `research/R2_12/logs/` |
 | R2-13 | `research/R2_13/R2_13_REPORT.md` | `research/R2_13/results.json`, `research/R2_13/logs/` |
+| R2-14 | `research/R2_14/R2_14_REPORT.md` | `research/R2_14/results.json`, `research/R2_14/logs/` |
 
 ## Findings so far
 
@@ -220,6 +222,20 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
   saturated in distribution (learned 1.000 on train and test), the composition holdout is
   below greedy for two of three seeds, the result depends on the static unknown-path feature,
   and 33 of the 70 depth-holdout instances are still failed.
+* R2-14: continual learning and catastrophic forgetting on three established R2 domains
+  (algo -> proof -> algebra) learned in a fixed order by one shared R2-09 model (2979
+  parameters, one read-out head per domain). Sequential fine-tuning reaches ACC 0.793 with
+  BWT -0.221 and forgetting 0.221: algo falls from 0.978 right after learning it to 0.650
+  at the end, proof from 0.869 to 0.756. The joint model (same 84720 sample updates) is the
+  upper reference at ACC 0.940; the per-domain specialists are 0.977 / 0.858 / 0.994. A
+  replay buffer of 120 samples per past domain (574744 bytes, +7200 updates = +8.5 %)
+  recovers almost all of it: ACC 0.927, BWT -0.016, forgetting 0.022, and it stabilises the
+  seed variance (sequential ACC 0.692-0.906, replay 0.915-0.947). Forward transfer is ~0
+  (FWT -0.032 sequential, +0.003 replay). Held-out compositions: sequential 0.435 / 0.729 /
+  0.960 against joint 0.875 / 0.891 / 0.968 and replay 0.766 / 0.829 / 0.976. Negative
+  findings: the joint model beats every sequential condition (so this is a measurement of
+  forgetting, not a demonstration of continual learning beating joint training); only one
+  retention method and one domain order were run.
 
 ## Outstanding user actions
 
@@ -240,9 +256,16 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 8. R2-11: **complete and executed** — no user action needed.
 9. R2-12: **complete and executed** — no user action needed.
 10. R2-13: **complete and executed** — no user action needed.
-11. **R2-14 and later**: not started. It follows the authorized sequence.
+11. R2-14: **complete and executed** — no user action needed. This is the last task of the
+    authorized R2 sequence; the programme stops here.
 
 ## Known limitations
+* R2-14: one retention method (naive replay of 120 samples per past domain), one domain
+  order (algo -> proof -> algebra), three domains and one model size (2979 parameters); the
+  replay buffer is the first 120 training samples of each domain (a deterministic, biased
+  slice); the sequential condition is seed-sensitive (ACC 0.692-0.906); the joint model
+  beats every sequential condition, so nothing here demonstrates continual learning that
+  outperforms joint training.
 * R2-13: the instances are tiny (<= 12 facts, <= 10 rules, `2^n` DP) and the cost constants
   (`Check` 4, `Decide` 10) were chosen by hand so that deriving, checking a subgoal and
   deciding are each optimal somewhere; the learned policy is trained by imitation of the

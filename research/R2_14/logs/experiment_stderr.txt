@@ -1,0 +1,8 @@
+r2_14: building the manifests and the imitation samples ...
+r2_14: suite built in 77.6 s
+r2_14: train samples algo 3000 proof 267 algebra 969
+r2_14: test sizes algo 200 proof 120 algebra 120 | hard 640 140 84
+r2_14: seed 1 done (15.7 s) sequential acc 0.906 bwt -0.058 | replay acc 0.919 bwt -0.026 | joint acc 0.944
+r2_14: seed 2 done (15.3 s) sequential acc 0.692 bwt -0.389 | replay acc 0.947 bwt 0.022 | joint acc 0.932
+r2_14: seed 3 done (15.3 s) sequential acc 0.780 bwt -0.216 | replay acc 0.915 bwt -0.042 | joint acc 0.945
+r2_14: wrote research/R2_14/results.json (123.8 s)

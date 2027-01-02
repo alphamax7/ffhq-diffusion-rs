@@ -36,6 +36,7 @@ R2-12 → R2-13 → R2-14.** Specifications live in `unknown-xenon-star/ai_resea
 | R2-11 | `research/R2_11/R2_11_REPORT.md` | `research/R2_11/results.json`, `research/R2_11/logs/` |
 | R2-12 | `research/R2_12/R2_12_REPORT.md` | `research/R2_12/results.json`, `research/R2_12/logs/` |
 | R2-13 | `research/R2_13/R2_13_REPORT.md` | `research/R2_13/results.json`, `research/R2_13/logs/` |
+| R2-14 | `research/R2_14/R2_14_REPORT.md` | `research/R2_14/results.json`, `research/R2_14/logs/` |
 
 The per-task status table is in [`progress.md`](progress.md).
 
@@ -101,6 +102,17 @@ The per-task status table is in [`progress.md`](progress.md).
   abstain correctly on the 40 insufficient-budget instances. Negative findings: the task is
   saturated in distribution, the composition holdout is below greedy for two of three seeds,
   and the result depends on the static unknown-path feature.
+* R2-14: **complete and executed** — 8 tests pass (plus R2-13/12/11/10/09/08 regression),
+  the experiment ran (123.8 s, three R2 domains learned in the fixed order algo -> proof ->
+  algebra by one shared 2979-parameter model, four conditions, three seeds), results and
+  logs are committed. Sequential fine-tuning forgets: ACC 0.793, BWT −0.221, forgetting
+  0.221 (algo 0.978 → 0.650, proof 0.869 → 0.756). The update-matched joint model is the
+  upper reference at 0.940; the specialists are 0.977 / 0.858 / 0.994. Replay of 120
+  samples per past domain (574 744 bytes, +8.5 % updates) reaches ACC 0.927, BWT −0.016,
+  forgetting 0.022 and stabilises the seed spread. Forward transfer is ≈ 0; the held-out
+  compositions show the same gap (algo hard 0.435 sequential vs 0.875 joint). Negative
+  findings: the joint model beats every sequential condition, only one retention method and
+  one domain order were run.
 
 ## Important findings
 

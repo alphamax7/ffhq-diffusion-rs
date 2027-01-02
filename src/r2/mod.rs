@@ -58,6 +58,7 @@ pub mod ics_gen;
 pub mod ics_learn;
 pub mod robust;
 pub mod robust_eval;
+pub mod continual;
 pub mod meta;
 pub mod meta_check;
 pub mod meta_learn;
