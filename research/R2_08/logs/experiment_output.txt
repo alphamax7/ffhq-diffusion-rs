@@ -1,0 +1,145 @@
+ffhq-diffusion-rs 0.2.0 (built 2027-01-01 23:36:49 UTC)
+
+== manifest (algorithmic tasks, generator version 1) ==
+  train                n=  600 digest=938c349bc92c41f2 mean_size=5.00 cells={"reach": 150, "shortest": 150, "seq": 150, "csp": 150}
+  val                  n=  200 digest=b09d0a0a24e82280 mean_size=5.00 cells={"reach": 50, "shortest": 50, "seq": 50, "csp": 50}
+  test                 n=  200 digest=b87d92a1a58e48eb mean_size=5.04 cells={"reach": 50, "shortest": 50, "seq": 50, "csp": 50}
+  size_holdout         n=  320 digest=a6ee714e250d5d23 mean_size=9.45 cells={"reach": 80, "shortest": 80, "seq": 80, "csp": 80}
+  topology_holdout     n=  320 digest=aa1b62059093752c mean_size=5.07 cells={"reach": 80, "shortest": 80, "seq": 80, "csp": 80}
+  pattern_holdout      n=  120 digest=c649c977b5c98fc1 mean_size=3.64 cells={"reach": 0, "shortest": 0, "seq": 120, "csp": 0}
+  composition_holdout  n=  240 digest=faaeb9153e00ad0a mean_size=4.56 cells={"reach": 80, "shortest": 80, "seq": 80, "csp": 0}
+  total 2000
+
+== independent trace checker ==
+  instances 2000  accepted 2000  steps 8592  reference replay failures 0  (0.0 s)
+  reference rollout: success 1.0000  validity 1.0000
+
+== baselines (complete-rollout success) ==
+  train                reach     n= 150  random_legal 0.173  random_vocab 0.013  greedy 0.513  oracle 1.000
+  train                shortest  n= 150  random_legal 0.200  random_vocab 0.007  greedy 0.553  oracle 1.000
+  train                seq       n= 150  random_legal 0.127  random_vocab 0.000  greedy 0.900  oracle 1.000
+  train                csp       n= 150  random_legal 0.260  random_vocab 0.000  greedy 0.820  oracle 1.000
+  val                  reach     n=  50  random_legal 0.120  random_vocab 0.000  greedy 0.580  oracle 1.000
+  val                  shortest  n=  50  random_legal 0.300  random_vocab 0.000  greedy 0.620  oracle 1.000
+  val                  seq       n=  50  random_legal 0.180  random_vocab 0.000  greedy 0.960  oracle 1.000
+  val                  csp       n=  50  random_legal 0.220  random_vocab 0.000  greedy 0.920  oracle 1.000
+  test                 reach     n=  50  random_legal 0.160  random_vocab 0.040  greedy 0.560  oracle 1.000
+  test                 shortest  n=  50  random_legal 0.140  random_vocab 0.000  greedy 0.580  oracle 1.000
+  test                 seq       n=  50  random_legal 0.160  random_vocab 0.020  greedy 0.960  oracle 1.000
+  test                 csp       n=  50  random_legal 0.220  random_vocab 0.000  greedy 0.740  oracle 1.000
+  size_holdout         reach     n=  80  random_legal 0.087  random_vocab 0.000  greedy 0.275  oracle 1.000
+  size_holdout         shortest  n=  80  random_legal 0.100  random_vocab 0.000  greedy 0.312  oracle 1.000
+  size_holdout         seq       n=  80  random_legal 0.100  random_vocab 0.000  greedy 0.863  oracle 1.000
+  size_holdout         csp       n=  80  random_legal 0.087  random_vocab 0.000  greedy 0.637  oracle 1.000
+  topology_holdout     reach     n=  80  random_legal 0.050  random_vocab 0.000  greedy 0.762  oracle 1.000
+  topology_holdout     shortest  n=  80  random_legal 0.062  random_vocab 0.000  greedy 0.738  oracle 1.000
+  topology_holdout     seq       n=  80  random_legal 0.100  random_vocab 0.000  greedy 0.887  oracle 1.000
+  topology_holdout     csp       n=  80  random_legal 0.188  random_vocab 0.000  greedy 0.938  oracle 1.000
+  pattern_holdout      seq       n= 120  random_legal 0.117  random_vocab 0.000  greedy 0.875  oracle 1.000
+  composition_holdout  reach     n=  80  random_legal 0.188  random_vocab 0.000  greedy 0.263  oracle 1.000
+  composition_holdout  shortest  n=  80  random_legal 0.125  random_vocab 0.000  greedy 0.412  oracle 1.000
+  composition_holdout  seq       n=  80  random_legal 0.212  random_vocab 0.000  greedy 0.850  oracle 1.000
+
+== learned policy ==
+  training instances 600  samples 5982  candidate rows 70720  (data 0.1 s)
+  seed 1: parameters 1505  loss 0.6822 -> 0.6221  (5.7 s)
+    train                reach     n= 150  success 0.980  final 0.980  validity 1.000  steps 3.23
+    train                shortest  n= 150  success 0.953  final 0.953  validity 0.998  steps 3.15
+    train                seq       n= 150  success 0.893  final 0.893  validity 0.994  steps 3.44
+    train                csp       n= 150  success 1.000  final 1.000  validity 1.000  steps 7.01
+    val                  reach     n=  50  success 0.960  final 0.960  validity 1.000  steps 3.16
+    val                  shortest  n=  50  success 1.000  final 1.000  validity 1.000  steps 3.20
+    val                  seq       n=  50  success 0.960  final 0.960  validity 0.994  steps 3.22
+    val                  csp       n=  50  success 1.000  final 1.000  validity 1.000  steps 6.92
+    test                 reach     n=  50  success 0.940  final 0.940  validity 0.994  steps 3.24
+    test                 shortest  n=  50  success 0.960  final 0.960  validity 1.000  steps 3.08
+    test                 seq       n=  50  success 0.940  final 0.940  validity 1.000  steps 3.18
+    test                 csp       n=  50  success 1.000  final 1.000  validity 1.000  steps 7.12
+    size_holdout         reach     n=  80  success 0.863  final 0.863  validity 0.993  steps 3.62
+    size_holdout         shortest  n=  80  success 0.825  final 0.825  validity 0.978  steps 3.41
+    size_holdout         seq       n=  80  success 0.713  final 0.713  validity 0.960  steps 4.35
+    size_holdout         csp       n=  80  success 1.000  final 1.000  validity 1.000  steps 11.10
+    topology_holdout     reach     n=  80  success 0.512  final 0.650  validity 0.991  steps 14.51
+    topology_holdout     shortest  n=  80  success 0.388  final 0.537  validity 0.992  steps 14.80
+    topology_holdout     seq       n=  80  success 0.675  final 0.675  validity 0.967  steps 4.95
+    topology_holdout     csp       n=  80  success 1.000  final 1.000  validity 1.000  steps 7.05
+    pattern_holdout      seq       n= 120  success 0.842  final 0.842  validity 0.983  steps 3.45
+    composition_holdout  reach     n=  80  success 0.938  final 0.938  validity 0.996  steps 3.30
+    composition_holdout  shortest  n=  80  success 0.925  final 0.925  validity 1.000  steps 3.25
+    composition_holdout  seq       n=  80  success 0.825  final 0.825  validity 0.988  steps 3.19
+  seed 2: parameters 1505  loss 0.6793 -> 0.6222  (5.6 s)
+    train                reach     n= 150  success 0.980  final 0.980  validity 1.000  steps 3.25
+    train                shortest  n= 150  success 0.960  final 0.960  validity 1.000  steps 3.16
+    train                seq       n= 150  success 0.900  final 0.900  validity 1.000  steps 3.43
+    train                csp       n= 150  success 1.000  final 1.000  validity 1.000  steps 7.01
+    val                  reach     n=  50  success 0.960  final 0.960  validity 1.000  steps 3.16
+    val                  shortest  n=  50  success 1.000  final 1.000  validity 1.000  steps 3.28
+    val                  seq       n=  50  success 0.900  final 0.900  validity 0.994  steps 3.18
+    val                  csp       n=  50  success 1.000  final 1.000  validity 1.000  steps 6.92
+    test                 reach     n=  50  success 0.920  final 0.920  validity 0.994  steps 3.22
+    test                 shortest  n=  50  success 0.960  final 0.960  validity 1.000  steps 3.10
+    test                 seq       n=  50  success 0.980  final 0.980  validity 1.000  steps 3.26
+    test                 csp       n=  50  success 1.000  final 1.000  validity 1.000  steps 7.12
+    size_holdout         reach     n=  80  success 0.900  final 0.900  validity 1.000  steps 3.65
+    size_holdout         shortest  n=  80  success 0.863  final 0.863  validity 0.996  steps 3.49
+    size_holdout         seq       n=  80  success 0.675  final 0.675  validity 0.965  steps 4.34
+    size_holdout         csp       n=  80  success 1.000  final 1.000  validity 1.000  steps 11.10
+    topology_holdout     reach     n=  80  success 0.500  final 0.600  validity 0.987  steps 12.05
+    topology_holdout     shortest  n=  80  success 0.512  final 0.588  validity 0.989  steps 11.32
+    topology_holdout     seq       n=  80  success 0.688  final 0.688  validity 0.966  steps 4.72
+    topology_holdout     csp       n=  80  success 1.000  final 1.000  validity 1.000  steps 7.05
+    pattern_holdout      seq       n= 120  success 0.875  final 0.875  validity 0.995  steps 3.42
+    composition_holdout  reach     n=  80  success 0.938  final 0.938  validity 1.000  steps 3.30
+    composition_holdout  shortest  n=  80  success 0.912  final 0.912  validity 1.000  steps 3.24
+    composition_holdout  seq       n=  80  success 0.838  final 0.838  validity 1.000  steps 3.15
+  seed 3: parameters 1505  loss 0.6766 -> 0.6268  (5.7 s)
+    train                reach     n= 150  success 0.993  final 0.993  validity 1.000  steps 3.29
+    train                shortest  n= 150  success 0.980  final 0.980  validity 1.000  steps 3.26
+    train                seq       n= 150  success 0.887  final 0.887  validity 1.000  steps 3.41
+    train                csp       n= 150  success 1.000  final 1.000  validity 1.000  steps 7.01
+    val                  reach     n=  50  success 0.940  final 0.940  validity 1.000  steps 3.28
+    val                  shortest  n=  50  success 1.000  final 1.000  validity 1.000  steps 3.26
+    val                  seq       n=  50  success 0.920  final 0.920  validity 1.000  steps 3.20
+    val                  csp       n=  50  success 1.000  final 1.000  validity 1.000  steps 6.92
+    test                 reach     n=  50  success 0.940  final 0.940  validity 0.994  steps 3.30
+    test                 shortest  n=  50  success 0.960  final 0.960  validity 1.000  steps 3.14
+    test                 seq       n=  50  success 0.940  final 0.940  validity 1.000  steps 3.18
+    test                 csp       n=  50  success 1.000  final 1.000  validity 1.000  steps 7.12
+    size_holdout         reach     n=  80  success 0.863  final 0.863  validity 0.997  steps 3.94
+    size_holdout         shortest  n=  80  success 0.887  final 0.887  validity 0.997  steps 3.74
+    size_holdout         seq       n=  80  success 0.588  final 0.588  validity 0.952  steps 4.41
+    size_holdout         csp       n=  80  success 1.000  final 1.000  validity 1.000  steps 11.10
+    topology_holdout     reach     n=  80  success 0.287  final 0.537  validity 0.986  steps 16.01
+    topology_holdout     shortest  n=  80  success 0.263  final 0.500  validity 0.993  steps 18.98
+    topology_holdout     seq       n=  80  success 0.688  final 0.688  validity 0.965  steps 4.99
+    topology_holdout     csp       n=  80  success 1.000  final 1.000  validity 1.000  steps 7.05
+    pattern_holdout      seq       n= 120  success 0.842  final 0.842  validity 1.000  steps 3.40
+    composition_holdout  reach     n=  80  success 0.925  final 0.925  validity 0.996  steps 3.29
+    composition_holdout  shortest  n=  80  success 0.938  final 0.938  validity 1.000  steps 3.29
+    composition_holdout  seq       n=  80  success 0.800  final 0.800  validity 0.992  steps 3.16
+
+== scaling curves ==
+  reach     size   4 n= 107 (train 44)  greedy 0.664  learned 0.894  validity 0.997
+  reach     size   5 n= 141 (train 54)  greedy 0.539  learned 0.887  validity 0.993
+  reach     size   6 n= 162 (train 52)  greedy 0.426  learned 0.807  validity 0.992
+  reach     size   9 n=  29 (train 0)  greedy 0.379  learned 0.908  validity 0.997
+  reach     size  10 n=  24 (train 0)  greedy 0.250  learned 0.875  validity 0.993
+  reach     size  11 n=  27 (train 0)  greedy 0.185  learned 0.840  validity 1.000
+  shortest  size   4 n=  95 (train 36)  greedy 0.663  learned 0.916  validity 0.993
+  shortest  size   5 n= 134 (train 47)  greedy 0.560  learned 0.841  validity 0.994
+  shortest  size   6 n= 181 (train 67)  greedy 0.536  learned 0.818  validity 0.997
+  shortest  size   9 n=  22 (train 0)  greedy 0.273  learned 0.879  validity 0.986
+  shortest  size  10 n=  22 (train 0)  greedy 0.273  learned 0.909  validity 1.000
+  shortest  size  11 n=  36 (train 0)  greedy 0.361  learned 0.815  validity 0.986
+  seq       size   3 n= 188 (train 42)  greedy 0.894  learned 0.848  validity 0.992
+  seq       size   4 n= 342 (train 108)  greedy 0.898  learned 0.852  validity 0.988
+  seq       size   7 n=  37 (train 0)  greedy 0.838  learned 0.667  validity 0.959
+  seq       size   8 n=  43 (train 0)  greedy 0.884  learned 0.651  validity 0.959
+  csp       size   5 n= 103 (train 51)  greedy 0.874  learned 1.000  validity 1.000
+  csp       size   6 n= 117 (train 47)  greedy 0.880  learned 1.000  validity 1.000
+  csp       size   7 n= 110 (train 52)  greedy 0.800  learned 1.000  validity 1.000
+  csp       size   9 n=  25 (train 0)  greedy 0.640  learned 1.000  validity 1.000
+  csp       size  10 n=  22 (train 0)  greedy 0.636  learned 1.000  validity 1.000
+  csp       size  11 n=  33 (train 0)  greedy 0.636  learned 1.000  validity 1.000
+
+wrote research/R2_08/results.json (18.2 s elapsed)

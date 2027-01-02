@@ -30,6 +30,7 @@ R2-12 → R2-13 → R2-14.** Specifications live in `unknown-xenon-star/ai_resea
 | R2-05 | `research/R2_05/R2_05_REPORT.md` | `research/R2_05/results.json`, `research/R2_05/logs/` |
 | R2-06 | `research/R2_06/R2_06_REPORT.md` | `research/R2_06/results.json`, `research/R2_06/logs/` |
 | R2-07 | `research/R2_07/R2_07_REPORT.md` | `research/R2_07/results.json`, `research/R2_07/logs/` |
+| R2-08 | `research/R2_08/R2_08_REPORT.md` | `research/R2_08/results.json`, `research/R2_08/logs/` |
 
 The per-task status table is in [`progress.md`](progress.md).
 
@@ -52,6 +53,9 @@ The per-task status table is in [`progress.md`](progress.md).
 * R2-07: **complete and executed** — 16 tests pass, the experiment ran (33 s, 4000
   causal instances in 8 splits, two model variants × three seeds), results and logs are
   committed.
+* R2-08: **complete and executed** — 20 tests pass, the experiment ran (18.7 s, 2000
+  algorithmic instances in 7 splits, one shared 1505-parameter policy, three seeds),
+  results and logs are committed.
 
 ## Important findings
 
@@ -87,6 +91,21 @@ The per-task status table is in [`progress.md`](progress.md).
   detects structural faults but almost no `invalid_operation` faults, its false-alarm rate
   is high and seed-dependent, the unseen assumption-block structure fails completely, and
   unrecoverable (false-goal) traces are detected in only 9-19 %.
+
+* R2-08: algorithmic reasoning and generalization. Four deterministic tasks — graph
+  reachability, shortest-path construction, string rewriting, constraint propagation on
+  colourings — each a trace of typed operations with an exact reference and an
+  independent trace checker (2000/2000 reference traces accepted). One shared
+  1505-parameter policy with the task identity as an explicit one-hot, trained by
+  imitation of a set-valued acceptable-operation target. `test` complete-rollout success:
+  reach 0.933, shortest 0.960, seq 0.953, csp 1.000, against 0.560 / 0.580 / 0.960 /
+  0.740 for the task-specific greedy and 1.000 for the exact reference. It extrapolates
+  to unseen sizes (graph `n` 9-11: 0.82-0.91) and to two-waypoint composition (0.933),
+  but fails the cyclic-graph topology holdout (reach 0.433, shortest 0.388, greedy 0.762
+  / 0.738) and degrades on long strings (0.658 vs greedy 0.863). Operation validity
+  0.959-1.000. Negative findings: the colouring task is saturated (1.000 everywhere), the
+  greedy beats the learned policy on every `seq` split, and on cyclic graphs the policy
+  reaches the goal but fails to stop (14-15 operations against ~3.3).
 
 ## Outstanding experiments
 

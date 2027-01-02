@@ -39,11 +39,19 @@
 //! | `cf_check.rs` | R2-07: independent answer checker (parses the text, enumerates joint assignments) |
 //! | `cf_gen.rs` | R2-07: deterministic models, queries, splits, matched confounding pairs |
 //! | `cf_learn.rs` | R2-07: message-passing encoder over the causal graph, training, baselines, metrics |
+//! | `alg.rs` | R2-08: the four algorithmic tasks — states, typed operations, transitions, exact reference |
+//! | `alg_check.rs` | R2-08: independent trace checker (its own parser and transition rules) |
+//! | `alg_gen.rs` | R2-08: deterministic instance generator, split axes, fingerprints |
+//! | `alg_learn.rs` | R2-08: candidate features, shared MLP policy, imitation training, rollouts, baselines |
 //!
 //! The driver is the binary `r2_00`; the tests are `tests/r2_00.rs`. The module is
 //! isolated: it does not touch the diffusion, LLM, K2 or R01 code.
 
 pub mod baseline;
+pub mod alg;
+pub mod alg_check;
+pub mod alg_gen;
+pub mod alg_learn;
 pub mod cf;
 pub mod cf_check;
 pub mod cf_gen;

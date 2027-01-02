@@ -19,6 +19,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-05 | done | passed (11 tests, rustc 1.101.0, release) | executed (2 min 08 s) | COMPLETE_EXECUTED | `750a192` |
 | R2-06 | done | passed (12 tests, rustc 1.101.0, release) | executed (5.3 s, 3300 traces) | COMPLETE_EXECUTED | `b2ff595` |
 | R2-07 | done | passed (16 tests + 7 R2 regression suites, rustc 1.101.0, release) | executed (33 s, 4000 instances, 2 model variants x 3 seeds) | COMPLETE_EXECUTED | `fbe7181` |
+| R2-08 | done | passed (20 tests + 4 R2 regression suites, rustc 1.101.0, release) | executed (18.7 s, 2000 instances, 3 seeds) | COMPLETE_EXECUTED | `PENDING` |
 
 ## Per-task records
 
@@ -34,6 +35,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-05 | `research/R2_05/R2_05_REPORT.md` | `research/R2_05/results.json`, `research/R2_05/logs/` |
 | R2-06 | `research/R2_06/R2_06_REPORT.md` | `research/R2_06/results.json`, `research/R2_06/logs/` |
 | R2-07 | `research/R2_07/R2_07_REPORT.md` | `research/R2_07/results.json`, `research/R2_07/logs/` |
+| R2-08 | `research/R2_08/R2_08_REPORT.md` | `research/R2_08/results.json`, `research/R2_08/logs/` |
 
 ## Findings so far
 
@@ -98,6 +100,23 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
   already reaches 82–95 %, so the benchmark is only mildly discriminative — reported as
   a negative finding.
 
+* R2-08: algorithmic reasoning and generalization — four deterministic tasks (graph
+  reachability, shortest-path construction, string rewriting, constraint propagation with
+  colouring), each requiring a trace of typed operations, with an exact reference and an
+  independent trace checker that accepts the reference trace of all 2000 instances. One
+  shared 1505-parameter policy (task identity as an explicit one-hot) is trained by
+  imitation of a set-valued acceptable-operation target. Complete-rollout success on
+  `test`: reach 0.933, shortest 0.960, seq 0.953, csp 1.000 (3 seeds), against
+  0.560 / 0.580 / 0.960 / 0.740 for the task-specific greedy and 1.000 for the exact
+  reference. It **extrapolates to unseen sizes** (graph `n` 9-11: 0.82-0.91; colouring
+  `n` 9-11: 1.000) and handles two-waypoint composition (0.933 / 0.925), but **fails the
+  graph topology holdout** (cyclic graphs: reach 0.433, shortest 0.388, greedy 0.762 /
+  0.738) and degrades on long strings (size 7-8: 0.658 vs greedy 0.863). Operation
+  validity is 0.959-1.000. Negative findings: the colouring task is saturated (1.000 on
+  every split), the greedy heuristic beats the learned policy on every `seq` split, and
+  the policy often reaches the goal on cyclic graphs but fails to stop (mean 14-15
+  operations against ~3.3).
+
 ## Outstanding user actions
 
 1. **R2-02 generator** — the experiment binary stops with
@@ -111,7 +130,8 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
    the results and fill Section 9 of `research/R2_03/R2_03_REPORT.md`.
 3. R2-06: **complete and executed** — no user action needed.
 4. R2-07: **complete and executed** — no user action needed.
-5. R2-08 and later: not started. They follow the authorized sequence.
+5. R2-08: **complete and executed** — no user action needed.
+6. R2-09 and later: not started. They follow the authorized sequence.
 
 ## Known limitations
 
@@ -131,6 +151,11 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
   identifiable (so the counterfactual answer alphabet is `{0, 16}`). The sandbox's 1.6 GB
   memory limit forces the release build to use `CARGO_PROFILE_RELEASE_LTO=thin` and
   `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4`; `Cargo.toml` is unchanged.
+* R2-08: the four tasks are small and bounded (at most 11 graph nodes, 9-character
+  strings, 2-3 colours, one rule set of 3 rules, at most 2 waypoints); the colouring task
+  is saturated by both the greedy and the learned policy; operation validity is easy by
+  construction because the encoding exposes the adjacency and the rule match; the
+  sequence reference is exact only inside its bounded string space.
 * R2-06: the derivation language is small (three integer variables, seven rule kinds) and
   the learned models are tiny (1384 + 697 parameters); the learned diagnosis cannot do
   arithmetic, and the structure holdout fails completely. Both are reported as negative

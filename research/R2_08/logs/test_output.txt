@@ -1,0 +1,140 @@
+warning: variable does not need to be mutable
+   --> src/r2/alg_learn.rs:201:17
+    |
+201 |         let mut u = |n: usize, s: f64, rng: &mut SplitMix64| -> Vec<f64> {
+    |             ----^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `premises`
+   --> src/r2/rep.rs:454:5
+    |
+454 |     premises: &[LinEq],
+    |     ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_premises`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `premises`
+  --> src/r2/rep_check.rs:96:5
+   |
+96 |     premises: &[LinEq],
+   |     ^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_premises`
+
+warning: unused variable: `split`
+   --> src/r2/rep_gen.rs:618:5
+    |
+618 |     split: &str,
+    |     ^^^^^ help: if this is intentional, prefix it with an underscore: `_split`
+
+warning: variable does not need to be mutable
+   --> src/r2/rep_learn.rs:394:17
+    |
+394 |         let mut push = |c: Cand, have: &mut HashSet<Claim>, out: &mut Vec<Cand>| {
+    |             ----^^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: value assigned to `ent_a` is never read
+  --> src/r2/wm_learn.rs:39:36
+   |
+39 |     let mut ent_a: Option<usize> = None;
+   |                                    ^^^^ this value is reassigned later and never used
+...
+52 |             ent_a = Some(ent);
+   |             ----------------- `ent_a` is overwritten here before the previous value is read
+   |
+   = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `as_graph` is never used
+   --> src/r2/alg.rs:292:4
+    |
+292 | fn as_graph(inst: &Instance) -> Result<&GraphInst, String> {
+    |    ^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: field `states` is never read
+   --> src/r2/alg.rs:545:5
+    |
+544 | struct SeqTable {
+    |        -------- field in this struct
+545 |     states: Vec<(Vec<u8>, usize)>,
+    |     ^^^^^^
+
+warning: function `fsub` is never used
+    --> src/r2/expr_d.rs:1516:8
+     |
+1516 |     fn fsub(a: Fr, b: Fr) -> Result<Fr, String> {
+     |        ^^^^
+
+warning: `ffhq-diffusion-rs` (lib) generated 9 warnings (run `cargo fix --lib -p ffhq-diffusion-rs` to apply 5 suggestions)
+   Compiling ffhq-diffusion-rs v0.2.0 (/scratch/work/impl)
+warning: variable `EPOCHS` should have a snake case name
+  --> src/bin/r2_05.rs:94:9
+   |
+94 |     let EPOCHS: usize = args
+   |         ^^^^^^ help: convert the identifier to snake case: `epochs`
+   |
+   = note: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
+
+warning: variable `LR` should have a snake case name
+  --> src/bin/r2_05.rs:98:9
+   |
+98 |     let LR: f64 = args
+   |         ^^ help: convert the identifier to snake case: `lr`
+
+warning: variable `RNN_H` should have a snake case name
+   --> src/bin/r2_05.rs:102:9
+    |
+102 |     let RNN_H: usize = args
+    |         ^^^^^ help: convert the identifier to snake case: `rnn_h`
+
+warning: variable `WIN_W` should have a snake case name
+   --> src/bin/r2_05.rs:106:9
+    |
+106 |     let WIN_W: usize = args
+    |         ^^^^^ help: convert the identifier to snake case: `win_w`
+
+warning: variable `WIN_H` should have a snake case name
+   --> src/bin/r2_05.rs:110:9
+    |
+110 |     let WIN_H: usize = args
+    |         ^^^^^ help: convert the identifier to snake case: `win_h`
+
+warning: `ffhq-diffusion-rs` (bin "r2_05") generated 5 warnings
+    Finished `release` profile [optimized] target(s) in 1m 56s
+     Running tests/r2_08.rs (target/release/build/ffhq-diffusion-rs/d82e43e9c47beb7f/out/r2_08-d82e43e9c47beb7f)
+
+running 20 tests
+test boundary_cases ... ok
+test checker_rejects_bad_traces ... ok
+test colouring_propagation_removes_the_colour_from_neighbours ... ok
+test every_candidate_operation_is_well_formed ... ok
+test every_manifest_instance_is_solvable_within_its_budget ... ok
+test reach_accepts_any_walk_shortest_accepts_only_the_minimum ... ok
+test relabelling_nodes_preserves_the_graph_answer ... ok
+test renaming_colouring_variables_preserves_solvability ... ok
+test reordering_the_sequence_rules_preserves_the_answer ... ok
+test sequence_transitions_and_goal ... ok
+test sequence_via_requires_the_intermediate_string ... ok
+test splits_are_disjoint_and_hold_out_their_axes ... train: 600
+val: 200
+test: 200
+size_holdout: 320
+topology_holdout: 320
+pattern_holdout: 120
+composition_holdout: 240
+ok
+test the_encoding_never_sees_the_answer_or_the_split ... ok
+test the_graph_state_keeps_the_walk_and_the_phase ... ok
+test the_held_out_bigram_never_appears_on_a_training_trace ... ok
+test the_independent_checker_accepts_every_reference_trace ... ok
+test the_learned_policy_produces_valid_operations_and_some_successes ... ok
+test the_policy_loss_decreases_under_its_own_updates ... ok
+test the_reference_beats_random_and_greedy_does_something_in_between ... ok
+test waypoints_must_be_visited_in_order ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+
