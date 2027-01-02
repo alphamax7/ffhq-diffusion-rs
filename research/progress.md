@@ -21,7 +21,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-07 | done | passed (16 tests + 7 R2 regression suites, rustc 1.101.0, release) | executed (33 s, 4000 instances, 2 model variants x 3 seeds) | COMPLETE_EXECUTED | `fbe7181` |
 | R2-08 | done | passed (20 tests + 4 R2 regression suites, rustc 1.101.0, release) | executed (18.7 s, 2000 instances, 3 seeds) | COMPLETE_EXECUTED | `015697e` |
 | R2-09 | done | passed (11 tests + 9 R2 regression suites, rustc 1.101.0, release) | executed (158 s, 3 domains, 4 conditions, 3 seeds) | COMPLETE_EXECUTED | `14d565e` |
-| R2-10 | done | passed (11 tests + 5 R2 regression suites, rustc 1.101.0, release) | executed (67.7 s, 259 tasks, 7 splits, 5 systems, 3 seeds) | COMPLETE_EXECUTED | `PENDING_HASH` |
+| R2-10 | done | passed (11 tests + 5 R2 regression suites, rustc 1.101.0, release) | executed (67.7 s, 259 tasks, 7 splits, 5 systems, 3 seeds) | COMPLETE_EXECUTED | `cda82c8` |
 
 ## Per-task records
 

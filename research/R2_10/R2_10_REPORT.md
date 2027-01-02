@@ -1,7 +1,7 @@
 # R2-10 — Report: integrated compositional reasoning evaluation
 
 **Task:** `reasoning/R2_10_TASK.md` (ai_research) · **Branch:** `r2-10` (from `r2-09` at `71aae83`)
-**Date:** 2027-01-02
+**Date:** 2027-01-02 · **Implementation commit:** `cda82c8` (branch `r2-10`)
 **Status: COMPLETE_EXECUTED** — implementation, tests and the experiment were all run in the
 implementation sandbox (rustc 1.101.0 from conda-forge, release profile).
 
