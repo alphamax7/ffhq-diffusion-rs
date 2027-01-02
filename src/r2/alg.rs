@@ -535,7 +535,7 @@ fn next_phase_graph(g: &GraphInst, phase: usize, v: usize) -> usize {
 
 /// The bounded reachable state graph of a sequence instance.
 struct SeqTable {
-    index: super::fast::FnvMap<(Vec<u8>, usize), usize>,
+    index: HashMap<(Vec<u8>, usize), usize>,
     succ: Vec<Vec<(usize, usize, usize)>>,
     dist: Vec<u32>,
     overflow: bool,
@@ -576,7 +576,7 @@ impl SeqTable {
     fn build(q: &SeqInst) -> SeqTable {
         let p0 = seq_phase(q, 0, &q.start);
         let mut states: Vec<(Vec<u8>, usize)> = vec![(q.start.clone(), p0)];
-        let mut index: super::fast::FnvMap<(Vec<u8>, usize), usize> = super::fast::FnvMap::default();
+        let mut index: HashMap<(Vec<u8>, usize), usize> = HashMap::new();
         index.insert((q.start.clone(), p0), 0);
         let mut succ: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new()];
         let mut overflow = false;
@@ -707,7 +707,7 @@ pub struct Oracle {
     pub inst: Instance,
     gdist: Vec<Vec<u32>>,
     seq: Option<SeqTable>,
-    csp_memo: RefCell<super::fast::FnvMap<(Vec<i32>, Vec<u32>), bool>>,
+    csp_memo: RefCell<HashMap<(Vec<i32>, Vec<u32>), bool>>,
 }
 
 impl Oracle {
@@ -725,7 +725,7 @@ impl Oracle {
             inst: inst.clone(),
             gdist,
             seq,
-            csp_memo: RefCell::new(super::fast::FnvMap::default()),
+            csp_memo: RefCell::new(HashMap::new()),
         }
     }
 

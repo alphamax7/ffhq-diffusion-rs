@@ -42,3 +42,17 @@ should be faster on the manifest stages.
 **These were not run in the sandbox** (it has one core and the instruction was not to run
 tests there). `cargo build --release --bins` compiles cleanly. The digests printed by
 `r2_speed` are the check: run it and every line must still be `ok`.
+
+## Reverted: the FNV-1a hasher (round 2)
+
+The host run after round 2 showed the **algebra manifest hanging** with one worker
+(`r2_speed -- 1 algebra`) and the **proof manifest at 90.7 s with 8 workers**, against
+30 s for the same proof stage on one sandbox core before round 2. The only round-2 change
+that touches the oracle's hot maps is the FNV-1a hasher: `HashMap` uses the low bits of
+the hash for the bucket index, and FNV-1a does not avalanche them, so the oracle's
+`HashMap<StateD, usize>` and `HashMap<(Seq, usize), bool>` degrade towards linear
+buckets. The hasher is reverted (back to the standard `HashMap`); the round-2 changes that
+only remove allocations (the two policy networks) are kept.
+
+Lesson recorded: a hasher is not a free change on a map whose keys are structured trees;
+it has to be measured, not assumed.

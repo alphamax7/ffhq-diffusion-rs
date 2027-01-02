@@ -67,9 +67,7 @@
 //! when the final state is the solved form of a variable that satisfies the original
 //! equation.
 
-use std::collections::VecDeque;
-
-use super::fast::FnvMap;
+use std::collections::{HashMap, VecDeque};
 
 use crate::core::error::{Error, Result};
 use crate::reasoning::rational::Rational;
@@ -1229,11 +1227,11 @@ pub struct Oracle {
     /// The shortest derivation length to a solved state.
     pub opt: usize,
     /// The distance of every state reached within `opt` (distance from the root).
-    pub dist: FnvMap<StateD, usize>,
+    pub dist: HashMap<StateD, usize>,
     /// The shortest remaining distance to a solved state, for every state in the ball of
     /// radius `opt` around the root. A state whose continuation would have to leave the
     /// ball is absent: every optimal continuation stays inside it.
-    pub rem: FnvMap<StateD, usize>,
+    pub rem: HashMap<StateD, usize>,
     /// The number of states expanded.
     pub expanded: usize,
 }
@@ -1244,10 +1242,10 @@ pub struct Oracle {
 fn remaining_distances(
     root: &StateD,
     opt: usize,
-    dist: &FnvMap<StateD, usize>,
-) -> FnvMap<StateD, usize> {
+    dist: &HashMap<StateD, usize>,
+) -> HashMap<StateD, usize> {
     // reverse edges: successor -> predecessors, only from expanded states (dist < opt)
-    let mut preds: FnvMap<&StateD, Vec<&StateD>> = FnvMap::default();
+    let mut preds: HashMap<&StateD, Vec<&StateD>> = HashMap::new();
     for (x, d) in dist.iter() {
         if *d >= opt {
             continue;
@@ -1260,7 +1258,7 @@ fn remaining_distances(
             }
         }
     }
-    let mut rem: FnvMap<StateD, usize> = FnvMap::default();
+    let mut rem: HashMap<StateD, usize> = HashMap::new();
     let mut q: VecDeque<&StateD> = VecDeque::new();
     for (x, d) in dist.iter() {
         if *d == opt && is_solved(x) {
@@ -1289,10 +1287,10 @@ fn remaining_distances(
 /// Breadth-first search: shortest derivation length and the distance of every state
 /// within that depth. `None` when no solved state is reachable within the search limits.
 pub fn oracle(s: &StateD) -> Option<Oracle> {
-    let mut dist: FnvMap<StateD, usize> = FnvMap::default();
+    let mut dist: HashMap<StateD, usize> = HashMap::new();
     dist.insert(s.clone(), 0);
     if is_solved(s) {
-        let mut rem: FnvMap<StateD, usize> = FnvMap::default();
+        let mut rem: HashMap<StateD, usize> = HashMap::new();
         rem.insert(s.clone(), 0usize);
         return Some(Oracle {
             opt: 0,
