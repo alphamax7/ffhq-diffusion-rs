@@ -1,0 +1,33 @@
+r2_12: building the instance pools ...
+r2_12: pool in 25.5 s
+r2_12: generating the benchmark ...
+  gen ordinary/algebra: 40 of 40 (attempts 44)
+  gen ordinary/plan: 40 of 40 (attempts 45)
+  gen ordinary/proof: 40 of 40 (attempts 40)
+  gen ordinary/repair: 40 of 40 (attempts 40)
+  gen shifted/algebra: 24 of 24 (attempts 31)
+  gen shifted/plan: 24 of 24 (attempts 24)
+  gen shifted/proof: 24 of 24 (attempts 24)
+  gen shifted/repair: 24 of 24 (attempts 29)
+  gen beyond/algebra: 24 of 24 (attempts 24)
+  gen beyond/plan: 24 of 24 (attempts 25)
+  gen beyond/proof: 24 of 24 (attempts 39)
+  gen ambiguous/algebra: 12 of 12 (attempts 20)
+  gen ambiguous/repair: 24 of 24 (attempts 24)
+  gen unsolvable/algebra: 16 of 16 (attempts 20)
+  gen unsolvable/plan: 16 of 16 (attempts 18)
+  gen malformed/algebra: 16 of 16 (attempts 17)
+  gen malformed/plan: 16 of 16 (attempts 16)
+  gen malformed/repair: 16 of 16 (attempts 16)
+r2_12: 444 tasks in 30.6 s
+r2_12: splits train 222 val 81 test 141
+r2_12: exact ...
+r2_12: exact done (85.6 s)
+r2_12: heuristic_conf ...
+r2_12: r209_hybrid seed 1 ...
+r2_12: seed 1 done (3.4 s)
+r2_12: r209_hybrid seed 2 ...
+r2_12: seed 2 done (3.2 s)
+r2_12: r209_hybrid seed 3 ...
+r2_12: seed 3 done (5.8 s)
+r2_12: wrote research/R2_12/results.json (128.6 s)

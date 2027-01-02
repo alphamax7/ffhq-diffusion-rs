@@ -34,6 +34,7 @@ R2-12 → R2-13 → R2-14.** Specifications live in `unknown-xenon-star/ai_resea
 | R2-09 | `research/R2_09/R2_09_REPORT.md` | `research/R2_09/results.json`, `research/R2_09/logs/` |
 | R2-10 | `research/R2_10/R2_10_REPORT.md` | `research/R2_10/results.json`, `research/R2_10/logs/` |
 | R2-11 | `research/R2_11/R2_11_REPORT.md` | `research/R2_11/results.json`, `research/R2_11/logs/` |
+| R2-12 | `research/R2_12/R2_12_REPORT.md` | `research/R2_12/results.json`, `research/R2_12/logs/` |
 
 The per-task status table is in [`progress.md`](progress.md).
 
@@ -77,6 +78,18 @@ The per-task status table is in [`progress.md`](progress.md).
   learned models are not perfectly invariant, the heuristic baseline is order-sensitive
   (prediction preserved 83.8 % under serialize; success 0.212 → 0.150), and `ics_net`
   loses 17 points on `proof_plan` under the semantic edit.
+* R2-12: **complete and executed** — 11 tests pass (plus R2-11/10/09/08 regression), the
+  experiment ran (128.6 s, 444 tasks over 4 domains × 6 strata × 5 status labels, 6 systems,
+  3 seeds), results and logs are committed. Test split (141 tasks): always-answer
+  coverage 0.485 / success | answered 0.603 / overall 0.293; fixed threshold 0.329 / 0.869
+  / 0.286; learned selective prediction 0.407 / 0.750 / 0.303 with status accuracy 0.875;
+  heuristic confidence 0.114 / 0.438; exact reference 0.660 / 0.946 / 0.624; oracle selector
+  coverage 0.293 at precision 1.000. The raw softmax confidence is badly calibrated (Brier
+  0.289, ECE 0.360) while the learned head's `p(correct)` is Brier 0.027 / ECE 0.025 with a
+  much better risk–coverage curve. Negative findings: no significant gain in overall success
+  from thresholding or from the head, the whole-alphabet `AnswerSet` is wrong on ambiguous
+  repair traces, the head cannot separate `unsolvable` from `outside_supported_bound`, and
+  the base system never solves a plan task.
 
 ## Important findings
 

@@ -1,0 +1,26 @@
+### cargo test --release --test r2_12
+warning: variable `WIN_H` should have a snake case name
+   --> src/bin/r2_05.rs:110:9
+    |
+110 |     let WIN_H: usize = args
+    |         ^^^^^ help: convert the identifier to snake case: `win_h`
+
+warning: `ffhq-diffusion-rs` (bin "r2_05") generated 5 warnings
+    Finished `release` profile [optimized] target(s) in 0.01s
+     Running tests/r2_12.rs (target/release/build/ffhq-diffusion-rs/a9a019fc98be3293/out/r2_12-a9a019fc98be3293)
+
+running 11 tests
+test ambiguous_tasks_accept_several_answers_and_reject_others ... ok
+test benchmark_is_frozen_and_every_label_is_verified ... ok
+test calibration_and_risk_coverage_on_small_examples ... ok
+test confidence_is_the_geometric_mean_of_the_step_probabilities ... ok
+test features_ignore_identity_split_and_stratum ... ok
+test malformed_inputs_are_flagged_by_the_syntactic_check ... ok
+test r209_wrapper_agrees_with_the_r2_11_policy ... ok
+test splits_are_disjoint_by_instance_text ... ok
+test status_head_is_deterministic_and_learns_something ... ok
+test threshold_behaviour ... ok
+test unsolvable_and_outside_bound_are_not_conflated ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 137.75s
+

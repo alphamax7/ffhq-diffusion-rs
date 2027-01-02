@@ -23,6 +23,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-09 | done | passed (11 tests + 9 R2 regression suites, rustc 1.101.0, release) | executed (158 s, 3 domains, 4 conditions, 3 seeds) | COMPLETE_EXECUTED | `14d565e` |
 | R2-10 | done | passed (11 tests + 5 R2 regression suites, rustc 1.101.0, release) | executed (67.7 s, 259 tasks, 7 splits, 5 systems, 3 seeds) | COMPLETE_EXECUTED | `cda82c8` |
 | R2-11 | done | passed (9 tests + 3 R2 regression suites, rustc 1.101.0, release) | executed (81.3 s, 80 clean test tasks, 5 perturbation families, 5 systems, 3 seeds) | COMPLETE_EXECUTED | `59ca9d3` |
+| R2-12 | done | passed (11 tests + 4 R2 regression suites, rustc 1.101.0, release) | executed (128.6 s, 444 tasks, 4 domains, 6 strata, 5 statuses, 6 systems, 3 seeds) | COMPLETE_EXECUTED | PENDING |
 
 ## Per-task records
 
@@ -42,6 +43,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-09 | `research/R2_09/R2_09_REPORT.md` | `research/R2_09/results.json`, `research/R2_09/logs/` |
 | R2-10 | `research/R2_10/R2_10_REPORT.md` | `research/R2_10/results.json`, `research/R2_10/logs/` |
 | R2-11 | `research/R2_11/R2_11_REPORT.md` | `research/R2_11/results.json`, `research/R2_11/logs/` |
+| R2-12 | `research/R2_12/R2_12_REPORT.md` | `research/R2_12/results.json`, `research/R2_12/logs/` |
 
 ## Findings so far
 
@@ -176,6 +178,28 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
   sensitivity: on every task a learned system solved correctly, the semantic edit changed
   its prediction (100 %), and it changed to the new correct answer in 76 % (`ics_net`) /
   99 % (`r209_hybrid`) of those cases.
+* R2-12: uncertainty, calibration and selective reasoning on a frozen 444-task benchmark
+  (four R2 domains, six strata, five status labels: solved, multiple_valid_solutions,
+  unsolvable, malformed, outside_supported_bound). The primary system is the unchanged
+  R2-11 `r209_hybrid`; a separately reported 606-parameter confidence/status head is trained
+  on the `train` split only. Test split (141 tasks, seeds 1-3): `always_answer` coverage
+  0.485, success | answered 0.603, overall success 0.293, false-answer rate 0.397, status
+  accuracy 0.567; `fixed_threshold` coverage 0.329, success | answered 0.869, overall
+  0.286; `learned_selective` coverage 0.407, success | answered 0.750, overall 0.303,
+  status accuracy 0.875; `heuristic_conf` coverage 0.114, success | answered 0.438; exact
+  reference coverage 0.660, success | answered 0.946; oracle selector coverage 0.293 at
+  precision 1.000. Calibration of the raw softmax confidence is poor (Brier 0.289, ECE
+  0.360); the head's `p(correct)` is Brier 0.027, ECE 0.025, and its risk-coverage curve is
+  1.00 at 10 % and 20 % coverage against 0.89 / 0.77. No system ever answers a `beyond` or
+  an `unsolvable` task (the rollout cannot finish there); the head abstains on 100 % of the
+  malformed tasks where always-answer answers 33 % of them and is always wrong. Negative
+  findings: the threshold and the head do not significantly improve *overall* success
+  (0.293 -> 0.286 / 0.303, seed spread +-0.04); the `AnswerSet` variant (return the whole
+  stage alphabet when ambiguity is predicted) is right only for the underdetermined algebra
+  tasks and wrong on the ambiguous repair traces (0.222 success | answered); the head has no
+  semantic feature for a contradictory affine form and confuses `unsolvable` with
+  `outside_supported_bound`; the base system never solves a plan task; the exact reference
+  does not detect malformed input. Calibration is measured on a synthetic benchmark only.
 
 ## Outstanding user actions
 
@@ -194,9 +218,18 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 6. R2-09: **complete and executed** — no user action needed.
 7. R2-10: **complete and executed** — no user action needed.
 8. R2-11: **complete and executed** — no user action needed.
-9. **R2-12 and later**: not started. They follow the authorized sequence.
+9. R2-12: **complete and executed** — no user action needed.
+10. **R2-13 and later**: not started. They follow the authorized sequence.
 
 ## Known limitations
+* R2-12: the benchmark is 444 synthetic tasks (141 in `test`), so a per-domain-stratum cell
+  holds 4-12 tasks; the malformed and cyclic-goal statuses are visible to shallow syntactic
+  features, which makes those statuses cheap for the head; the `unsolvable` /
+  `outside_supported_bound` distinction is the weak point; the head was trained on 222
+  training tasks of which only 36 have a correct base answer. The R2-10 integrated model
+  (`ics_net`) was not evaluated in R2-12: its imitation sampling calls the exact algebra
+  oracle on every state and the underdetermined (`0 = 0`) algebra instances make one oracle
+  call take 5-10 s, which exceeds the 300 s command ceiling.
 * R2-11: the clean reference is the 80-task R2-10 `test` split (20 per family); one
   perturbation seed (`0x5231_3011`); the semantic edit touches only the active final-stage
   variant; the other R2-10 holdout splits were not perturbed. All rates are on a small
