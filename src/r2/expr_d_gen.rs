@@ -285,6 +285,7 @@ pub struct SplitSpec {
 }
 
 fn build_split(spec: &SplitSpec, seed: u64, used: &mut BTreeSet<String>) -> Vec<InstanceD> {
+    super::par::progress_set_stage(spec.name);
     let mut out: Vec<InstanceD> = Vec::new();
     let mut rng = SplitMix64::new(seed);
     let mut attempts = 0usize;

@@ -64,3 +64,19 @@ Every stage of `r2_speed` now runs under the crate's tqdm-style `Progress` bar
 accepted instance, and a small poller thread redraws the bar about eight times a second;
 stages that do not count their items fill the bar when they return. `NO_PROGRESS=1` or a
 non-terminal stderr disables the drawing, as everywhere else in the crate.
+
+## Third round: the algebra oracle no longer re-expands the ball
+
+`expr_d::oracle` ran the breadth-first search and then `remaining_distances` walked the
+whole ball a **second time**, recomputing `candidates` and `apply` for every state with
+depth < opt. The search now records the edges it traverses (state index → successor
+index, as a flat `Vec<(u32, u32)>`), and the reverse breadth-first search walks those
+edges instead: one candidate pass per state instead of two. The reverse adjacency is a
+compressed row structure (offset array + one `u32` per edge), so the per-state `Vec`
+allocations are gone too.
+
+`opt`, `dist` and `rem` are unchanged; `tests/r2_oracle_equiv.rs` keeps the previous
+algorithm as a reference and checks the two agree exactly (hand-checked cases plus random
+states), and the manifest digests in `r2_speed` are the end-to-end check.
+
+Also added: the progress bar shows the split being filled (`par::progress_set_stage`).

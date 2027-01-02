@@ -584,6 +584,7 @@ pub fn build_split(
     accept_inst: &dyn Fn(&[PropF], &PropF, usize) -> bool,
     attempts: usize,
 ) -> Vec<InstanceP> {
+    super::par::progress_set_stage(split);
     let mut rng = SplitMix64::new(seed);
     let mut out: Vec<InstanceP> = Vec::new();
     let mut tries = 0usize;

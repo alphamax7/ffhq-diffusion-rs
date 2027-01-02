@@ -1236,60 +1236,17 @@ pub struct Oracle {
     pub expanded: usize,
 }
 
-/// Reverse breadth-first search inside the explored ball: the shortest remaining
-/// distance from each state to a solved state. The reverse edges borrow the keys of
-/// `dist`, so the pass allocates no state copies.
-fn remaining_distances(
-    root: &StateD,
-    opt: usize,
-    dist: &HashMap<StateD, usize>,
-) -> HashMap<StateD, usize> {
-    // reverse edges: successor -> predecessors, only from expanded states (dist < opt)
-    let mut preds: HashMap<&StateD, Vec<&StateD>> = HashMap::new();
-    for (x, d) in dist.iter() {
-        if *d >= opt {
-            continue;
-        }
-        for a in candidates(x) {
-            if let Ok(next) = apply(x, &a) {
-                if let Some((k, _)) = dist.get_key_value(&next) {
-                    preds.entry(k).or_insert_with(Vec::new).push(x);
-                }
-            }
-        }
-    }
-    let mut rem: HashMap<StateD, usize> = HashMap::new();
-    let mut q: VecDeque<&StateD> = VecDeque::new();
-    for (x, d) in dist.iter() {
-        if *d == opt && is_solved(x) {
-            rem.insert(x.clone(), 0);
-            q.push_back(x);
-        }
-    }
-    if is_solved(root) {
-        rem.insert(root.clone(), 0);
-        q.push_back(root);
-    }
-    while let Some(x) = q.pop_front() {
-        let r = rem[x];
-        if let Some(ps) = preds.get(x) {
-            for p in ps.iter() {
-                if !rem.contains_key(*p) {
-                    rem.insert((*p).clone(), r + 1);
-                    q.push_back(p);
-                }
-            }
-        }
-    }
-    rem
-}
-
 /// Breadth-first search: shortest derivation length and the distance of every state
 /// within that depth. `None` when no solved state is reachable within the search limits.
+///
+/// The search also records the edges it traverses (from a state of depth `d < opt` to
+/// each of its successors in the ball), so the reverse breadth-first search that yields
+/// `rem` no longer has to expand every state of the ball a second time: it walks the
+/// recorded edges. The result — `opt`, `dist` and `rem` — is exactly the same.
 pub fn oracle(s: &StateD) -> Option<Oracle> {
-    let mut dist: HashMap<StateD, usize> = HashMap::new();
-    dist.insert(s.clone(), 0);
     if is_solved(s) {
+        let mut dist: HashMap<StateD, usize> = HashMap::new();
+        dist.insert(s.clone(), 0);
         let mut rem: HashMap<StateD, usize> = HashMap::new();
         rem.insert(s.clone(), 0usize);
         return Some(Oracle {
@@ -1299,15 +1256,17 @@ pub fn oracle(s: &StateD) -> Option<Oracle> {
             expanded: 0,
         });
     }
-    let mut q: VecDeque<StateD> = VecDeque::new();
-    q.push_back(s.clone());
+    let mut states: Vec<StateD> = vec![s.clone()];
+    let mut depth: Vec<usize> = vec![0];
+    let mut idx: HashMap<StateD, usize> = HashMap::new();
+    idx.insert(s.clone(), 0);
+    let mut q: VecDeque<usize> = VecDeque::new();
+    q.push_back(0);
+    let mut edges: Vec<(u32, u32)> = Vec::new();
     let mut found: Option<usize> = None;
     let mut expanded = 0usize;
-    while let Some(cur) = q.pop_front() {
-        let d = match dist.get(&cur) {
-            Some(x) => *x,
-            None => continue,
-        };
+    while let Some(i) = q.pop_front() {
+        let d = depth[i];
         if let Some(f) = found {
             if d >= f {
                 break;
@@ -1320,41 +1279,92 @@ pub fn oracle(s: &StateD) -> Option<Oracle> {
         if expanded > ORACLE_CAP {
             return None;
         }
-        for a in candidates(&cur) {
-            let next = match apply(&cur, &a) {
+        let cands = candidates(&states[i]);
+        for a in cands.iter() {
+            let next = match apply(&states[i], a) {
                 Ok(n) => n,
                 Err(_) => continue,
             };
-            if dist.contains_key(&next) {
-                continue;
-            }
-            dist.insert(next.clone(), d + 1);
-            if dist.len() > ORACLE_STATES {
-                return None;
-            }
-            if is_solved(&next) {
-                if found.is_none() {
-                    found = Some(d + 1);
-                }
-            } else {
-                let push = match found {
-                    None => true,
-                    Some(f) => d + 1 < f,
-                };
-                if push {
-                    q.push_back(next);
+            let known = idx.get(&next).copied();
+            match known {
+                Some(j) => edges.push((i as u32, j as u32)),
+                None => {
+                    let j = states.len();
+                    idx.insert(next.clone(), j);
+                    states.push(next);
+                    depth.push(d + 1);
+                    if states.len() > ORACLE_STATES {
+                        return None;
+                    }
+                    edges.push((i as u32, j as u32));
+                    if is_solved(&states[j]) {
+                        if found.is_none() {
+                            found = Some(d + 1);
+                        }
+                    } else {
+                        let push = match found {
+                            None => true,
+                            Some(f) => d + 1 < f,
+                        };
+                        if push {
+                            q.push_back(j);
+                        }
+                    }
                 }
             }
         }
     }
-    found.map(|f| {
-        let rem = remaining_distances(s, f, &dist);
-        Oracle {
-            opt: f,
-            dist,
-            rem,
-            expanded,
+    let f = found?;
+    let n = states.len();
+    // reverse adjacency of the recorded edges, as a compressed row structure
+    let mut off: Vec<usize> = vec![0; n + 1];
+    for &(_, to) in edges.iter() {
+        off[to as usize + 1] += 1;
+    }
+    for i in 0..n {
+        off[i + 1] += off[i];
+    }
+    let mut cursor = off.clone();
+    let mut from: Vec<u32> = vec![0; edges.len()];
+    for &(a, to) in edges.iter() {
+        let p = cursor[to as usize];
+        from[p] = a;
+        cursor[to as usize] += 1;
+    }
+    // shortest remaining distance to a solved state, inside the ball
+    let mut remd: Vec<usize> = vec![usize::MAX; n];
+    let mut q2: VecDeque<usize> = VecDeque::new();
+    for i in 0..n {
+        if depth[i] == f && is_solved(&states[i]) {
+            remd[i] = 0;
+            q2.push_back(i);
         }
+    }
+    while let Some(x) = q2.pop_front() {
+        let r = remd[x];
+        for p in off[x]..off[x + 1] {
+            let pred = from[p] as usize;
+            if remd[pred] == usize::MAX {
+                remd[pred] = r + 1;
+                q2.push_back(pred);
+            }
+        }
+    }
+    let mut rem: HashMap<StateD, usize> = HashMap::new();
+    for i in 0..n {
+        if remd[i] != usize::MAX {
+            rem.insert(states[i].clone(), remd[i]);
+        }
+    }
+    let mut dist: HashMap<StateD, usize> = HashMap::with_capacity(n);
+    for (i, st) in states.into_iter().enumerate() {
+        dist.insert(st, depth[i]);
+    }
+    Some(Oracle {
+        opt: f,
+        dist,
+        rem,
+        expanded,
     })
 }
 

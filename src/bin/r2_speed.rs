@@ -53,6 +53,10 @@ fn run_with_bar<T>(label: &str, total: usize, f: impl FnOnce() -> T) -> T {
     let handle = std::thread::spawn(move || {
         let mut pb = Progress::new(total, &label);
         while !stop2.load(Ordering::Relaxed) {
+            let stage = ffhq_diffusion_rs::r2::par::progress_stage();
+            if !stage.is_empty() {
+                pb.set_postfix(&stage);
+            }
             pb.set(ffhq_diffusion_rs::r2::par::progress_done().min(total));
             std::thread::sleep(Duration::from_millis(120));
         }

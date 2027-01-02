@@ -17,6 +17,21 @@ use std::sync::Mutex;
 static DONE: AtomicUsize = AtomicUsize::new(0);
 /// Items the stage is aiming for.
 static TOTAL: AtomicUsize = AtomicUsize::new(0);
+/// Name of the split the generator is currently filling (shown on the progress bar).
+static STAGE: Mutex<String> = Mutex::new(String::new());
+
+/// Set the split name shown on the progress bar.
+pub fn progress_set_stage(name: &str) {
+    if let Ok(mut g) = STAGE.lock() {
+        g.clear();
+        g.push_str(name);
+    }
+}
+
+/// The split name shown on the progress bar.
+pub fn progress_stage() -> String {
+    STAGE.lock().map(|g| g.clone()).unwrap_or_default()
+}
 
 /// Reset the stage progress counter to `total`.
 pub fn progress_reset(total: usize) {
