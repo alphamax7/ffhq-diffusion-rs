@@ -239,16 +239,12 @@ pub fn kinds_of(acts: &[ActD]) -> Vec<usize> {
     k
 }
 
-fn try_accept(
-    s: &StateD,
-    used: &BTreeSet<String>,
-    min_opt: usize,
-    max_opt: usize,
-) -> Option<(usize, Vec<ActD>, String)> {
+/// The exact oracle part of the acceptance test: a **pure** function of the state (the
+/// oracle, the optimal first actions and the fingerprint). The `used` de-duplication is
+/// done afterwards, in the original order, so the manifest is the same whether the
+/// probes are evaluated one at a time or in parallel.
+fn probe_state(s: &StateD, min_opt: usize, max_opt: usize) -> Option<(usize, Vec<ActD>, String)> {
     let fp = fingerprint(s);
-    if used.contains(&fp) {
-        return None;
-    }
     let o = oracle(s)?;
     if o.opt < min_opt || o.opt > max_opt {
         return None;
@@ -292,46 +288,74 @@ fn build_split(spec: &SplitSpec, seed: u64, used: &mut BTreeSet<String>) -> Vec<
     let mut out: Vec<InstanceD> = Vec::new();
     let mut rng = SplitMix64::new(seed);
     let mut attempts = 0usize;
+    let batch = super::par::worker_threads(64) * 2;
     while out.len() < spec.n && attempts < spec.attempts {
-        attempts += 1;
-        let s0 = match random_instance(&mut rng, spec.depth, spec.var) {
-            Some(x) => x,
-            None => continue,
-        };
-        if s0.size() > spec.max_nodes || s0.depth() < spec.min_depth {
-            continue;
-        }
-        if spec.need_pair && !state_has_holdout_pair(&s0) {
-            continue;
-        }
-        if spec.forbid_pair && state_has_holdout_pair(&s0) {
-            continue;
-        }
-        let s = if spec.commuted {
-            StateD {
-                lhs: commute_random(&mut rng, &s0.lhs),
-                rhs: commute_random(&mut rng, &s0.rhs),
-                var: s0.var,
+        // Draw a batch of candidates that pass the cheap filters. The rng draws are the
+        // same and in the same order as the sequential loop, so the candidate list is
+        // identical; only the oracle evaluation is spread over the threads.
+        let mut pending: Vec<StateD> = Vec::new();
+        while pending.len() < batch && attempts < spec.attempts {
+            attempts += 1;
+            let s0 = match random_instance(&mut rng, spec.depth, spec.var) {
+                Some(x) => x,
+                None => continue,
+            };
+            if s0.size() > spec.max_nodes || s0.depth() < spec.min_depth {
+                continue;
             }
-        } else {
-            s0
-        };
-        if is_solved(&s) {
-            continue;
-        }
-        match try_accept(&s, used, spec.min_opt, spec.max_opt) {
-            Some((len, first, fp)) => {
-                used.insert(fp.clone());
-                out.push(InstanceD {
-                    id: format!("exprd/{}/{:04}", spec.name, out.len()),
-                    split: spec.name.to_string(),
-                    state: s,
-                    optimal_len: len,
-                    optimal_first: first,
-                    fp,
-                });
+            if spec.need_pair && !state_has_holdout_pair(&s0) {
+                continue;
             }
-            None => continue,
+            if spec.forbid_pair && state_has_holdout_pair(&s0) {
+                continue;
+            }
+            let s = if spec.commuted {
+                StateD {
+                    lhs: commute_random(&mut rng, &s0.lhs),
+                    rhs: commute_random(&mut rng, &s0.rhs),
+                    var: s0.var,
+                }
+            } else {
+                s0
+            };
+            if is_solved(&s) {
+                continue;
+            }
+            // a fingerprint already used by an earlier split is rejected before the
+            // oracle, exactly as the sequential loop did
+            if used.contains(&fingerprint(&s)) {
+                continue;
+            }
+            pending.push(s);
+        }
+        if pending.is_empty() {
+            break;
+        }
+        // the oracle is a pure function of the state: evaluate the batch on several
+        // threads, then accept in the original order (so the manifest is unchanged)
+        let probes = super::par::par_map(&pending, |s| {
+            probe_state(s, spec.min_opt, spec.max_opt)
+        });
+        for (s, probe) in pending.into_iter().zip(probes.into_iter()) {
+            if out.len() >= spec.n {
+                break;
+            }
+            let (len, first, fp) = match probe {
+                Some(x) => x,
+                None => continue,
+            };
+            if used.contains(&fp) {
+                continue;
+            }
+            used.insert(fp.clone());
+            out.push(InstanceD {
+                id: format!("exprd/{}/{:04}", spec.name, out.len()),
+                split: spec.name.to_string(),
+                state: s,
+                optimal_len: len,
+                optimal_first: first,
+                fp,
+            });
         }
     }
     out

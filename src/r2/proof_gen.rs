@@ -460,14 +460,20 @@ fn fingerprint(seq: &Seq) -> String {
 }
 
 /// Build one instance from a sequent, running the oracle and the classification.
-fn make_instance(
-    split: &str,
-    idx: usize,
-    premises: Vec<PropF>,
-    goal: PropF,
-    pair: Option<usize>,
-) -> Option<InstanceP> {
-    let seq = Seq::new(premises.clone(), goal.clone());
+/// The exact (oracle) part of an instance: a **pure** function of the sequent, so it can
+/// be evaluated on several threads and the instances then assembled in the original
+/// order. Everything the manifest stores about the proof itself lives here.
+struct ProofProbe {
+    fp: String,
+    dist: Option<usize>,
+    status: Status,
+    optimal_first: Vec<Rule>,
+    branching: bool,
+    discharge: bool,
+}
+
+fn probe_seq(premises: &[PropF], goal: &PropF) -> ProofProbe {
+    let seq = Seq::new(premises.to_vec(), goal.clone());
     let d = dist(&seq);
     let status = match d {
         Some(k) => Status::Proved(k),
@@ -487,18 +493,37 @@ fn make_instance(
         Some(k) => proof_flags(&seq, k),
         None => (false, false),
     };
+    ProofProbe {
+        fp: fingerprint(&seq),
+        dist: d,
+        status,
+        optimal_first,
+        branching,
+        discharge,
+    }
+}
+
+fn make_instance(
+    split: &str,
+    idx: usize,
+    premises: Vec<PropF>,
+    goal: PropF,
+    pair: Option<usize>,
+) -> Option<InstanceP> {
+    let seq = Seq::new(premises.clone(), goal.clone());
+    let p = probe_seq(&premises, &goal);
     Some(InstanceP {
         id: format!("proof/{split}/{idx:04}"),
         split: split.to_string(),
         premises,
         goal,
-        fp: fingerprint(&seq),
+        fp: p.fp,
         seq,
-        dist: d,
-        optimal_first,
-        status,
-        branching,
-        discharge,
+        dist: p.dist,
+        optimal_first: p.optimal_first,
+        status: p.status,
+        branching: p.branching,
+        discharge: p.discharge,
         pair,
     })
 }
@@ -562,44 +587,76 @@ pub fn build_split(
     let mut rng = SplitMix64::new(seed);
     let mut out: Vec<InstanceP> = Vec::new();
     let mut tries = 0usize;
+    let batch = super::par::worker_threads(64) * 2;
     while out.len() < count && tries < attempts {
-        tries += 1;
-        let goal = match draw_goal(&mut rng, goal_depth, 3, accept_goal) {
-            Some(g) => g,
-            None => continue,
-        };
-        let prem = match random_sequent(&mut rng, &goal, budget, 3, max_premises) {
-            Some(p) => p,
-            None => continue,
-        };
-        if prem.is_empty() {
-            continue;
+        // draw a batch of candidates that pass the cheap filters (the rng draws are the
+        // same, in the same order, as the sequential loop)
+        let mut pending: Vec<(Vec<PropF>, PropF)> = Vec::new();
+        while pending.len() < batch && tries < attempts {
+            tries += 1;
+            let goal = match draw_goal(&mut rng, goal_depth, 3, accept_goal) {
+                Some(g) => g,
+                None => continue,
+            };
+            let prem = match random_sequent(&mut rng, &goal, budget, 3, max_premises) {
+                Some(p) => p,
+                None => continue,
+            };
+            if prem.is_empty() {
+                continue;
+            }
+            if trivial_context(&prem) {
+                continue;
+            }
+            if !accept_inst(&prem, &goal, prem.len()) {
+                continue;
+            }
+            let (mut prem, goal) = rename_atoms(&prem, &goal, &mut rng);
+            shuffle_premises(&mut prem, &mut rng);
+            // a sequent whose fingerprint is already used is rejected before the oracle,
+            // exactly as the sequential loop did
+            if used.contains(&fingerprint(&Seq::new(prem.clone(), goal.clone()))) {
+                continue;
+            }
+            pending.push((prem, goal));
         }
-        if trivial_context(&prem) {
-            continue;
+        if pending.is_empty() {
+            break;
         }
-        if !accept_inst(&prem, &goal, prem.len()) {
-            continue;
+        // the proof oracle is a pure function of the sequent: evaluate the batch on
+        // several threads, then accept in the original order
+        let probes = super::par::par_map(&pending, |(prem, goal)| probe_seq(prem, goal));
+        for ((prem, goal), p) in pending.into_iter().zip(probes.into_iter()) {
+            if out.len() >= count {
+                break;
+            }
+            if used.contains(&p.fp) {
+                continue;
+            }
+            let d = match p.dist {
+                Some(d) => d,
+                None => continue,
+            };
+            if d < min_dist || d > max_dist {
+                continue;
+            }
+            used.insert(p.fp.clone());
+            let seq = Seq::new(prem.clone(), goal.clone());
+            out.push(InstanceP {
+                id: format!("proof/{split}/{idx:04}", idx = out.len()),
+                split: split.to_string(),
+                premises: prem,
+                goal,
+                fp: p.fp,
+                seq,
+                dist: p.dist,
+                optimal_first: p.optimal_first,
+                status: p.status,
+                branching: p.branching,
+                discharge: p.discharge,
+                pair: None,
+            });
         }
-        let (mut prem, goal) = rename_atoms(&prem, &goal, &mut rng);
-        shuffle_premises(&mut prem, &mut rng);
-        let seq = Seq::new(prem.clone(), goal.clone());
-        if used.contains(&fingerprint(&seq)) {
-            continue;
-        }
-        let inst = match make_instance(split, out.len(), prem, goal, None) {
-            Some(i) => i,
-            None => continue,
-        };
-        let d = match inst.dist {
-            Some(d) => d,
-            None => continue,
-        };
-        if d < min_dist || d > max_dist {
-            continue;
-        }
-        used.insert(inst.fp.clone());
-        out.push(inst);
     }
     out
 }

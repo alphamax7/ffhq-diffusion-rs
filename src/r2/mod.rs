@@ -60,6 +60,7 @@ pub mod robust;
 pub mod robust_eval;
 pub mod continual;
 pub mod meta;
+pub mod par;
 pub mod meta_check;
 pub mod meta_learn;
 pub mod uncert;

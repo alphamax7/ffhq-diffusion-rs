@@ -780,6 +780,17 @@ pub fn algebra_reference(s: &StateD) -> Option<ActD> {
     thread_local! {
         static CACHE: RefCell<HashMap<String, ActD>> = RefCell::new(HashMap::new());
     }
+    // A state whose affine difference has no term in the solved variable is either
+    // unsolvable (0 = c) or underdetermined (0 = 0). Every rewrite preserves the affine
+    // difference up to a nonzero factor, so no solved form `x = const` is reachable and
+    // the oracle would exhaust its search and return None. Skipping the search is
+    // therefore the same answer, without the 7-10 s of search it costs.
+    if let Ok((terms, _)) = expr_d::diff(s) {
+        let has_var = terms.iter().any(|(v, c)| *v == s.var && c.num() != 0);
+        if !has_var {
+            return None;
+        }
+    }
     let key = s.to_text();
     if let Some(a) = CACHE.with(|c| c.borrow().get(&key).cloned()) {
         return Some(a);
