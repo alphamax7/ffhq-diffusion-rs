@@ -32,6 +32,7 @@ R2-12 → R2-13 → R2-14.** Specifications live in `unknown-xenon-star/ai_resea
 | R2-07 | `research/R2_07/R2_07_REPORT.md` | `research/R2_07/results.json`, `research/R2_07/logs/` |
 | R2-08 | `research/R2_08/R2_08_REPORT.md` | `research/R2_08/results.json`, `research/R2_08/logs/` |
 | R2-09 | `research/R2_09/R2_09_REPORT.md` | `research/R2_09/results.json`, `research/R2_09/logs/` |
+| R2-10 | `research/R2_10/R2_10_REPORT.md` | `research/R2_10/results.json`, `research/R2_10/logs/` |
 
 The per-task status table is in [`progress.md`](progress.md).
 
@@ -59,6 +60,12 @@ The per-task status table is in [`progress.md`](progress.md).
   results and logs are committed.
 * R2-09: **complete and executed** — 11 tests pass, the experiment ran (158 s, three
   domains × four conditions × three seeds), results and logs are committed.
+* R2-10: **complete and executed** — 11 tests pass, the experiment ran (67.7 s, 259
+  composite tasks in 6 splits over 7 families, 5 systems, three seeds), results and logs
+  are committed. The exact reference solves 259/259; the integrated 3457-parameter model
+  reaches 0.341 complete-task success against 0.228 for the hand-written heuristic, 0.035
+  for random and 0.526 for the R2-09 shared network used on the domains it covers. The
+  integrated model collapses on the 3-stage depth holdout (0.07–0.20).
 
 ## Important findings
 

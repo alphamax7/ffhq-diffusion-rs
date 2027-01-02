@@ -21,6 +21,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-07 | done | passed (16 tests + 7 R2 regression suites, rustc 1.101.0, release) | executed (33 s, 4000 instances, 2 model variants x 3 seeds) | COMPLETE_EXECUTED | `fbe7181` |
 | R2-08 | done | passed (20 tests + 4 R2 regression suites, rustc 1.101.0, release) | executed (18.7 s, 2000 instances, 3 seeds) | COMPLETE_EXECUTED | `015697e` |
 | R2-09 | done | passed (11 tests + 9 R2 regression suites, rustc 1.101.0, release) | executed (158 s, 3 domains, 4 conditions, 3 seeds) | COMPLETE_EXECUTED | `14d565e` |
+| R2-10 | done | passed (11 tests + 5 R2 regression suites, rustc 1.101.0, release) | executed (67.7 s, 259 tasks, 7 splits, 5 systems, 3 seeds) | COMPLETE_EXECUTED | `PENDING_HASH` |
 
 ## Per-task records
 
@@ -38,6 +39,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-07 | `research/R2_07/R2_07_REPORT.md` | `research/R2_07/results.json`, `research/R2_07/logs/` |
 | R2-08 | `research/R2_08/R2_08_REPORT.md` | `research/R2_08/results.json`, `research/R2_08/logs/` |
 | R2-09 | `research/R2_09/R2_09_REPORT.md` | `research/R2_09/results.json`, `research/R2_09/logs/` |
+| R2-10 | `research/R2_10/R2_10_REPORT.md` | `research/R2_10/results.json`, `research/R2_10/logs/` |
 
 ## Findings so far
 
@@ -140,6 +142,21 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
   The benchmark is close to saturated, which is why the shared/specialist differences are
   not resolvable.
 
+* R2-10: integrated composition suite. 259 tasks in 6 splits over 7 families; each stage
+  is a bounded problem of an established R2 domain (`Wm`, `Algebra`, `Proof`, `Causal`,
+  `Algo`, `Plan`, `Repair`) and its exact answer selects the next stage's variant
+  (`idx = (Σ class(ans_dep) · (j+1)) mod 4`). The independent composite checker replays
+  the submission and re-verifies every stage with that domain's own checker; the exact
+  reference solves 259/259. Systems: exact 1.000, heuristic 0.228, random 0.035,
+  `r209_hybrid` 0.526 (R2-09 shared network, 2881 parameters), `ics_net` 0.341 (3457
+  parameters, trained by imitation on 1592 samples from the 80 `train` tasks).
+  Negative findings: the integrated model **loses to the R2-09 hybrid**, **collapses on
+  the 3-stage depth holdout** (0.07–0.20 vs 0.87–0.93) and on the paired and size
+  holdouts; the R2-09 hybrid scores 0.000 on the two planning families (its interface has
+  no "not provable" operation and no planning domain); trace validity is 1.000 for every
+  system by construction, so the stage-acceptance rate is the informative secondary
+  metric.
+
 ## Outstanding user actions
 
 1. **R2-02 generator** — the experiment binary stops with
@@ -155,7 +172,8 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 4. R2-07: **complete and executed** — no user action needed.
 5. R2-08: **complete and executed** — no user action needed.
 6. R2-09: **complete and executed** — no user action needed.
-7. R2-10 and later: not started. They follow the authorized sequence.
+7. R2-10: **complete and executed** — no user action needed.
+8. R2-11 and later: not started. They follow the authorized sequence.
 
 ## Known limitations
 
@@ -180,6 +198,15 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
   is saturated by both the greedy and the learned policy; operation validity is easy by
   construction because the encoding exposes the adjacency and the rule match; the
   sequence reference is exact only inside its bounded string space.
+* R2-10: 259 tasks, at most 25 per cell; the dependency class is `answer mod 4`; the
+  `Algo` stage is restricted to `shortest` graph instances with distance 1–10 and the
+  `Algebra` stage to states with `size <= 7` (the exact R2-03 oracle costs seconds on
+  larger states); `Plan` instances come from `plan_gen::random_state` +
+  `tower_goal`/`two_stack_goal` because `plan_gen::generate_manifest` still aborts;
+  `r209_hybrid` is the R2-09 shared architecture re-trained in this run (its algebra
+  manifest replaced by the same per-instance sampler); the integrated model is weak
+  (0.341 against 0.526 for the R2-09 hybrid) and was trained with one fixed
+  configuration (60 epochs, 3 random prefixes, lr 0.05, seeds 1–3).
 * R2-06: the derivation language is small (three integer variables, seven rule kinds) and
   the learned models are tiny (1384 + 697 parameters); the learned diagnosis cannot do
   arithmetic, and the structure holdout fails completely. Both are reported as negative

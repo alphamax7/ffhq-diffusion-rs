@@ -1,0 +1,38 @@
+r2_10: building the instance pools ...
+r2_10: pools proof=800 alg=490 rep=3300 (28.1 s)
+  gen train/wm_algebra: 20 of 20 in 0.6 s (attempts 20)
+  gen train/proof_plan: 20 of 20 in 0.1 s (attempts 20)
+  gen train/repair_algebra: 20 of 20 in 0.5 s (attempts 20)
+  gen train/causal_algo: 20 of 20 in 0.0 s (attempts 20)
+  gen test/wm_algebra: 20 of 20 in 0.5 s (attempts 20)
+  gen test/proof_plan: 20 of 20 in 0.1 s (attempts 20)
+  gen test/repair_algebra: 20 of 20 in 0.9 s (attempts 20)
+  gen test/causal_algo: 20 of 20 in 0.0 s (attempts 20)
+  gen depth_holdout/join_algebra: 15 of 15 in 0.3 s (attempts 15)
+  gen combo_holdout/proof_algebra: 12 of 12 in 0.3 s (attempts 12)
+  gen combo_holdout/repair_plan: 12 of 12 in 0.0 s (attempts 12)
+  gen size_holdout/wm_algebra: 10 of 10 in 3.7 s (attempts 10)
+  gen size_holdout/proof_plan: 10 of 10 in 0.1 s (attempts 10)
+  gen size_holdout/repair_algebra: 10 of 10 in 1.7 s (attempts 10)
+  gen size_holdout/causal_algo: 10 of 10 in 0.0 s (attempts 10)
+  gen paired/wm_algebra: 10 of 10 in 0.3 s (attempts 10)
+r2_10: suite 259 tasks (9.0 s)
+r2_10: exact reference ...
+r2_10: exact done (2.7 s)
+r2_10: heuristic ...
+r2_10: heuristic done (1.2 s)
+r2_10: building imitation samples ...
+r2_10: 1592 samples (1.7 s)
+r2_10: ics_net seed 1 ...
+r2_10: ics_net seed 1 done (3.2 s), final loss 0.3592
+r2_10: r209_hybrid seed 1 ...
+r2_10: r209_hybrid seed 1 done (4.4 s), 2881 parameters
+r2_10: ics_net seed 2 ...
+r2_10: ics_net seed 2 done (3.1 s), final loss 0.3196
+r2_10: r209_hybrid seed 2 ...
+r2_10: r209_hybrid seed 2 done (4.2 s), 2881 parameters
+r2_10: ics_net seed 3 ...
+r2_10: ics_net seed 3 done (3.2 s), final loss 0.3671
+r2_10: r209_hybrid seed 3 ...
+r2_10: r209_hybrid seed 3 done (6.8 s), 2881 parameters
+r2_10: wrote research/R2_10/results.json (67.7 s)
