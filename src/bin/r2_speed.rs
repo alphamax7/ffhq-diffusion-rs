@@ -2,10 +2,15 @@
 //! that their digests are unchanged.
 //!
 //! ```text
-//! cargo run --release --bin r2_speed              # uses every core (at most 8 workers)
-//! cargo run --release --bin r2_speed -- 1         # one worker: the old sequential path
-//! cargo run --release --bin r2_speed -- 8         # a fixed worker count
+//! cargo run --release --bin r2_speed                # uses every core (at most 8 workers)
+//! cargo run --release --bin r2_speed -- 1           # one worker: the old sequential path
+//! cargo run --release --bin r2_speed -- 8           # a fixed worker count
+//! cargo run --release --bin r2_speed -- 1 proof     # only the proof manifest stage
+//! cargo run --release --bin r2_speed -- 8 algebra   # only the algebra manifest stage
 //! ```
+//!
+//! Stages: `proof`, `algebra`, `rep`, `ics`, `train`, `uncert`, `meta`, `continual`,
+//! `transfer` (no third argument runs them all).
 //!
 //! The worker count is also read from `R2_THREADS` when no argument is given. Every stage
 //! prints its wall time and the digest it produced; a digest that does not match the value
@@ -42,6 +47,11 @@ fn main() {
     if let Some(a) = arg.as_ref() {
         std::env::set_var("R2_THREADS", a);
     }
+    let only: Option<String> = std::env::args().nth(2);
+    let want = |name: &str| match only.as_deref() {
+        None => true,
+        Some(x) => x == "all" || x == name,
+    };
     let par = std::thread::available_parallelism()
         .map(|p| p.get())
         .unwrap_or(1);
@@ -57,6 +67,7 @@ fn main() {
     let mut bad = 0usize;
 
     // ---- R2-04 proof manifest -----------------------------------------------------
+    if want("proof") {
     println!("R2-04 proof manifest (860 instances, 8 splits)");
     let t = Instant::now();
     let pm = proof_gen::generate_manifest();
@@ -78,8 +89,10 @@ fn main() {
         }
     }
     println!();
+    }
 
     // ---- R2-03 algebra manifest ----------------------------------------------------
+    if want("algebra") {
     println!("R2-03 algebra manifest (the slowest stage: one exact oracle per candidate)");
     let t = Instant::now();
     let am = expr_d_gen::generate_manifest().expect("algebra manifest");
@@ -89,8 +102,10 @@ fn main() {
         info(&format!("algebra/{s}"), expr_d_gen::split_digest(&v));
     }
     println!();
+    }
 
     // ---- R2-06 repair manifest -----------------------------------------------------
+    if want("rep") {
     println!("R2-06 repair manifest");
     let t = Instant::now();
     let rm = rep_gen::generate_manifest();
@@ -99,14 +114,24 @@ fn main() {
         info(&format!("rep/{s}"), rep_gen::split_digest(&rm, s));
     }
     println!();
+    }
+
+    // ---- the shared pool (needed by the ics, train and uncert stages) --------------
+    let pool = if want("ics") || want("train") || want("uncert") {
+        let t = Instant::now();
+        let p = ics_gen::Pool::build();
+        println!("  pool time {:.1} s", t.elapsed().as_secs_f64());
+        Some(p)
+    } else {
+        None
+    };
 
     // ---- R2-10 pool + suite --------------------------------------------------------
+    if want("ics") {
     println!("R2-10 integrated suite (the pool rebuilds the proof, algebra and repair manifests)");
     let t = Instant::now();
-    let pool = ics_gen::Pool::build();
-    println!("  pool time {:.1} s", t.elapsed().as_secs_f64());
-    let t = Instant::now();
-    let suite = ics_gen::generate_all(&pool);
+    let pool = pool.as_ref().expect("pool");
+    let suite = ics_gen::generate_all(pool);
     println!("  suite time {:.1} s ({} tasks)", t.elapsed().as_secs_f64(), suite.len());
     if !check(
         "ics/test (R2-11 clean reference)",
@@ -116,18 +141,22 @@ fn main() {
         bad += 1;
     }
     println!();
+    }
 
     // ---- R2-11 training cost -------------------------------------------------------
+    if want("train") {
     println!("R2-11 r209 training (60 epochs, lr 0.05, seed 1)");
     let t = Instant::now();
-    let net = ics_learn::train_r209(&pool, 60, 0.05, 1);
+    let net = ics_learn::train_r209(pool.as_ref().expect("pool"), 60, 0.05, 1);
     println!("  time {:.1} s ({} parameters)", t.elapsed().as_secs_f64(), net.parameters());
     println!();
+    }
 
     // ---- R2-12 uncertainty suite ---------------------------------------------------
+    if want("uncert") {
     println!("R2-12 uncertainty suite");
     let t = Instant::now();
-    let u = uncert::generate_all(&pool);
+    let u = uncert::generate_all(pool.as_ref().expect("pool"));
     println!("  time {:.1} s ({} tasks)", t.elapsed().as_secs_f64(), u.len());
     for (s, want) in [
         ("train", "490213768faa67d5"),
@@ -139,8 +168,10 @@ fn main() {
         }
     }
     println!();
+    }
 
     // ---- R2-13 metareasoning suite -------------------------------------------------
+    if want("meta") {
     println!("R2-13 metareasoning suite");
     let t = Instant::now();
     let m = meta::generate_all();
@@ -157,12 +188,20 @@ fn main() {
         }
     }
     println!();
+    }
 
     // ---- R2-14 continual suite -----------------------------------------------------
+    let su = if want("continual") || want("train") {
+        let t = Instant::now();
+        let s0 = continual::build_suite();
+        println!("  continual suite time {:.1} s", t.elapsed().as_secs_f64());
+        Some(s0)
+    } else {
+        None
+    };
+    if want("continual") {
     println!("R2-14 continual suite (the three training-sample digests)");
-    let t = Instant::now();
-    let su = continual::build_suite();
-    println!("  time {:.1} s", t.elapsed().as_secs_f64());
+    let su = su.as_ref().expect("suite");
     for (d, name, want) in [
         (0usize, "algo", "bf8fe4148d4cc771"),
         (1, "proof", "047fc7ff26f44d39"),
@@ -173,11 +212,13 @@ fn main() {
         }
     }
     println!();
+    }
 
     // ---- R2-14 training cost -------------------------------------------------------
+    if want("train") {
     println!("R2-14 sequential training (20 epochs x 3 domains, seed 1)");
     let t = Instant::now();
-    let run = continual::sequential(1, &su, 20, 0.05);
+    let run = continual::sequential(1, su.as_ref().expect("suite"), 20, 0.05);
     println!(
         "  time {:.1} s ({} sample updates, acc {:.3})",
         t.elapsed().as_secs_f64(),
@@ -185,8 +226,10 @@ fn main() {
         continual::acc(&run.matrix)
     );
     println!();
+    }
 
     // ---- R2-09 transfer manifest ---------------------------------------------------
+    if want("transfer") {
     println!("R2-09 transfer manifest");
     let t = Instant::now();
     let tm = transfer_gen::algebra_manifest();
@@ -200,6 +243,7 @@ fn main() {
     }
     let _ = transfer::D_IN;
     println!();
+    }
 
     println!(
         "total {:.1} s, {} digest mismatch(es)",
