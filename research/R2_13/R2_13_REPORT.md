@@ -1,7 +1,7 @@
 # R2-13 — Report: resource-bounded reasoning and metareasoning
 
 **Task:** `reasoning/R2_13_TASK.md` (ai_research) · **Branch:** `r2-13` (from `r2-12`)
-**Date:** 2027-01-02 · **Implementation commit:** recorded in `research/progress.md`
+**Date:** 2027-01-02 · **Implementation commit:** `04c5260` (branch `r2-13`)
 **Status: COMPLETE_EXECUTED** — implementation, tests and the experiment were all run in the
 implementation sandbox (rustc 1.101.0 from conda-forge, release profile).
 
@@ -300,4 +300,4 @@ manual execution is required.
 * `research/R2_13/logs/experiment_stdout.txt`, `experiment_stderr.txt` — the experiment log.
 * `research/R2_13/logs/r2_13_test_output.txt` — the 11 focused tests.
 * `research/R2_13/logs/regression_tests.txt` — R2-12, R2-11, R2-10, R2-09, R2-08 regression.
-* Commit hash on branch `r2-13`: recorded in `research/progress.md`.
+* Commit hash on branch `r2-13`: `04c5260`.
