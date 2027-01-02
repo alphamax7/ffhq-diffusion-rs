@@ -1,6 +1,7 @@
 # R2-08 — Report: algorithmic reasoning and generalization
 
 **Task:** `reasoning/R2_08_TASK.md` (ai_research) · **Branch:** `r2-08` (from `r2-07` at `ff787f0`)
+**Implementation commit:** `015697e`
 **Date:** 2027-01-02
 **Status: COMPLETE_EXECUTED** — implementation, tests and the experiment were all run in the
 implementation sandbox (rustc 1.101.0 from conda-forge, release profile).
