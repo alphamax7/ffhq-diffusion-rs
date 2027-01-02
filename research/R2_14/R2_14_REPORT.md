@@ -1,7 +1,7 @@
 # R2-14 — Report: continual learning and catastrophic forgetting
 
 **Task:** `reasoning/R2_14_TASK.md` (ai_research) · **Branch:** `r2-14` (from `r2-13`)
-**Date:** 2027-01-02 · **Implementation commit:** recorded in `research/progress.md`
+**Date:** 2027-01-02 · **Implementation commit:** `7417db6` (branch `r2-14`)
 **Status: COMPLETE_EXECUTED** — implementation, tests and the experiment were all run in the
 implementation sandbox (rustc 1.101.0 from conda-forge, release profile).
 
@@ -260,4 +260,4 @@ execution is required.
 * `research/R2_14/logs/experiment_stdout.txt`, `experiment_stderr.txt` — the experiment log.
 * `research/R2_14/logs/r2_14_test_output.txt` — the 8 focused tests.
 * `research/R2_14/logs/regression_tests.txt` — R2-13, R2-12, R2-11, R2-10, R2-09, R2-08.
-* Commit hash on branch `r2-14`: recorded in `research/progress.md`.
+* Commit hash on branch `r2-14`: `7417db6`.
