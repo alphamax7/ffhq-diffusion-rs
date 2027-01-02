@@ -1,0 +1,20 @@
+
+warning: `ffhq-diffusion-rs` (bin "r2_05") generated 5 warnings
+    Finished `release` profile [optimized] target(s) in 12.86s
+     Running tests/r2_09.rs (target/release/build/ffhq-diffusion-rs/20dc6e4a14e45d9d/out/r2_09-20dc6e4a14e45d9d)
+
+running 11 tests
+test a_shared_model_learns_its_targets ... ok
+test encoder_does_not_depend_on_the_split_label ... ok
+test encoder_is_common_and_typed ... ok
+test equal_budget_accounting ... ok
+test evaluation_uses_the_independent_checker ... ok
+test reference_traces_are_accepted_by_the_domain_checkers ... ok
+test scores_are_a_function_of_the_domain_and_the_features ... ok
+test splits_do_not_leak ... ok
+test step_matches_the_domain_transition ... ok
+test the_oracle_set_is_inside_the_candidate_list ... ok
+test typed_operations_do_not_cross_domains ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 87.30s
+

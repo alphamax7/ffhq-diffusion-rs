@@ -20,6 +20,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-06 | done | passed (12 tests, rustc 1.101.0, release) | executed (5.3 s, 3300 traces) | COMPLETE_EXECUTED | `b2ff595` |
 | R2-07 | done | passed (16 tests + 7 R2 regression suites, rustc 1.101.0, release) | executed (33 s, 4000 instances, 2 model variants x 3 seeds) | COMPLETE_EXECUTED | `fbe7181` |
 | R2-08 | done | passed (20 tests + 4 R2 regression suites, rustc 1.101.0, release) | executed (18.7 s, 2000 instances, 3 seeds) | COMPLETE_EXECUTED | `015697e` |
+| R2-09 | done | passed (11 tests + 9 R2 regression suites, rustc 1.101.0, release) | executed (158 s, 3 domains, 4 conditions, 3 seeds) | COMPLETE_EXECUTED | pending this commit |
 
 ## Per-task records
 
@@ -36,6 +37,7 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 | R2-06 | `research/R2_06/R2_06_REPORT.md` | `research/R2_06/results.json`, `research/R2_06/logs/` |
 | R2-07 | `research/R2_07/R2_07_REPORT.md` | `research/R2_07/results.json`, `research/R2_07/logs/` |
 | R2-08 | `research/R2_08/R2_08_REPORT.md` | `research/R2_08/results.json`, `research/R2_08/logs/` |
+| R2-09 | `research/R2_09/R2_09_REPORT.md` | `research/R2_09/results.json`, `research/R2_09/logs/` |
 
 ## Findings so far
 
@@ -117,6 +119,27 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
   the policy often reaches the goal on cyclic graphs but fails to stop (mean 14-15
   operations against ~3.3).
 
+* R2-09: cross-domain transfer over a common typed interface. Three established domains
+  (`algo` R2-08, `proof` R2-04, `algebra` R2-03) behind one `Task`/`World`/`Op` enum
+  interface and one 58-slot shared candidate encoding (domain one-hot + 10 common typed
+  slots + the domain's own 45-slot feature block); a 2881-parameter tanh MLP scores the
+  candidates, trained by imitation of the set-valued oracle target. Conditions (3 seeds,
+  within-domain held-out splits, every trace run through the domain's independent
+  checker; checker acceptance == success in every cell): specialist 0.963 / 0.867 / 0.975
+  (algo / proof / algebra, macro 0.935); shared 0.970 / 0.892 / 0.994 (macro 0.952);
+  shared + per-domain heads 0.977 / 0.892 / 0.950 (macro 0.939). Negative transfer
+  (shared − specialist) is +0.007 / +0.025 / +0.019 — **all inside the seed spread**, so
+  no measurable benefit from sharing; the heads variant is **−0.025 on algebra** (real
+  negative transfer). **Zero-shot transfer is near zero** (algo 0.115, proof 0.128,
+  algebra 0.000); fine-tuning from the foreign pretraining does not beat a specialist
+  from scratch at full data (0.960 / 0.864 / 0.953 vs 0.963 / 0.867 / 0.975) or at 25 % of
+  the target data (0.902 / 0.875 / 0.928 vs 0.888 / 0.875 / 0.989) — the data-efficiency
+  claim is not supported. Non-neural baselines on the same splits: algo random 0.120 /
+  greedy 0.710; proof random 0.233 / fixed preference 0.883 / goal matching 0.650;
+  algebra random 0.075 / kind preference 0.033 / greedy 0.458; exact reference 1.000.
+  The benchmark is close to saturated, which is why the shared/specialist differences are
+  not resolvable.
+
 ## Outstanding user actions
 
 1. **R2-02 generator** — the experiment binary stops with
@@ -131,7 +154,8 @@ R2-10 → R2-11 → R2-12 → R2-13 → R2-14**. Do not skip a task; stop after 
 3. R2-06: **complete and executed** — no user action needed.
 4. R2-07: **complete and executed** — no user action needed.
 5. R2-08: **complete and executed** — no user action needed.
-6. R2-09 and later: not started. They follow the authorized sequence.
+6. R2-09: **complete and executed** — no user action needed.
+7. R2-10 and later: not started. They follow the authorized sequence.
 
 ## Known limitations
 

@@ -1,0 +1,17 @@
+R2 regression suites run on 2027-01-02 with the same toolchain and build flags
+(CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16):
+
+r2_00        16 passed; 0 failed   (0.28 s)
+r2_01        15 passed; 0 failed   (1.17 s)
+r2_01b       11 passed; 0 failed   (1.57 s)
+r2_01c        6 passed; 0 failed   (1.24 s)
+r2_04         8 passed; 0 failed   (33.90 s)
+r2_05        11 passed; 0 failed   (2.69 s)
+r2_06        12 passed; 0 failed   (0.28 s)
+r2_07        16 passed; 0 failed   (0.49 s)
+r2_08        20 passed; 0 failed   (0.35 s)
+r2_09        11 passed; 0 failed   (85.56 s)   <- the new suite, see test_output.txt
+
+Not run in this session: r2_02 (its generator is known to abort, see progress.md),
+r2_03 (its manifest test exceeds the 300 s command ceiling of this sandbox; see
+research/R2_03/R2_03_REPORT.md).

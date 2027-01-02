@@ -31,6 +31,7 @@ R2-12 → R2-13 → R2-14.** Specifications live in `unknown-xenon-star/ai_resea
 | R2-06 | `research/R2_06/R2_06_REPORT.md` | `research/R2_06/results.json`, `research/R2_06/logs/` |
 | R2-07 | `research/R2_07/R2_07_REPORT.md` | `research/R2_07/results.json`, `research/R2_07/logs/` |
 | R2-08 | `research/R2_08/R2_08_REPORT.md` | `research/R2_08/results.json`, `research/R2_08/logs/` |
+| R2-09 | `research/R2_09/R2_09_REPORT.md` | `research/R2_09/results.json`, `research/R2_09/logs/` |
 
 The per-task status table is in [`progress.md`](progress.md).
 
@@ -56,6 +57,8 @@ The per-task status table is in [`progress.md`](progress.md).
 * R2-08: **complete and executed** — 20 tests pass, the experiment ran (18.7 s, 2000
   algorithmic instances in 7 splits, one shared 1505-parameter policy, three seeds),
   results and logs are committed.
+* R2-09: **complete and executed** — 11 tests pass, the experiment ran (158 s, three
+  domains × four conditions × three seeds), results and logs are committed.
 
 ## Important findings
 
@@ -106,6 +109,15 @@ The per-task status table is in [`progress.md`](progress.md).
   0.959-1.000. Negative findings: the colouring task is saturated (1.000 everywhere), the
   greedy beats the learned policy on every `seq` split, and on cyclic graphs the policy
   reaches the goal but fails to stop (14-15 operations against ~3.3).
+
+* R2-09: cross-domain transfer across `algo` (R2-08), `proof` (R2-04) and `algebra`
+  (R2-03) behind one typed interface. Specialists 0.963 / 0.867 / 0.975, shared
+  0.970 / 0.892 / 0.994, shared + domain heads 0.977 / 0.892 / 0.950 (macro 0.935 / 0.952
+  / 0.939). The shared-minus-specialist differences (+0.007 / +0.025 / +0.019) are inside
+  the seed spread; the heads variant loses 0.025 on algebra. Zero-shot transfer is
+  ≈ 0 (0.115 / 0.128 / 0.000) and fine-tuning from a foreign pretraining does not beat a
+  specialist from scratch at full or at 25 % of the target data. The benchmark is close to
+  saturated (specialists at 0.87-0.98), which is the main limitation.
 
 ## Outstanding experiments
 

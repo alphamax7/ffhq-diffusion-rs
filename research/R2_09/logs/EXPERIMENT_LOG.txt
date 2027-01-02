@@ -1,0 +1,66 @@
+ffhq-diffusion-rs 0.2.0 (built 2027-01-02 00:37:50 UTC)
+
+== R2-09 manifests ==
+  algo    total=2000 train=600 test=200
+  proof   total=860 train=300 val=120
+  algebra total=360 train=240 test=120 digest=74137190d68e6c1f
+  algebra train/test fingerprint overlap = 0
+  hard splits: algo=640 proof=140 algebra=84
+  algo samples    = 3000 (39.971282ms)
+  proof samples   = 267 from 120 instances (18.729997ms)
+  algebra samples = 969 (3.882848982s)
+  total samples   = 4236
+
+== parameter budgets ==
+  shared (one read-out)   2881
+  shared + domain heads   2979
+  D_IN=58 D_H=48
+  baselines: algo random 0.120 greedy 0.710 | proof random 0.233 pref 0.883 goal-match 0.650 | algebra random 0.075 pref 0.033 greedy 0.458 (40.559129ms)
+  specialist/algo     seed=1 loss=0.3624 -> algo 0.960 (hard 0.873)
+  specialist/proof    seed=1 loss=0.1162 -> proof 0.858 (hard 0.900)
+  specialist/algebra  seed=1 loss=0.6923 -> algebra 1.000 (hard 1.000)
+  specialist/algo     seed=2 loss=0.3627 -> algo 0.970 (hard 0.872)
+  specialist/proof    seed=2 loss=0.1186 -> proof 0.883 (hard 0.929)
+  specialist/algebra  seed=2 loss=0.6513 -> algebra 0.983 (hard 0.976)
+  specialist/algo     seed=3 loss=0.3628 -> algo 0.960 (hard 0.892)
+  specialist/proof    seed=3 loss=0.1158 -> proof 0.858 (hard 0.864)
+  specialist/algebra  seed=3 loss=0.7113 -> algebra 0.942 (hard 0.917)
+  specialists done in 15.330770866s
+  shared              seed=1 loss=0.4382 -> algo 0.980 proof 0.875 algebra 1.000 macro 0.952 | hard 0.909 0.936 1.000
+  shared              seed=2 loss=0.4406 -> algo 0.965 proof 0.908 algebra 0.983 macro 0.952 | hard 0.903 0.850 0.976
+  shared              seed=3 loss=0.4219 -> algo 0.965 proof 0.892 algebra 1.000 macro 0.952 | hard 0.898 0.800 1.000
+  shared done in 8.817157341s
+  shared+heads        seed=1 loss=0.4254 -> algo 0.980 proof 0.875 algebra 0.983 macro 0.946 | hard 0.916 0.929 0.976
+  shared+heads        seed=2 loss=0.4389 -> algo 0.975 proof 0.917 algebra 0.908 macro 0.933 | hard 0.898 0.929 0.869
+  shared+heads        seed=3 loss=0.4213 -> algo 0.975 proof 0.883 algebra 0.958 macro 0.939 | hard 0.872 0.750 0.940
+  shared+heads done in 8.973839782s
+  transfer->algo     seed=1 pretrain_loss=0.5972 zero_shot=0.110 ft_full=0.970 ft_quarter=0.910 scratch_quarter=0.875
+  transfer->algo     seed=2 pretrain_loss=0.6293 zero_shot=0.230 ft_full=0.955 ft_quarter=0.885 scratch_quarter=0.935
+  transfer->algo     seed=3 pretrain_loss=0.5769 zero_shot=0.005 ft_full=0.955 ft_quarter=0.910 scratch_quarter=0.855
+  transfer->algo     mean zero_shot=0.115 ft_full=0.960 ft_quarter=0.902 scratch_quarter=0.888
+  transfer->proof    seed=1 pretrain_loss=0.4525 zero_shot=0.000 ft_full=0.867 ft_quarter=0.875 scratch_quarter=0.875
+  transfer->proof    seed=2 pretrain_loss=0.4578 zero_shot=0.000 ft_full=0.875 ft_quarter=0.875 scratch_quarter=0.875
+  transfer->proof    seed=3 pretrain_loss=0.4438 zero_shot=0.383 ft_full=0.850 ft_quarter=0.875 scratch_quarter=0.875
+  transfer->proof    mean zero_shot=0.128 ft_full=0.864 ft_quarter=0.875 scratch_quarter=0.875
+  transfer->algebra  seed=1 pretrain_loss=0.3427 zero_shot=0.000 ft_full=0.942 ft_quarter=0.908 scratch_quarter=0.975
+  transfer->algebra  seed=2 pretrain_loss=0.3432 zero_shot=0.000 ft_full=0.933 ft_quarter=0.892 scratch_quarter=0.992
+  transfer->algebra  seed=3 pretrain_loss=0.3431 zero_shot=0.000 ft_full=0.983 ft_quarter=0.983 scratch_quarter=1.000
+  transfer->algebra  mean zero_shot=0.000 ft_full=0.953 ft_quarter=0.928 scratch_quarter=0.989
+  transfer done in 44.302809214s
+
+== summary (mean over 3 seeds) ==
+  specialist   algo 0.963 proof 0.867 algebra 0.975 macro 0.935
+  shared       algo 0.970 proof 0.892 algebra 0.994 macro 0.952
+  shared+heads algo 0.977 proof 0.892 algebra 0.950 macro 0.939
+  negative transfer (shared - specialist):
+    algo     +0.007
+    proof    +0.025
+    algebra  +0.019
+
+wrote research/R2_09/results.json
+elapsed 158.123584184s
+peak RSS 205.5 MiB
+
+real	2m38.157s
+user	2m35.412s
+sys	0m0.535s

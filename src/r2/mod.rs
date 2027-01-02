@@ -52,6 +52,8 @@ pub mod alg;
 pub mod alg_check;
 pub mod alg_gen;
 pub mod alg_learn;
+pub mod transfer;
+pub mod transfer_gen;
 pub mod cf;
 pub mod cf_check;
 pub mod cf_gen;
